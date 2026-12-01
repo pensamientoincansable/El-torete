@@ -1,0 +1,524 @@
+import type * as THREE from 'three';
+import type { I18n } from '../core/i18n';
+import { displayKey, type InputManager } from '../core/input';
+import type { GameSave, InputAction, PostEffect } from '../core/types';
+import { WORLD_MARKERS } from '../data/missions';
+import { MARKET_ITEMS } from '../data/items';
+import { VEHICLES } from '../data/vehicles';
+import { simpleDialogMarkup } from './dialogs';
+import { applyRetroEffect } from './retro-theme';
+
+export interface HudFrame {
+  save: GameSave;
+  position: THREE.Vector3;
+  objectiveTitle: string;
+  objective: string;
+  activeMarker: string;
+  time: string;
+  weather: 'clear' | 'rain' | 'night';
+  isNight: boolean;
+  vehicleName: string | null;
+  vehicleValue: number | null;
+  vehicleCondition: number | null;
+  speed: number;
+  nearestAction: {
+    labelKey: string;
+    key: string;
+    name?: string;
+    action: 'interact' | 'steal';
+  } | null;
+  vehicles: Array<{ x: number; z: number; active: boolean; stolen: boolean }>;
+  police: Array<{ x: number; z: number }>;
+  fps: number;
+  drawCalls: number;
+  debug: boolean;
+}
+
+export interface GameHudCallbacks {
+  onPause: () => void;
+  onHotwireAttempt: () => void;
+  onHotwireCancel: () => void;
+  onBuy: (itemId: string) => void;
+  onResume: () => void;
+  onSave: () => void;
+  onSettings: () => void;
+  onMainMenu: () => void;
+}
+
+type ModalType = 'none' | 'dialog' | 'market' | 'hotwire' | 'pause' | 'finish';
+
+export class GameHud {
+  readonly root: HTMLElement;
+  readonly input: InputManager;
+  private readonly i18n: I18n;
+  private readonly callbacks: GameHudCallbacks;
+  private readonly minimap: HTMLCanvasElement;
+  private readonly toastElement: HTMLElement;
+  private toastTimer: number | undefined;
+  private modal: ModalType = 'none';
+  private hotwireTarget = 0.58;
+  private dialogueClose: (() => void) | null = null;
+  private readonly onStickMove = (event: PointerEvent): void => this.updateStick(event);
+  private readonly onStickEnd = (): void => {
+    this.input.setVirtualMovement(0, 0);
+    const knob = this.root.querySelector<HTMLElement>('[data-stick-knob]');
+    if (knob) knob.style.transform = 'translate(0, 0)';
+  };
+
+  constructor(root: HTMLElement, i18n: I18n, input: InputManager, callbacks: GameHudCallbacks) {
+    this.root = root;
+    this.i18n = i18n;
+    this.input = input;
+    this.callbacks = callbacks;
+    root.innerHTML = `
+      <div class="game-hud" data-game-hud>
+        <div class="game-hud__grain" aria-hidden="true"></div>
+        <header class="hud-topbar">
+          <div class="hud-brand"><span class="hud-brand__mark">BB</span><div><b>BAJO</b><small>1985 / MADRID</small></div></div>
+          <div class="hud-location"><span class="hud-location__pin">⌖</span>${i18n.t('game.location')}<span class="hud-clock" data-clock>16:00</span></div>
+          <div class="hud-topbar__right">
+            <div class="hud-wallet"><span>${i18n.t('game.cash')}</span><b><span data-money>0</span> <small>${i18n.t('game.currency')}</small></b></div>
+            <div class="hud-heat"><span>${i18n.t('game.police')}</span><b data-stars>☆☆☆☆☆</b></div>
+            <button class="icon-button hud-pause" type="button" data-pause aria-label="${i18n.t('game.pause')}">Ⅱ</button>
+          </div>
+        </header>
+        <div class="hud-left-stack">
+          <section class="mission-card">
+            <div class="mission-card__top"><span class="mission-card__chapter" data-chapter>${i18n.t('game.chapter', { number: '01' })}</span><span class="mission-card__signal"><i></i>${i18n.t('game.objective')}</span></div>
+            <h2 data-objective-title></h2>
+            <p data-objective></p>
+            <div class="mission-card__progress"><i data-chapter-progress></i></div>
+          </section>
+          <div class="rep-card"><span class="rep-card__symbol">✦</span><div class="rep-card__metrics"><span><small>${i18n.t('game.barrioRep')}</small><b data-reputation>00</b></span><span><small>${i18n.t('game.contacts')}</small><b data-contact-reputation>00</b></span><span><small>${i18n.t('game.policeRep')}</small><b data-police-reputation>00</b></span></div><div class="rep-meter"><i data-reputation-bar></i></div></div>
+        </div>
+        <aside class="map-card">
+          <div class="map-card__header"><span>${i18n.t('hud.map')}</span><span data-weather>${i18n.t('game.weather.clear')}</span></div>
+          <canvas data-minimap width="180" height="180" aria-label="${i18n.t('game.location')}"></canvas>
+          <div class="map-card__legend"><span><i class="legend-dot legend-dot--you"></i>●</span><span><i class="legend-dot legend-dot--target"></i>◆</span><span><i class="legend-dot legend-dot--car"></i>■</span></div>
+        </aside>
+        <div class="hud-vehicle" data-vehicle-panel hidden>
+          <span class="hud-vehicle__icon">▰</span><div><small data-vehicle-type></small><b data-vehicle-name></b><span class="hud-vehicle__condition"><i data-condition-bar></i></span></div>
+          <div class="hud-vehicle__speed"><b data-speed>0</b><small>${i18n.t('game.speed')}</small></div>
+          <div class="hud-vehicle__value"><small>${i18n.t('game.vehicleValue')}</small><b data-vehicle-value>0</b></div>
+        </div>
+        <div class="interaction-prompt" data-prompt hidden>
+          <span class="interaction-prompt__key" data-prompt-key>E</span>
+          <span><small data-prompt-name></small><b data-prompt-label></b></span>
+          <span class="interaction-prompt__arrow" aria-hidden="true">↗</span>
+        </div>
+        <div class="hud-bottom-hint"><span class="key-chip">ESC</span> ${i18n.t('game.pause')} <span class="key-chip">${displayKey(input.getBindings().useItem)}</span> ${i18n.t('game.useItem')} <span class="hud-bottom-hint__weather" data-weather-detail>${i18n.t('game.day')}</span></div>
+        <div class="debug-readout" data-debug hidden></div>
+        <div class="touch-hint">${i18n.t('game.touchHint')}</div>
+        <div class="touch-controls" data-touch-controls>
+          <div class="touch-stick" data-stick aria-label="${i18n.t('game.touchHint')}" role="application"><div class="touch-stick__ring"></div><div class="touch-stick__knob" data-stick-knob></div></div>
+          <div class="touch-action-stack">
+            <button class="touch-action touch-action--main" type="button" data-vaction="interact"><span>◇</span><b data-mobile-interact>${i18n.t('game.mobileInteract')}</b></button>
+            <button class="touch-action touch-action--hotwire" type="button" data-vaction="steal"><span>⌁</span><b>${i18n.t('game.mobileSteal')}</b></button>
+            <button class="touch-action" type="button" data-vaction="attack"><span>✦</span><b>${i18n.t('game.mobileAttack')}</b></button>
+            <button class="touch-action touch-action--run" type="button" data-vaction="run"><span>»</span><b>${i18n.t('game.mobileRun')}</b></button>
+            <button class="touch-action touch-action--use" type="button" data-vaction="useItem" aria-label="${i18n.t('game.useItem')}"><span>◉</span><b>${i18n.t('game.mobileUse')}</b><small class="touch-action__count" data-soda-count>×0</small></button>
+          </div>
+        </div>
+        <div class="hud-modal-root" data-modal-root></div>
+        <div class="hud-toast" data-toast role="status" aria-live="polite"></div>
+      </div>`;
+    this.minimap = root.querySelector<HTMLCanvasElement>('[data-minimap]')!;
+    this.toastElement = root.querySelector<HTMLElement>('[data-toast]')!;
+    this.bindControls();
+  }
+
+  get isModalOpen(): boolean {
+    return this.modal !== 'none';
+  }
+
+  get activeModal(): ModalType {
+    return this.modal;
+  }
+
+  setEffect(effect: PostEffect): void {
+    const hud = this.root.querySelector<HTMLElement>('[data-game-hud]');
+    if (!hud) return;
+    applyRetroEffect(hud, effect);
+  }
+
+  update(frame: HudFrame): void {
+    this.setText('[data-money]', frame.save.money.toLocaleString(this.i18n.getLocale()));
+    this.setText(
+      '[data-stars]',
+      `${'★'.repeat(frame.save.heat)}${'☆'.repeat(5 - frame.save.heat)}`,
+    );
+    this.setText('[data-soda-count]', `×${frame.save.inventory.soda}`);
+    this.setText(
+      '[data-reputation]',
+      String(Math.round(frame.save.barrioReputation)).padStart(2, '0'),
+    );
+    this.setText(
+      '[data-contact-reputation]',
+      String(Math.round(frame.save.contactReputation)).padStart(2, '0'),
+    );
+    this.setText(
+      '[data-police-reputation]',
+      String(Math.round(frame.save.policeReputation)).padStart(2, '0'),
+    );
+    this.setText('[data-clock]', frame.time);
+    this.setText('[data-objective-title]', frame.objectiveTitle);
+    this.setText('[data-objective]', frame.objective);
+    this.setText(
+      '[data-chapter]',
+      this.i18n.t('game.chapter', { number: String(frame.save.chapter).padStart(2, '0') }),
+    );
+    this.setText('[data-weather]', this.i18n.t(`game.weather.${frame.weather}`));
+    this.setText(
+      '[data-weather-detail]',
+      frame.isNight ? this.i18n.t('game.night') : this.i18n.t('game.day'),
+    );
+    const repBar = this.root.querySelector<HTMLElement>('[data-reputation-bar]');
+    if (repBar) repBar.style.width = `${Math.max(2, frame.save.barrioReputation)}%`;
+    const chapterProgress = this.root.querySelector<HTMLElement>('[data-chapter-progress]');
+    if (chapterProgress) chapterProgress.style.width = `${((frame.save.chapter - 1) / 4) * 100}%`;
+
+    const vehiclePanel = this.root.querySelector<HTMLElement>('[data-vehicle-panel]');
+    if (vehiclePanel) vehiclePanel.hidden = !frame.vehicleName;
+    if (frame.vehicleName) {
+      const definition = VEHICLES.find(
+        (vehicle) => vehicle.nameKey && this.i18n.t(vehicle.nameKey) === frame.vehicleName,
+      );
+      this.setText('[data-vehicle-name]', frame.vehicleName);
+      this.setText(
+        '[data-vehicle-type]',
+        definition ? this.i18n.t(definition.typeKey) : this.i18n.t('game.vehicleLabel'),
+      );
+      this.setText('[data-speed]', String(Math.round(frame.speed * 3.6)));
+      this.setText(
+        '[data-vehicle-value]',
+        `${(frame.vehicleValue ?? 0).toLocaleString(this.i18n.getLocale())} ${this.i18n.t('game.currency')}`,
+      );
+      const condition = this.root.querySelector<HTMLElement>('[data-condition-bar]');
+      if (condition) condition.style.width = `${Math.max(0, frame.vehicleCondition ?? 0) * 100}%`;
+    }
+
+    const prompt = this.root.querySelector<HTMLElement>('[data-prompt]');
+    if (prompt) prompt.hidden = !frame.nearestAction;
+    if (frame.nearestAction) {
+      this.setText('[data-prompt-key]', frame.nearestAction.key);
+      this.setText('[data-prompt-name]', frame.nearestAction.name ?? '');
+      this.setText('[data-prompt-label]', this.i18n.t(frame.nearestAction.labelKey));
+    }
+
+    const debug = this.root.querySelector<HTMLElement>('[data-debug]');
+    if (debug) {
+      debug.hidden = !frame.debug;
+      if (frame.debug) {
+        debug.textContent = `${this.i18n.t('game.debugFps')} ${frame.fps}  ·  ${this.i18n.t('game.debugDraw')} ${frame.drawCalls}  ·  ${this.i18n.t('game.debugPos')} ${frame.position.x.toFixed(1)}, ${frame.position.z.toFixed(1)}`;
+      }
+    }
+    this.drawMinimap(frame);
+  }
+
+  updateInteractLabel(labelKey: string): void {
+    this.setText('[data-mobile-interact]', this.i18n.t(labelKey));
+  }
+
+  showToast(message: string, duration = 2600): void {
+    this.toastElement.textContent = message;
+    this.toastElement.classList.add('is-visible');
+    window.clearTimeout(this.toastTimer);
+    this.toastTimer = window.setTimeout(
+      () => this.toastElement.classList.remove('is-visible'),
+      duration,
+    );
+  }
+
+  showChapterDialogue(chapter: number, title: string, body: string): void {
+    this.modal = 'dialog';
+    this.dialogueClose = null;
+    const modalRoot = this.root.querySelector<HTMLElement>('[data-modal-root]');
+    if (!modalRoot) return;
+    modalRoot.innerHTML = `
+      <section class="dialog-shade" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
+        <div class="dialog-card story-dialog">
+          <div class="story-dialog__portrait" aria-hidden="true"><span>${chapter === 1 ? 'N' : 'L'}</span><i></i></div>
+          <div class="story-dialog__copy"><p class="eyebrow">${this.i18n.t('game.newChapter')} · ${this.i18n.t('game.chapter', { number: String(chapter).padStart(2, '0') })}</p>
+          <h2 id="dialog-title">${title}</h2><p>${body}</p>
+          <button class="button button--primary" type="button" data-dialog-close>${this.i18n.t('game.close')} <span aria-hidden="true">↗</span></button></div>
+          <div class="dialog-card__corner">BB—85</div>
+        </div>
+      </section>`;
+    modalRoot
+      .querySelector('[data-dialog-close]')
+      ?.addEventListener('click', () => this.closeModal());
+  }
+
+  showIntroDialogue(chapter: number, title: string, body: string): void {
+    this.showChapterDialogue(chapter, title, body);
+  }
+
+  openMarket(save: GameSave): void {
+    this.modal = 'market';
+    this.renderMarket(save);
+  }
+
+  refreshMarket(save: GameSave): void {
+    if (this.modal === 'market') this.renderMarket(save);
+  }
+
+  openHotwire(attempt: number): void {
+    this.modal = 'hotwire';
+    const modalRoot = this.root.querySelector<HTMLElement>('[data-modal-root]');
+    if (!modalRoot) return;
+    this.hotwireTarget = 0.54 + Math.random() * 0.2;
+    modalRoot.innerHTML = `
+      <section class="dialog-shade" role="dialog" aria-modal="true" aria-labelledby="hotwire-title">
+        <div class="dialog-card hotwire-card">
+          <span class="eyebrow">BB / ${this.i18n.t('ui.ignitionStamp')}</span><h2 id="hotwire-title">${this.i18n.t('hotwire.title')}</h2>
+          <p>${this.i18n.t('hotwire.instructions', { key: displayKey(this.input.getBindings().jump) })}</p>
+          <div class="hotwire-meter" data-hotwire-meter><i class="hotwire-meter__green" data-target></i><i class="hotwire-meter__needle" data-needle></i></div>
+          <div class="hotwire-card__meta"><span data-hotwire-attempt>${this.i18n.t('hotwire.progress', { number: attempt })}</span><span>+12V</span></div>
+          <div class="hotwire-card__actions"><button class="button button--primary" type="button" data-hotwire-try>${this.i18n.t('hotwire.attempt')} <span aria-hidden="true">↗</span></button><button class="button button--ghost" type="button" data-hotwire-close>${this.i18n.t('hotwire.cancel')}</button></div>
+          <button class="hotwire-mobile" type="button" data-hotwire-try>${this.i18n.t('hotwire.mobile')}</button>
+        </div>
+      </section>`;
+    const target = modalRoot.querySelector<HTMLElement>('[data-target]');
+    if (target) {
+      target.style.left = `${this.hotwireTarget * 100}%`;
+      target.style.width = '13%';
+    }
+    modalRoot
+      .querySelectorAll('[data-hotwire-try]')
+      .forEach((button) => button.addEventListener('click', this.callbacks.onHotwireAttempt));
+    modalRoot
+      .querySelector('[data-hotwire-close]')
+      ?.addEventListener('click', this.callbacks.onHotwireCancel);
+  }
+
+  updateHotwireNeedle(value: number): boolean {
+    if (this.modal !== 'hotwire') return false;
+    const needle = this.root.querySelector<HTMLElement>('[data-needle]');
+    const meter = this.root.querySelector<HTMLElement>('[data-hotwire-meter]');
+    if (needle) needle.style.left = `${value * 100}%`;
+    const inZone = value >= this.hotwireTarget && value <= this.hotwireTarget + 0.13;
+    meter?.classList.toggle('is-ready', inZone);
+    return inZone;
+  }
+
+  updateHotwireAttempt(attempt: number): void {
+    const label = this.root.querySelector<HTMLElement>('[data-hotwire-attempt]');
+    if (label) label.textContent = this.i18n.t('hotwire.progress', { number: attempt });
+    this.hotwireTarget = 0.52 + Math.random() * 0.22;
+    const target = this.root.querySelector<HTMLElement>('[data-target]');
+    if (target) target.style.left = `${this.hotwireTarget * 100}%`;
+  }
+
+  showPause(): void {
+    this.modal = 'pause';
+    const modalRoot = this.root.querySelector<HTMLElement>('[data-modal-root]');
+    if (!modalRoot) return;
+    modalRoot.innerHTML = `
+      <section class="dialog-shade dialog-shade--pause" role="dialog" aria-modal="true" aria-labelledby="pause-title">
+        <div class="pause-card"><div class="pause-card__header"><span class="eyebrow">BB / 1985</span><span class="pause-card__pause">Ⅱ</span></div>
+          <h2 id="pause-title">${this.i18n.t('game.pauseTitle')}</h2><p>${this.i18n.t('game.resumeHint')}</p>
+          <div class="pause-actions"><button class="button button--primary" type="button" data-resume>${this.i18n.t('game.resume')}</button><button class="button button--ghost" type="button" data-save>${this.i18n.t('game.save')}</button><button class="button button--ghost" type="button" data-settings>${this.i18n.t('game.settings')}</button><button class="button button--ghost" type="button" data-menu>${this.i18n.t('game.returnMenu')}</button></div>
+          <div class="pause-card__foot">${this.i18n.t('game.pause')}</div></div>
+      </section>`;
+    modalRoot.querySelector('[data-resume]')?.addEventListener('click', this.callbacks.onResume);
+    modalRoot.querySelector('[data-save]')?.addEventListener('click', this.callbacks.onSave);
+    modalRoot
+      .querySelector('[data-settings]')
+      ?.addEventListener('click', this.callbacks.onSettings);
+    modalRoot.querySelector('[data-menu]')?.addEventListener('click', this.callbacks.onMainMenu);
+  }
+
+  showFinish(): void {
+    this.modal = 'finish';
+    const modalRoot = this.root.querySelector<HTMLElement>('[data-modal-root]');
+    if (!modalRoot) return;
+    modalRoot.innerHTML = `
+      <section class="dialog-shade" role="dialog" aria-modal="true" aria-labelledby="finish-title">
+        <div class="finish-card"><span class="eyebrow">BB / ${this.i18n.t('ui.endStamp')}</span><div class="finish-card__sun" aria-hidden="true"></div>
+          <h1 id="finish-title">${this.i18n.t('game.finishTitle')}</h1><p>${this.i18n.t('game.finishText')}</p>
+          <button class="button button--primary" type="button" data-finish-menu>${this.i18n.t('game.playAgain')} <span aria-hidden="true">↗</span></button></div>
+      </section>`;
+    modalRoot
+      .querySelector('[data-finish-menu]')
+      ?.addEventListener('click', this.callbacks.onMainMenu);
+  }
+
+  showGenericDialog(title: string, body: string, onClose?: () => void): void {
+    this.modal = 'dialog';
+    this.dialogueClose = onClose ?? null;
+    const modalRoot = this.root.querySelector<HTMLElement>('[data-modal-root]');
+    if (!modalRoot) return;
+    modalRoot.innerHTML = simpleDialogMarkup(title, body, this.i18n.t('game.close'));
+    modalRoot
+      .querySelector('[data-dialog-close]')
+      ?.addEventListener('click', () => this.closeModal());
+  }
+
+  closeModal(): void {
+    this.modal = 'none';
+    const modalRoot = this.root.querySelector<HTMLElement>('[data-modal-root]');
+    if (modalRoot) modalRoot.innerHTML = '';
+    const close = this.dialogueClose;
+    this.dialogueClose = null;
+    close?.();
+  }
+
+  dispose(): void {
+    window.clearTimeout(this.toastTimer);
+    window.removeEventListener('pointermove', this.onStickMove);
+    window.removeEventListener('pointerup', this.onStickEnd);
+    window.removeEventListener('pointercancel', this.onStickEnd);
+    this.onStickEnd();
+    this.root.innerHTML = '';
+  }
+
+  private bindControls(): void {
+    this.root.querySelector('[data-pause]')?.addEventListener('click', this.callbacks.onPause);
+    this.root.querySelector('[data-stick]')?.addEventListener('pointerdown', (event) => {
+      const pointer = event as PointerEvent;
+      (event.currentTarget as HTMLElement).setPointerCapture(pointer.pointerId);
+      this.updateStick(pointer);
+    });
+    window.addEventListener('pointermove', this.onStickMove, { passive: false });
+    window.addEventListener('pointerup', this.onStickEnd);
+    window.addEventListener('pointercancel', this.onStickEnd);
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-vaction]').forEach((button) => {
+      const action = button.dataset.vaction as InputAction;
+      const release = (): void => this.input.setVirtualAction(action, false);
+      button.addEventListener('pointerdown', (event) => {
+        event.preventDefault();
+        button.setPointerCapture((event as PointerEvent).pointerId);
+        this.input.setVirtualAction(action, true);
+      });
+      button.addEventListener('pointerup', release);
+      button.addEventListener('pointercancel', release);
+      button.addEventListener('lostpointercapture', release);
+    });
+  }
+
+  private updateStick(event: PointerEvent): void {
+    const stick = this.root.querySelector<HTMLElement>('[data-stick]');
+    const knob = this.root.querySelector<HTMLElement>('[data-stick-knob]');
+    if (!stick || !knob || !stick.hasPointerCapture(event.pointerId)) return;
+    const rect = stick.getBoundingClientRect();
+    const max = rect.width * 0.29;
+    let x = event.clientX - (rect.left + rect.width / 2);
+    let y = event.clientY - (rect.top + rect.height / 2);
+    const length = Math.hypot(x, y);
+    if (length > max) {
+      x = (x / length) * max;
+      y = (y / length) * max;
+    }
+    this.input.setVirtualMovement(x / max, y / max);
+    knob.style.transform = `translate(${x}px, ${y}px)`;
+    event.preventDefault();
+  }
+
+  private renderMarket(save: GameSave): void {
+    const modalRoot = this.root.querySelector<HTMLElement>('[data-modal-root]');
+    if (!modalRoot) return;
+    modalRoot.innerHTML = `
+      <section class="dialog-shade" role="dialog" aria-modal="true" aria-labelledby="market-title">
+        <div class="market-card"><div class="market-card__header"><span class="eyebrow">BB / ${this.i18n.t('ui.marketStamp')}</span><button class="icon-button" type="button" data-market-close aria-label="${this.i18n.t('shop.close')}">×</button></div>
+          <h2 id="market-title">${this.i18n.t('shop.title')}</h2><p>${this.i18n.t('shop.subtitle')}</p>
+          <div class="market-inventory">${this.i18n.t('shop.inventory', { bread: save.inventory.bread, soda: save.inventory.soda })}</div>
+          <div class="market-money">${this.i18n.t('shop.money', { amount: save.money.toLocaleString(this.i18n.getLocale()) })}</div>
+          <div class="market-items">${MARKET_ITEMS.map(
+            (item) => `
+            <article class="market-item"><span class="market-item__icon market-item__icon--${item.id}" aria-hidden="true">${this.marketIcon(item.id)}</span><div><b>${this.i18n.t(item.nameKey)}</b><small>${save.inventory[item.id]} ×</small></div><button type="button" class="button button--small" data-buy="${item.id}">${this.i18n.t('shop.buy', { price: item.price })}</button></article>`,
+          ).join('')}</div>
+          <button class="button button--ghost market-close" type="button" data-market-close>${this.i18n.t('shop.close')}</button>
+        </div>
+      </section>`;
+    modalRoot.querySelectorAll<HTMLButtonElement>('[data-buy]').forEach((button) => {
+      button.addEventListener('click', () => this.callbacks.onBuy(button.dataset.buy ?? ''));
+    });
+    modalRoot
+      .querySelectorAll('[data-market-close]')
+      .forEach((button) => button.addEventListener('click', () => this.closeModal()));
+  }
+
+  private marketIcon(itemId: string): string {
+    switch (itemId) {
+      case 'bread':
+        return '▱';
+      case 'soda':
+        return '◉';
+      case 'sausage':
+        return '∿';
+      case 'milk':
+        return '▯';
+      default:
+        return '✦';
+    }
+  }
+
+  private drawMinimap(frame: HudFrame): void {
+    const context = this.minimap.getContext('2d');
+    if (!context) return;
+    const width = this.minimap.width;
+    const height = this.minimap.height;
+    context.clearRect(0, 0, width, height);
+    context.fillStyle = 'rgba(17, 21, 27, 0.95)';
+    context.fillRect(0, 0, width, height);
+    const mapX = (x: number): number => 10 + ((x + 100) / 200) * (width - 20);
+    const mapY = (z: number): number => 10 + ((100 - z) / 200) * (height - 20);
+    context.strokeStyle = 'rgba(194, 180, 154, .42)';
+    context.lineWidth = 4;
+    for (const road of [-72, -36, 0, 36, 72]) {
+      context.beginPath();
+      context.moveTo(mapX(-100), mapY(road));
+      context.lineTo(mapX(100), mapY(road));
+      context.stroke();
+      context.beginPath();
+      context.moveTo(mapX(road), mapY(100));
+      context.lineTo(mapX(road), mapY(-100));
+      context.stroke();
+    }
+    context.fillStyle = '#d3c09d';
+    for (const marker of WORLD_MARKERS) {
+      context.beginPath();
+      context.arc(
+        mapX(marker.x),
+        mapY(marker.z),
+        marker.id === frame.activeMarker ? 4 : 2.5,
+        0,
+        Math.PI * 2,
+      );
+      context.fillStyle = marker.id === frame.activeMarker ? '#61e0d7' : '#db9467';
+      context.fill();
+    }
+    for (const vehicle of frame.vehicles) {
+      if (!vehicle.active) continue;
+      context.fillStyle = vehicle.stolen ? '#f26ab8' : '#e4c66e';
+      context.fillRect(mapX(vehicle.x) - 2, mapY(vehicle.z) - 2, 4, 4);
+    }
+    context.fillStyle = '#fa5168';
+    frame.police.forEach((police) => {
+      context.beginPath();
+      context.arc(mapX(police.x), mapY(police.z), 2.5, 0, Math.PI * 2);
+      context.fill();
+    });
+    context.save();
+    context.translate(mapX(frame.position.x), mapY(frame.position.z));
+    context.rotate(0);
+    context.fillStyle = '#72eee4';
+    context.strokeStyle = '#15222a';
+    context.lineWidth = 2;
+    context.beginPath();
+    context.moveTo(0, -7);
+    context.lineTo(5, 5);
+    context.lineTo(0, 3);
+    context.lineTo(-5, 5);
+    context.closePath();
+    context.fill();
+    context.stroke();
+    context.restore();
+  }
+
+  private setText(selector: string, value: string): void {
+    const element = this.root.querySelector<HTMLElement>(selector);
+    if (element) element.textContent = value;
+  }
+}

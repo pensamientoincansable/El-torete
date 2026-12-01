@@ -1,0 +1,168 @@
+export interface VehicleDefinition {
+  id: string;
+  nameKey: string;
+  typeKey: string;
+  paint: number;
+  roof: number;
+  baseValue: number;
+  rarity: number;
+  length: number;
+  width: number;
+  maxSpeed: number;
+  acceleration: number;
+  bodyStyle:
+    'sedan' | 'coupe' | 'offroad' | 'sport' | 'super' | 'motorcycle' | 'van' | 'pickup' | 'utility';
+  spawn: { x: number; z: number; yaw: number };
+}
+
+export const VEHICLES: VehicleDefinition[] = [
+  {
+    id: 'madrid-1500',
+    nameKey: 'vehicle.sedan',
+    typeKey: 'vehicle.type.sedan',
+    paint: 0xb7a88a,
+    roof: 0x36343b,
+    baseValue: 520,
+    rarity: 0.9,
+    length: 3.8,
+    width: 1.65,
+    maxSpeed: 20,
+    acceleration: 9,
+    bodyStyle: 'sedan',
+    spawn: { x: -13, z: 3, yaw: Math.PI / 2 },
+  },
+  {
+    id: 'rayo-gt',
+    nameKey: 'vehicle.coupe',
+    typeKey: 'vehicle.type.coupe',
+    paint: 0x9d342f,
+    roof: 0x312c32,
+    baseValue: 870,
+    rarity: 1.1,
+    length: 4.05,
+    width: 1.75,
+    maxSpeed: 24,
+    acceleration: 11,
+    bodyStyle: 'coupe',
+    spawn: { x: 16, z: 10, yaw: -Math.PI / 2 },
+  },
+  {
+    id: 'mastin-4x4',
+    nameKey: 'vehicle.offroad',
+    typeKey: 'vehicle.type.offroad',
+    paint: 0x46634b,
+    roof: 0xd1c5a1,
+    baseValue: 1100,
+    rarity: 1.18,
+    length: 4.15,
+    width: 1.85,
+    maxSpeed: 19,
+    acceleration: 8.5,
+    bodyStyle: 'offroad',
+    spawn: { x: -47, z: 2, yaw: Math.PI / 2 },
+  },
+  {
+    id: 'tormenta-xr',
+    nameKey: 'vehicle.sport',
+    typeKey: 'vehicle.type.sport',
+    paint: 0xe1a23e,
+    roof: 0x292a32,
+    baseValue: 1640,
+    rarity: 1.3,
+    length: 4.25,
+    width: 1.82,
+    maxSpeed: 27,
+    acceleration: 13,
+    bodyStyle: 'sport',
+    spawn: { x: 48, z: -4, yaw: -Math.PI / 2 },
+  },
+  {
+    id: 'fenix-2000',
+    nameKey: 'vehicle.super',
+    typeKey: 'vehicle.type.super',
+    paint: 0x3f7892,
+    roof: 0x252d35,
+    baseValue: 3100,
+    rarity: 1.65,
+    length: 4.5,
+    width: 1.9,
+    maxSpeed: 31,
+    acceleration: 15,
+    bodyStyle: 'super',
+    spawn: { x: 72, z: 39, yaw: Math.PI },
+  },
+  {
+    id: 'avispa-125',
+    nameKey: 'vehicle.motorcycle',
+    typeKey: 'vehicle.type.motorcycle',
+    paint: 0xe6cc47,
+    roof: 0x312b34,
+    baseValue: 330,
+    rarity: 1.08,
+    length: 2.1,
+    width: 0.75,
+    maxSpeed: 24,
+    acceleration: 14,
+    bodyStyle: 'motorcycle',
+    spawn: { x: -1, z: -15, yaw: Math.PI },
+  },
+  {
+    id: 'cartero',
+    nameKey: 'vehicle.van',
+    typeKey: 'vehicle.type.van',
+    paint: 0xddd3bf,
+    roof: 0x456c67,
+    baseValue: 760,
+    rarity: 1.05,
+    length: 4.65,
+    width: 1.9,
+    maxSpeed: 18,
+    acceleration: 7.5,
+    bodyStyle: 'van',
+    spawn: { x: 30, z: -31, yaw: 0 },
+  },
+  {
+    id: 'volquete',
+    nameKey: 'vehicle.pickup',
+    typeKey: 'vehicle.type.pickup',
+    paint: 0x879650,
+    roof: 0x51443a,
+    baseValue: 1080,
+    rarity: 1.16,
+    length: 4.25,
+    width: 1.8,
+    maxSpeed: 20,
+    acceleration: 8,
+    bodyStyle: 'pickup',
+    spawn: { x: -50, z: -35, yaw: -Math.PI / 2 },
+  },
+  {
+    id: 'chispa-600',
+    nameKey: 'vehicle.utility',
+    typeKey: 'vehicle.type.utility',
+    paint: 0xc96b4d,
+    roof: 0xd8c4a0,
+    baseValue: 390,
+    rarity: 1.02,
+    length: 3.1,
+    width: 1.5,
+    maxSpeed: 17,
+    acceleration: 8.7,
+    bodyStyle: 'utility',
+    spawn: { x: 4, z: 39, yaw: Math.PI },
+  },
+];
+
+export function vehicleValue(
+  vehicle: VehicleDefinition,
+  condition: number,
+  heat: number,
+  chapter: number,
+): number {
+  const conditionFactor = 0.35 + Math.max(0.15, Math.min(1, condition)) * 0.65;
+  const heatFactor = Math.max(0.62, 1 - heat * 0.055);
+  const demandFactor = 1 + Math.min(0.18, Math.max(0, chapter - 1) * 0.035);
+  return Math.round(
+    vehicle.baseValue * vehicle.rarity * conditionFactor * heatFactor * demandFactor,
+  );
+}

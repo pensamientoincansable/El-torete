@@ -1,0 +1,1 @@
+Los modelos, la vegetación, el tráfico y la lluvia se generan con geometría/materiales Three.js en cliente para evitar descargas externas, CORS y coste de almacenamiento. Este directorio queda reservado para futuros assets locales optimizados (glTF/Draco, KTX2/Basis y audio comprimido).
