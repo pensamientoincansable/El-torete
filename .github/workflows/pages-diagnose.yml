@@ -11,19 +11,14 @@ jobs:
   probe:
     runs-on: ubuntu-latest
     steps:
-      - name: Probe Pages write permissions
+      - name: Try repointing Pages to gh-pages branch
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set +e
           post() { gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" -f state="$1" -f context="$2" -f description="$3" > /dev/null; }
-          echo "--- before ---"; gh api "repos/$GITHUB_REPOSITORY/pages" > before.json 2>err.txt || true; cat before.json err.txt
-          echo "--- attempt PUT build_type=workflow ---"
-          gh api -X PUT "repos/$GITHUB_REPOSITORY/pages" -f build_type=workflow > put1.json 2>put1.err; echo "exit=$?"; cat put1.json put1.err | head -5
-          echo "--- after ---"; gh api "repos/$GITHUB_REPOSITORY/pages" > after.json 2>/dev/null || true; cat after.json
-          b=$(jq -r '"type=" + (.build_type // "?") + " src=" + (.source.branch // "-")' before.json 2>/dev/null)
-          a=$(jq -r '"type=" + (.build_type // "?") + " src=" + (.source.branch // "-")' after.json 2>/dev/null)
-          post success pages-before "$(printf '%s' "$b" | head -c 120)"
-          post success pages-after "$(printf '%s' "$a" | head -c 120)"
-          post success pages-put "$(head -c 90 put1.err put1.json 2>/dev/null | tr '\n' ' ')"
-          echo done
+          out=$(gh api -X PUT "repos/$GITHUB_REPOSITORY/pages" -f build_type=legacy -f source[branch]=gh-pages -f source[path]=/ 2>&1)
+          echo "$out"
+          post success pages-put-branch "$(printf '%s' "$out" | tr '\n' ' ' | head -c 120)"
+          gh api "repos/$GITHUB_REPOSITORY/pages" > after.json 2>/dev/null
+          post success pages-config "$(jq -r '"type=" + (.build_type // "?") + " src=" + (.source.branch // "-") + (.source.path // "")' after.json 2>/dev/null | head -c 120)"
