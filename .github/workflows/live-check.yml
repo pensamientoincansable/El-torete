@@ -3,6 +3,7 @@ on:
   push:
     branches:
       - main
+      - arena/ee915d85-el-torete
   workflow_dispatch:
 permissions:
   contents: read
