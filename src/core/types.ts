@@ -1,0 +1,73 @@
+export type Locale = 'es' | 'fr' | 'en' | 'pt';
+export type QualityPreset = 'auto' | 'low' | 'medium' | 'high' | 'ultra';
+export type ShadowQuality = 'off' | 'basic' | 'pcf';
+export type PostEffect = 'none' | 'scanlines' | 'vignette' | 'bloom';
+export type VehicleStatus = 'parked' | 'stolen' | 'sold';
+
+export interface GraphicsSettings {
+  preset: QualityPreset;
+  resolutionScale: number;
+  drawDistance: number;
+  shadows: ShadowQuality;
+  trafficDensity: number;
+  pedestrianDensity: number;
+  postEffect: PostEffect;
+  textureQuality: 'low' | 'high';
+  fpsTarget: 30 | 60;
+  dynamicResolution: boolean;
+  debug: boolean;
+}
+
+export type InputAction =
+  | 'moveForward'
+  | 'moveBackward'
+  | 'moveLeft'
+  | 'moveRight'
+  | 'interact'
+  | 'steal'
+  | 'run'
+  | 'jump'
+  | 'attack'
+  | 'useItem';
+
+export type KeyBindings = Record<InputAction, string>;
+
+export interface VectorSave {
+  x: number;
+  z: number;
+  yaw: number;
+}
+
+export interface GameSave {
+  version: 1;
+  slot: number;
+  chapter: number;
+  money: number;
+  barrioReputation: number;
+  policeReputation: number;
+  contactReputation: number;
+  inventory: {
+    bread: number;
+    soda: number;
+    sausage: number;
+    milk: number;
+  };
+  vehicleStatus: Record<string, VehicleStatus>;
+  vehiclePositions: Record<string, VectorSave>;
+  garage: Array<{ vehicleId: string; condition: number }>;
+  activeVehicleId: string | null;
+  player: VectorSave;
+  heat: number;
+  deliveredGroceries: boolean;
+  envelopeCollected: boolean;
+  finished: boolean;
+  playTimeSeconds: number;
+  updatedAt: number;
+}
+
+export interface DeviceProfile {
+  preset: Exclude<QualityPreset, 'auto'>;
+  gpu: string;
+  mobile: boolean;
+  webgl: boolean;
+}

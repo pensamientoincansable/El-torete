@@ -1,0 +1,195 @@
+import * as THREE from 'three';
+
+interface PedestrianAgent {
+  x: number;
+  z: number;
+  axis: 'x' | 'z';
+  direction: 1 | -1;
+  speed: number;
+  phase: number;
+  clothing: number;
+  trousers: number;
+}
+
+/** Peatones de bajo coste: seis InstancedMesh comparten la pose de una multitud. */
+export class CrowdSystem {
+  readonly root = new THREE.Group();
+  private readonly capacity = 24;
+  private readonly agents: PedestrianAgent[] = [];
+  private readonly torso: THREE.InstancedMesh;
+  private readonly head: THREE.InstancedMesh;
+  private readonly leftArm: THREE.InstancedMesh;
+  private readonly rightArm: THREE.InstancedMesh;
+  private readonly leftLeg: THREE.InstancedMesh;
+  private readonly rightLeg: THREE.InstancedMesh;
+  private activeCount = 17;
+  private readonly rotation = new THREE.Quaternion();
+  private readonly localRotation = new THREE.Quaternion();
+  private readonly finalRotation = new THREE.Quaternion();
+  private readonly matrix = new THREE.Matrix4();
+  private readonly position = new THREE.Vector3();
+  private readonly offset = new THREE.Vector3();
+  private readonly scale = new THREE.Vector3(1, 1, 1);
+  private readonly axisY = new THREE.Vector3(0, 1, 0);
+  private readonly axisX = new THREE.Vector3(1, 0, 0);
+
+  constructor() {
+    const skin = new THREE.MeshStandardMaterial({
+      color: 0xc88e6e,
+      roughness: 0.95,
+      flatShading: true,
+    });
+    const clothes = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.95,
+      flatShading: true,
+    });
+    const pants = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.95,
+      flatShading: true,
+    });
+    this.torso = this.makeMesh(new THREE.BoxGeometry(0.43, 0.68, 0.29), clothes);
+    this.head = this.makeMesh(new THREE.DodecahedronGeometry(0.205, 0), skin);
+    this.leftArm = this.makeMesh(new THREE.BoxGeometry(0.13, 0.52, 0.15), clothes);
+    this.rightArm = this.makeMesh(new THREE.BoxGeometry(0.13, 0.52, 0.15), clothes);
+    this.leftLeg = this.makeMesh(new THREE.BoxGeometry(0.16, 0.58, 0.18), pants);
+    this.rightLeg = this.makeMesh(new THREE.BoxGeometry(0.16, 0.58, 0.18), pants);
+    this.initializeAgents();
+    this.updateMatrices();
+  }
+
+  setDensity(density: number): void {
+    this.activeCount = Math.round(this.capacity * THREE.MathUtils.clamp(density, 0, 1));
+    for (const mesh of this.meshes()) mesh.count = this.activeCount;
+    this.updateMatrices();
+  }
+
+  scareNear(x: number, z: number): boolean {
+    let nearest: PedestrianAgent | null = null;
+    let nearestDistance = 3.2;
+    for (let index = 0; index < this.activeCount; index += 1) {
+      const agent = this.agents[index];
+      const distance = Math.hypot(agent.x - x, agent.z - z);
+      if (distance < nearestDistance) {
+        nearest = agent;
+        nearestDistance = distance;
+      }
+    }
+    if (!nearest) return false;
+    nearest.direction = nearest.direction === 1 ? -1 : 1;
+    nearest.speed = Math.min(1.8, nearest.speed + 0.4);
+    return true;
+  }
+
+  update(delta: number): void {
+    for (const agent of this.agents) {
+      agent.phase += delta * agent.speed * 5;
+      if (agent.axis === 'x') {
+        agent.x += agent.direction * agent.speed * delta;
+        if (agent.x > 84 || agent.x < -84) agent.direction = agent.direction === 1 ? -1 : 1;
+      } else {
+        agent.z += agent.direction * agent.speed * delta;
+        if (agent.z > 84 || agent.z < -84) agent.direction = agent.direction === 1 ? -1 : 1;
+      }
+    }
+    this.updateMatrices();
+  }
+
+  private initializeAgents(): void {
+    const clothes = [
+      0x385d63, 0xc57955, 0x84734f, 0x665178, 0x49654b, 0x9b4543, 0x49718d, 0xd0ad52,
+    ];
+    const trousers = [0x393842, 0x4d4a46, 0x414c52, 0x665c50];
+    for (let index = 0; index < this.capacity; index += 1) {
+      const axis = index % 2 === 0 ? 'x' : 'z';
+      const road = ((Math.floor(index / 2) % 5) - 2) * 36;
+      const side = index % 4 < 2 ? 5.5 : -5.5;
+      this.agents.push({
+        x: axis === 'x' ? -78 + ((index * 17) % 155) : road + side,
+        z: axis === 'x' ? road + side : -78 + ((index * 29) % 155),
+        axis,
+        direction: index % 3 === 0 ? -1 : 1,
+        speed: 0.8 + (index % 4) * 0.11,
+        phase: index * 0.65,
+        clothing: clothes[index % clothes.length],
+        trousers: trousers[index % trousers.length],
+      });
+    }
+    this.agents.forEach((agent, index) => {
+      this.torso.setColorAt(index, new THREE.Color(agent.clothing));
+      this.leftArm.setColorAt(index, new THREE.Color(agent.clothing));
+      this.rightArm.setColorAt(index, new THREE.Color(agent.clothing));
+      this.leftLeg.setColorAt(index, new THREE.Color(agent.trousers));
+      this.rightLeg.setColorAt(index, new THREE.Color(agent.trousers));
+    });
+    for (const mesh of this.meshes()) {
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    }
+  }
+
+  private makeMesh(geometry: THREE.BufferGeometry, material: THREE.Material): THREE.InstancedMesh {
+    const mesh = new THREE.InstancedMesh(geometry, material, this.capacity);
+    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    mesh.frustumCulled = true;
+    this.root.add(mesh);
+    return mesh;
+  }
+
+  private meshes(): THREE.InstancedMesh[] {
+    return [this.torso, this.head, this.leftArm, this.rightArm, this.leftLeg, this.rightLeg];
+  }
+
+  private updateMatrices(): void {
+    for (let index = 0; index < this.activeCount; index += 1) {
+      const agent = this.agents[index];
+      const yaw =
+        agent.axis === 'x'
+          ? agent.direction > 0
+            ? -Math.PI / 2
+            : Math.PI / 2
+          : agent.direction > 0
+            ? Math.PI
+            : 0;
+      this.rotation.setFromAxisAngle(this.axisY, yaw);
+      const swing = Math.sin(agent.phase) * 0.34;
+      this.write(this.torso, index, agent, 0, 1.02, 0, 0);
+      this.write(this.head, index, agent, 0, 1.56, 0, 0, 0.95);
+      this.write(this.leftArm, index, agent, -0.32, 1.04, 0, -swing, 0.95);
+      this.write(this.rightArm, index, agent, 0.32, 1.04, 0, swing, 0.95);
+      this.write(this.leftLeg, index, agent, -0.13, 0.48, 0, swing, 0.93);
+      this.write(this.rightLeg, index, agent, 0.13, 0.48, 0, -swing, 0.93);
+    }
+    for (const mesh of this.meshes()) mesh.instanceMatrix.needsUpdate = true;
+  }
+
+  private write(
+    mesh: THREE.InstancedMesh,
+    index: number,
+    agent: PedestrianAgent,
+    offsetX: number,
+    y: number,
+    offsetZ: number,
+    swing: number,
+    scaleFactor = 1,
+  ): void {
+    this.position.set(agent.x, y, agent.z);
+    this.offset.set(offsetX, 0, offsetZ).applyQuaternion(this.rotation);
+    this.position.add(this.offset);
+    this.localRotation.setFromAxisAngle(this.axisX, swing);
+    this.finalRotation.copy(this.rotation).multiply(this.localRotation);
+    this.scale.set(scaleFactor, scaleFactor, scaleFactor);
+    this.matrix.compose(this.position, this.finalRotation, this.scale);
+    mesh.setMatrixAt(index, this.matrix);
+  }
+
+  dispose(): void {
+    for (const mesh of this.meshes()) {
+      mesh.geometry.dispose();
+      const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      materials.forEach((material) => material.dispose());
+    }
+  }
+}

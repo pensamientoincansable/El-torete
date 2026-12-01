@@ -1,0 +1,326 @@
+import { AppStore, createNewSave, DEFAULT_BINDINGS } from './store';
+import { I18n } from './i18n';
+import { ErrorBoundary } from './error-boundary';
+import type { GameScene } from '../scenes/game-scene';
+import { detectDeviceProfile, settingsForPreset } from './quality';
+import type { DeviceProfile, GameSave, GraphicsSettings, KeyBindings, Locale } from './types';
+import { saveManager } from './save';
+import { logger } from './logger';
+
+const LANGUAGE_KEY = 'bb85.language';
+const SETTINGS_KEY = 'bb85.settings';
+const BINDINGS_KEY = 'bb85.bindings';
+
+function readLocale(): Locale | null {
+  try {
+    const locale = localStorage.getItem(LANGUAGE_KEY);
+    return locale === 'es' || locale === 'fr' || locale === 'en' || locale === 'pt' ? locale : null;
+  } catch {
+    return null;
+  }
+}
+
+function readSettings(profile: DeviceProfile): GraphicsSettings {
+  const recommended = settingsForPreset('auto', profile);
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    if (!raw) return recommended;
+    const stored = JSON.parse(raw) as Partial<GraphicsSettings>;
+    const merged = { ...recommended, ...stored };
+    if (
+      !['auto', 'low', 'medium', 'high', 'ultra'].includes(merged.preset) ||
+      !['off', 'basic', 'pcf'].includes(merged.shadows) ||
+      !['none', 'scanlines', 'vignette', 'bloom'].includes(merged.postEffect) ||
+      !['low', 'high'].includes(merged.textureQuality)
+    ) {
+      return recommended;
+    }
+    return {
+      ...merged,
+      resolutionScale: Math.max(0.55, Math.min(1.2, Number(merged.resolutionScale) || 0.82)),
+      drawDistance: Math.max(70, Math.min(260, Number(merged.drawDistance) || 128)),
+      trafficDensity: Math.max(0, Math.min(1, Number(merged.trafficDensity) || 0)),
+      pedestrianDensity: Math.max(0, Math.min(1, Number(merged.pedestrianDensity) || 0)),
+      fpsTarget: merged.fpsTarget === 30 ? 30 : 60,
+      dynamicResolution: Boolean(merged.dynamicResolution),
+      debug: Boolean(merged.debug),
+    };
+  } catch (error) {
+    logger.warn('Unable to read saved graphics settings.', error);
+    return recommended;
+  }
+}
+
+function readBindings(): KeyBindings {
+  try {
+    const raw = localStorage.getItem(BINDINGS_KEY);
+    if (!raw) return { ...DEFAULT_BINDINGS };
+    const stored = JSON.parse(raw) as Partial<KeyBindings>;
+    return { ...DEFAULT_BINDINGS, ...stored };
+  } catch {
+    return { ...DEFAULT_BINDINGS };
+  }
+}
+
+export class GameApp {
+  readonly i18n: I18n;
+  readonly store: AppStore;
+  readonly profile: DeviceProfile;
+  readonly errorBoundary: ErrorBoundary;
+  private readonly sceneRoot: HTMLElement;
+  private readonly overlayRoot: HTMLElement;
+  private locale: Locale;
+  private settings: GraphicsSettings;
+  private bindings: KeyBindings;
+  private currentGame: GameScene | null = null;
+  private settingsCleanup: (() => void) | null = null;
+  private routeVersion = 0;
+  private settingsReturn: 'menu' | 'game' = 'menu';
+  private slotsReturn: 'menu' | 'game' = 'menu';
+  private returnSave: GameSave | null = null;
+
+  constructor(sceneRoot: HTMLElement, overlayRoot: HTMLElement, errorRoot: HTMLElement) {
+    this.sceneRoot = sceneRoot;
+    this.overlayRoot = overlayRoot;
+    this.profile = detectDeviceProfile();
+    this.locale = readLocale() ?? 'es';
+    this.i18n = new I18n(this.locale);
+    this.settings = readSettings(this.profile);
+    this.bindings = readBindings();
+    this.store = new AppStore({
+      locale: this.locale,
+      settings: this.settings,
+      keyBindings: this.bindings,
+      activeSave: null,
+      activeScene: 'language',
+    });
+    this.errorBoundary = new ErrorBoundary(errorRoot, this.i18n);
+  }
+
+  async init(): Promise<void> {
+    await saveManager.init();
+    this.i18n.setLocale(this.locale);
+    if (readLocale()) await this.showMenu();
+    else await this.showLanguage();
+  }
+
+  async showLanguage(): Promise<void> {
+    this.disposeCurrentGame();
+    this.disposeSettings();
+    const route = ++this.routeVersion;
+    this.store.setState({ activeScene: 'language' });
+    this.overlayRoot.innerHTML = '';
+    const { mountLanguageScene } = await import('../scenes/language-scene');
+    if (route !== this.routeVersion) return;
+    mountLanguageScene(this.sceneRoot, this.i18n, (locale) => {
+      this.setLocale(locale);
+      void this.showMenu();
+    });
+  }
+
+  async showMenu(): Promise<void> {
+    this.disposeCurrentGame();
+    this.disposeSettings();
+    const route = ++this.routeVersion;
+    this.store.setState({ activeScene: 'menu' });
+    this.overlayRoot.innerHTML = '';
+    const quick = await saveManager.readQuick();
+    const { mountMenuScene } = await import('../scenes/menu-scene');
+    if (route !== this.routeVersion) return;
+    mountMenuScene(this.sceneRoot, this.i18n, Boolean(quick), {
+      onStart: () => void this.continueGame(),
+      onNewGame: () => void this.startGame(createNewSave(1)),
+      onSlots: () => void this.showSlots('menu'),
+      onSettings: () => void this.showSettings('menu'),
+      onCredits: () => undefined,
+    });
+  }
+
+  async continueGame(): Promise<void> {
+    const quick = await saveManager.readQuick();
+    await this.startGame(quick ?? createNewSave(1));
+  }
+
+  async startGame(save: GameSave): Promise<void> {
+    this.disposeCurrentGame();
+    this.disposeSettings();
+    const route = ++this.routeVersion;
+    const normalized = JSON.parse(JSON.stringify(save)) as GameSave;
+    normalized.slot = Math.min(3, Math.max(1, normalized.slot || 1));
+    this.store.setState({ activeScene: 'game', activeSave: normalized });
+    this.sceneRoot.innerHTML = '';
+    this.overlayRoot.innerHTML = '';
+    const { mountGameScene } = await import('../scenes/game-scene');
+    if (route !== this.routeVersion) return;
+    this.currentGame = mountGameScene(
+      this.sceneRoot,
+      this.overlayRoot,
+      this.i18n,
+      normalized,
+      this.settings,
+      this.bindings,
+      {
+        onSettings: (snapshot) => void this.showSettings('game', snapshot),
+        onMenu: (snapshot) => {
+          this.store.setState({ activeSave: snapshot });
+          void this.showMenu();
+        },
+      },
+    );
+    void saveManager.saveSlot(normalized, normalized.slot);
+  }
+
+  async showSettings(returnTo: 'menu' | 'game', saveOverride?: GameSave): Promise<void> {
+    this.settingsReturn = returnTo;
+    if (returnTo === 'game') {
+      this.returnSave =
+        saveOverride ?? this.currentGame?.getSaveSnapshot() ?? this.store.getState().activeSave;
+      this.disposeCurrentGame();
+    }
+    const route = ++this.routeVersion;
+    this.disposeSettings();
+    this.store.setState({ activeScene: 'settings' });
+    this.overlayRoot.innerHTML = '';
+    const { mountSettingsScene } = await import('../scenes/settings-scene');
+    if (route !== this.routeVersion) return;
+    this.settingsCleanup = mountSettingsScene(
+      this.sceneRoot,
+      this.i18n,
+      this.settings,
+      this.bindings,
+      this.locale,
+      this.profile,
+      {
+        onBack: () => {
+          if (this.settingsReturn === 'game' && this.returnSave) {
+            const save = this.returnSave;
+            this.returnSave = null;
+            void this.startGame(save);
+          } else {
+            void this.showMenu();
+          }
+        },
+        onSettingsChange: (settings) => {
+          this.settings = { ...settings };
+          this.store.setState({ settings: this.settings });
+          this.writeStorage(SETTINGS_KEY, this.settings);
+        },
+        onBindingsChange: (bindings) => {
+          this.bindings = { ...bindings };
+          this.store.setState({ keyBindings: this.bindings });
+          this.writeStorage(BINDINGS_KEY, this.bindings);
+        },
+        onLocaleChange: (locale) => this.setLocale(locale),
+      },
+    );
+  }
+
+  async showSlots(returnTo: 'menu' | 'game', saveOverride?: GameSave): Promise<void> {
+    this.slotsReturn = returnTo;
+    if (returnTo === 'game') {
+      this.returnSave =
+        saveOverride ?? this.currentGame?.getSaveSnapshot() ?? this.store.getState().activeSave;
+      this.disposeCurrentGame();
+    }
+    const route = ++this.routeVersion;
+    this.disposeSettings();
+    this.store.setState({ activeScene: 'slots' });
+    this.overlayRoot.innerHTML = '';
+    const [slots, quick] = await Promise.all([saveManager.listSlots(), saveManager.readQuick()]);
+    const { mountSlotsScene } = await import('../scenes/slots-scene');
+    if (route !== this.routeVersion) return;
+    const currentSave = this.slotsReturn === 'game' ? this.returnSave : null;
+    mountSlotsScene(this.sceneRoot, this.i18n, slots, quick, currentSave, {
+      onBack: () => this.leaveSlots(),
+      onChooseSlot: (slot, loaded) => {
+        const save = loaded ?? createNewSave(slot);
+        save.slot = slot;
+        this.returnSave = null;
+        void this.startGame(save);
+      },
+      onSaveSlot: (slot) => {
+        if (!this.returnSave) return;
+        const save = { ...this.returnSave, slot };
+        void saveManager.saveSlot(save, slot).then(() => {
+          this.returnSave = save;
+          void this.showSlots(this.slotsReturn, save);
+        });
+      },
+      onQuickLoad: () => {
+        void saveManager.readQuick().then((save) => {
+          if (save) {
+            this.returnSave = null;
+            void this.startGame(save);
+          }
+        });
+      },
+      onQuickSave: () => {
+        if (!this.returnSave) return;
+        void saveManager
+          .saveQuick(this.returnSave)
+          .then(() => void this.showSlots(this.slotsReturn, this.returnSave ?? undefined));
+      },
+      onExport: () => {
+        const save = currentSave ?? quick;
+        if (save) void saveManager.exportSave(save);
+      },
+      onImport: (file) => {
+        void saveManager
+          .importFile(file)
+          .then((save) => {
+            this.returnSave = null;
+            void this.startGame(save);
+          })
+          .catch(() => this.showNotice(this.i18n.t('slots.invalid')));
+      },
+    });
+  }
+
+  private async leaveSlots(): Promise<void> {
+    if (this.slotsReturn === 'game' && this.returnSave) {
+      const save = this.returnSave;
+      this.returnSave = null;
+      await this.startGame(save);
+    } else {
+      await this.showMenu();
+    }
+  }
+
+  private setLocale(locale: Locale): void {
+    this.locale = locale;
+    this.i18n.setLocale(locale);
+    this.store.setState({ locale });
+    try {
+      localStorage.setItem(LANGUAGE_KEY, locale);
+    } catch {
+      logger.warn('Language preference could not be saved.');
+    }
+  }
+
+  private writeStorage(key: string, value: unknown): void {
+    try {
+      localStorage.setItem(key, JSON.stringify(value));
+    } catch (error) {
+      logger.warn('A preference could not be saved.', error);
+    }
+  }
+
+  private showNotice(message: string): void {
+    const notice = document.createElement('div');
+    notice.className = 'screen-notice';
+    notice.textContent = message;
+    this.overlayRoot.append(notice);
+    window.setTimeout(() => notice.remove(), 3200);
+  }
+
+  private disposeCurrentGame(): void {
+    if (!this.currentGame) return;
+    this.currentGame.dispose();
+    this.currentGame = null;
+  }
+
+  private disposeSettings(): void {
+    this.settingsCleanup?.();
+    this.settingsCleanup = null;
+  }
+}
