@@ -1,0 +1,22 @@
+name: Pages diagnose
+on:
+  push:
+    branches:
+      - arena/ee915d85-el-torete
+permissions:
+  contents: read
+  pages: read
+  statuses: write
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Probe Pages configuration
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          json=$(gh api "repos/$GITHUB_REPOSITORY/pages" 2>/dev/null || echo '{"error":"no-access"}')
+          printf '%s\n' "$json"
+          summary=$(printf '%s' "$json" | jq -r 'if .error then "error=\(.error)" else "build_type=\(.build_type) status=\(.status) src=\(.source.branch // "-")\(.source.path // "-")" end' 2>/dev/null || echo "parse-failed")
+          echo "SUMMARY: $summary"
+          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" -f state=success -f context=pages-probe -f description="$summary" > /dev/null
