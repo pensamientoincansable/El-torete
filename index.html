@@ -23,6 +23,114 @@
       <div id="overlay-root"></div>
       <div id="error-root"></div>
     </div>
+
+    <!--
+      Pantalla de arranque: se muestra antes de cargar el bundle y evita que la
+      página parezca vacía mientras Vite/Three.js se descargan. main.ts la retira
+      en cuanto la primera escena está montada.
+    -->
+    <div id="boot-screen" role="status" aria-live="polite">
+      <div class="boot-screen__mark" aria-hidden="true">BB<small>1985</small></div>
+      <p class="boot-screen__title">Barrio Bajo · Madrid 1985</p>
+      <p class="boot-screen__status" data-boot-status>Cargando el barrio…</p>
+      <noscript>
+        <p class="boot-screen__status">Necesitas activar JavaScript para jugar.</p>
+      </noscript>
+    </div>
+    <style>
+      body {
+        margin: 0;
+        background: #100e17;
+        color: #f2e8db;
+      }
+      #boot-screen {
+        position: fixed;
+        inset: 0;
+        z-index: 50;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+        padding: 24px;
+        background:
+          radial-gradient(circle at 50% 32%, rgba(240, 80, 184, 0.16), transparent 58%), #100e17;
+        font-family: 'Trebuchet MS', 'Arial Narrow', Arial, sans-serif;
+        text-align: center;
+        transition: opacity 0.22s ease;
+      }
+      #boot-screen.is-leaving {
+        opacity: 0;
+        pointer-events: none;
+      }
+      .boot-screen__mark {
+        display: flex;
+        align-items: baseline;
+        gap: 6px;
+        padding: 14px 18px;
+        border: 1px solid rgba(240, 80, 184, 0.55);
+        color: #ff74cb;
+        font:
+          700 26px/1 'Courier New',
+          monospace;
+        letter-spacing: 0.06em;
+      }
+      .boot-screen__mark small {
+        color: #5bded5;
+        font-size: 11px;
+      }
+      .boot-screen__title {
+        margin: 10px 0 0;
+        font:
+          700 16px/1.4 'Courier New',
+          monospace;
+        letter-spacing: 0.1em;
+        text-transform: uppercase;
+      }
+      .boot-screen__status {
+        margin: 0;
+        color: #aa9ea4;
+        font-size: 12px;
+        letter-spacing: 0.04em;
+      }
+      #boot-screen.is-failed .boot-screen__status {
+        color: #f16578;
+        max-width: 30rem;
+        line-height: 1.6;
+      }
+      @keyframes boot-pulse {
+        0%,
+        100% {
+          opacity: 1;
+        }
+        50% {
+          opacity: 0.55;
+        }
+      }
+      .boot-screen__status {
+        animation: boot-pulse 1.9s ease-in-out infinite;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .boot-screen__status {
+          animation: none;
+        }
+      }
+    </style>
+    <script>
+      // Si el bundle no llega a ejecutarse (assets 404, red caída, JS bloqueado),
+      // mostramos un diagnóstico en lugar de dejar la pantalla en blanco.
+      window.setTimeout(function () {
+        var screen = document.getElementById('boot-screen');
+        if (!screen || !document.body.contains(screen)) return;
+        if (window.__barrioBajoBooted) return;
+        screen.classList.add('is-failed');
+        var status = screen.querySelector('[data-boot-status]');
+        if (status) {
+          status.textContent =
+            'No se ha podido cargar el juego. Revisa tu conexión y recarga la página.';
+        }
+      }, 12000);
+    </script>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

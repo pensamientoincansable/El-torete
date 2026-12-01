@@ -28,7 +28,9 @@ npm run format:check
 
 ## Publicar en GitHub Pages
 
-El workflow `.github/workflows/deploy.yml` valida y construye el proyecto en cada push a `main`, y publica `dist/` en `gh-pages`. En GitHub, configura **Settings → Pages → Deploy from a branch → gh-pages → /(root)**. La ruta base de Vite está configurada como `/El-torete/`, que corresponde al nombre de este repositorio. Si se publica con otro nombre, actualiza `base` en `vite.config.ts`.
+El workflow `.github/workflows/deploy.yml` valida y construye el proyecto en cada push a `main` y despliega `dist/` con las acciones oficiales (`configure-pages`, `upload-pages-artifact` y `deploy-pages`). Antes de publicar, `scripts/verify-build.mjs` comprueba que `dist/index.html` solo referencia los assets compilados y no el código fuente de `src/`, que es el fallo que dejaba la web en blanco.
+
+Configuración requerida en GitHub: **Settings → Pages → Build and deployment → Source: GitHub Actions**. Si el sitio está en _Deploy from a branch_, Pages publica el código fuente tal cual (no ejecuta Vite) y el navegador recibe `/src/main.ts`, un TypeScript que no puede ejecutar. La ruta base de Vite es `/El-torete/`; si el repositorio cambia de nombre, actualiza `base` en `vite.config.ts`.
 
 ## Cómo jugar
 
