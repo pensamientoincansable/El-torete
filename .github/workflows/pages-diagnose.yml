@@ -5,32 +5,25 @@ on:
       - arena/ee915d85-el-torete
 permissions:
   contents: read
-  pages: read
+  pages: write
   statuses: write
 jobs:
   probe:
     runs-on: ubuntu-latest
     steps:
-      - name: Probe live site paths
+      - name: Probe Pages write permissions
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set +e
-          post() {
-            gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" \
-              -f state="$1" -f context="$2" -f description="$3" > /dev/null
-          }
-          base="https://pensamientoincansable.github.io/El-torete"
-          for p in "/src/main.ts" "/assets/index-8A6QssNl.js" "/vite.config.ts" "/package.json" "/dist/index.html"; do
-            code=$(curl -s -o /dev/null -w '%{http_code}' "$base$p")
-            ctx="probe-$(printf '%s' "$p" | tr '/.' '--')"
-            post success "$ctx" "HTTP $code"
-            echo "$p -> $code"
-          done
-          ct=$(curl -s -o /dev/null -w '%{content_type}' "$base/")
-          post success probe-root-type "$ct"
-          echo "root type: $ct"
-          # Extract the script tag src actually served
-          src=$(curl -s "$base/" | tr '\n' ' ' | grep -o 'script[^>]*src="[^"]*"' | head -1)
-          post success probe-script-tag "$(printf '%s' "$src" | head -c 200)"
-          echo "script tag: $src"
+          post() { gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" -f state="$1" -f context="$2" -f description="$3" > /dev/null; }
+          echo "--- before ---"; gh api "repos/$GITHUB_REPOSITORY/pages" > before.json 2>err.txt || true; cat before.json err.txt
+          echo "--- attempt PUT build_type=workflow ---"
+          gh api -X PUT "repos/$GITHUB_REPOSITORY/pages" -f build_type=workflow > put1.json 2>put1.err; echo "exit=$?"; cat put1.json put1.err | head -5
+          echo "--- after ---"; gh api "repos/$GITHUB_REPOSITORY/pages" > after.json 2>/dev/null || true; cat after.json
+          b=$(jq -r '"type=" + (.build_type // "?") + " src=" + (.source.branch // "-")' before.json 2>/dev/null)
+          a=$(jq -r '"type=" + (.build_type // "?") + " src=" + (.source.branch // "-")' after.json 2>/dev/null)
+          post success pages-before "$(printf '%s' "$b" | head -c 120)"
+          post success pages-after "$(printf '%s' "$a" | head -c 120)"
+          post success pages-put "$(head -c 90 put1.err put1.json 2>/dev/null | tr '\n' ' ')"
+          echo done
