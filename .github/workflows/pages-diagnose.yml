@@ -11,26 +11,26 @@ jobs:
   probe:
     runs-on: ubuntu-latest
     steps:
-      - name: Probe live site and Pages config
+      - name: Probe live site paths
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set +e
-          echo "===== PAGES CONFIG ====="
-          gh api "repos/$GITHUB_REPOSITORY/pages" | tee pages.json
-          echo
-          echo "===== LIVE ROOT HEADERS ====="
-          curl -sS -D - -o live.html "https://pensamientoincansable.github.io/El-torete/" | head -20
-          echo "===== LIVE ROOT BODY (first 1200 chars) ====="
-          head -c 1200 live.html
-          echo
-          echo "===== PROBES ====="
-          for p in "El-torete/src/main.ts" "El-torete/assets/index-8A6QssNl.js" "El-torete/vite.svg"; do
-            code=$(curl -s -o /dev/null -w '%{http_code}' "https://pensamientoincansable.github.io/$p")
+          post() {
+            gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" \
+              -f state="$1" -f context="$2" -f description="$3" > /dev/null
+          }
+          base="https://pensamientoincansable.github.io/El-torete"
+          for p in "/src/main.ts" "/assets/index-8A6QssNl.js" "/vite.config.ts" "/package.json" "/dist/index.html"; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' "$base$p")
+            ctx="probe-$(printf '%s' "$p" | tr '/.' '--')"
+            post success "$ctx" "HTTP $code"
             echo "$p -> $code"
           done
-          body=$(head -c 600 live.html | tr -d '\n' | tr -d '"' | head -c 200)
-          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" \
-            -f state=success -f context=pages-live \
-            -f description="live: $(printf '%s' "$body" | head -c 130)" > /dev/null
-          echo "done"
+          ct=$(curl -s -o /dev/null -w '%{content_type}' "$base/")
+          post success probe-root-type "$ct"
+          echo "root type: $ct"
+          # Extract the script tag src actually served
+          src=$(curl -s "$base/" | tr '\n' ' ' | grep -o 'script[^>]*src="[^"]*"' | head -1)
+          post success probe-script-tag "$(printf '%s' "$src" | head -c 200)"
+          echo "script tag: $src"
