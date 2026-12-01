@@ -11,12 +11,26 @@ jobs:
   probe:
     runs-on: ubuntu-latest
     steps:
-      - name: Probe Pages configuration
+      - name: Probe live site and Pages config
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          json=$(gh api "repos/$GITHUB_REPOSITORY/pages" 2>/dev/null || echo '{"error":"no-access"}')
-          printf '%s\n' "$json"
-          summary=$(printf '%s' "$json" | jq -r 'if .error then "error=\(.error)" else "build_type=\(.build_type) status=\(.status) src=\(.source.branch // "-")\(.source.path // "-")" end' 2>/dev/null || echo "parse-failed")
-          echo "SUMMARY: $summary"
-          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" -f state=success -f context=pages-probe -f description="$summary" > /dev/null
+          set +e
+          echo "===== PAGES CONFIG ====="
+          gh api "repos/$GITHUB_REPOSITORY/pages" | tee pages.json
+          echo
+          echo "===== LIVE ROOT HEADERS ====="
+          curl -sS -D - -o live.html "https://pensamientoincansable.github.io/El-torete/" | head -20
+          echo "===== LIVE ROOT BODY (first 1200 chars) ====="
+          head -c 1200 live.html
+          echo
+          echo "===== PROBES ====="
+          for p in "El-torete/src/main.ts" "El-torete/assets/index-8A6QssNl.js" "El-torete/vite.svg"; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' "https://pensamientoincansable.github.io/$p")
+            echo "$p -> $code"
+          done
+          body=$(head -c 600 live.html | tr -d '\n' | tr -d '"' | head -c 200)
+          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" \
+            -f state=success -f context=pages-live \
+            -f description="live: $(printf '%s' "$body" | head -c 130)" > /dev/null
+          echo "done"
