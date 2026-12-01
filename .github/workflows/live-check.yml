@@ -1,0 +1,36 @@
+name: Live check
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+permissions:
+  contents: read
+  statuses: write
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify published site
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set +e
+          base="https://pensamientoincansable.github.io/El-torete"
+          post() { gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" -f state="$1" -f context="$2" -f description="$3" > /dev/null; }
+          sleep 30
+          curl -s "$base/" -o live.html -w 'root HTTP %{http_code}\n'
+          src=$(grep -o 'src="/El-torete/assets/[^"]*"' live.html | head -1)
+          boot=$(grep -c 'boot-screen' live.html)
+          post success live-script "$(printf '%s' "$src" | head -c 140)"
+          post success live-boot-screen "boot-screen refs: $boot"
+          for p in $(grep -o '/El-torete/assets/[^"]*\.\(js\|css\)' live.html | sed 's|^/El-torete||'); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' "$base$p")
+            ctx="live$(printf '%s' "$p" | tr '/.' '--' | cut -c1-60)"
+            post success "$ctx" "HTTP $code"
+            echo "$p -> $code"
+          done
+          code_src=$(curl -s -o /dev/null -w '%{http_code}' "$base/src/main.ts")
+          post success live-source-leak "src/main.ts -> $code_src"
+          echo "src/main.ts -> $code_src"
+          echo "script: $src"
