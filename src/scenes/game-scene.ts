@@ -1,8 +1,13 @@
 import * as THREE from 'three';
 import type { I18n } from '../core/i18n';
 import { InputManager } from '../core/input';
-import { configureRenderer, createRenderer, resizeRenderer } from '../core/engine';
-import type { GameSave, GraphicsSettings, KeyBindings } from '../core/types';
+import {
+  configureRenderer,
+  createEnvironment,
+  createRenderer,
+  resizeRenderer,
+} from '../core/engine';
+import type { CameraMode, GameSave, GraphicsSettings, KeyBindings } from '../core/types';
 import { saveManager } from '../core/save';
 import { CHAPTERS, WORLD_MARKERS, type WorldMarkerDefinition } from '../data/missions';
 import { MARKET_ITEMS } from '../data/items';
@@ -21,12 +26,35 @@ export interface GameSceneCallbacks {
   onMenu: (save: GameSave) => void;
 }
 
+function shapeAxis(value: number, deadZone: number, exponent: number): number {
+  const magnitude = Math.min(1, Math.abs(value));
+  if (magnitude <= deadZone) return 0;
+  const normalized = (magnitude - deadZone) / (1 - deadZone);
+  return Math.sign(value) * Math.pow(normalized, exponent);
+}
+
+function lerpAngle(from: number, to: number, amount: number): number {
+  const difference = Math.atan2(Math.sin(to - from), Math.cos(to - from));
+  return from + difference * amount;
+}
+
+const CAMERA_MODE_KEY = 'bb85.cameraMode';
+
+function readCameraMode(): CameraMode {
+  try {
+    return localStorage.getItem(CAMERA_MODE_KEY) === 'first' ? 'first' : 'third';
+  } catch {
+    return 'third';
+  }
+}
+
 export class GameScene {
   private readonly sceneRoot: HTMLElement;
   private readonly overlayRoot: HTMLElement;
   private readonly i18n: I18n;
   private readonly callbacks: GameSceneCallbacks;
   private readonly renderer: THREE.WebGLRenderer;
+  private readonly environmentTarget: THREE.WebGLRenderTarget;
   private readonly world: World;
   private readonly camera: THREE.PerspectiveCamera;
   private readonly input: InputManager;
@@ -56,9 +84,16 @@ export class GameScene {
   private introTimer = 0;
   private disposed = false;
   private cameraYaw = 0;
+  private cameraPitch = 0;
+  private cameraMode: CameraMode = readCameraMode();
+  private controlledMotion = 0;
+  private lastManualCameraAt = -10;
+  private lookPointer: number | null = null;
+  private lookLastX = 0;
+  private lookLastY = 0;
   private readonly cameraTarget = new THREE.Vector3();
   private readonly cameraDesired = new THREE.Vector3();
-  private readonly cameraDirection = new THREE.Vector3();
+  private readonly firstPersonEye = new THREE.Vector3();
   private readonly maxFrameDelta = 0.06;
   private runtimeResolutionScale = 0;
   private dynamicCheckElapsed = 0;
@@ -72,11 +107,61 @@ export class GameScene {
   private readonly onMouseMove = (event: MouseEvent): void => {
     if (document.pointerLockElement === this.renderer.domElement) {
       this.cameraYaw -= event.movementX * 0.0024;
+      if (this.cameraMode === 'first') {
+        this.cameraPitch = THREE.MathUtils.clamp(
+          this.cameraPitch - event.movementY * 0.0021,
+          -0.82,
+          0.82,
+        );
+      }
+      this.lastManualCameraAt = this.elapsed;
     }
+  };
+
+  private readonly onTouchLookStart = (event: PointerEvent): void => {
+    if (event.pointerType !== 'touch' || this.lookPointer !== null) return;
+    if (this.hud.activeModal !== 'none') return;
+    this.lookPointer = event.pointerId;
+    this.lookLastX = event.clientX;
+    this.lookLastY = event.clientY;
+    this.renderer.domElement.setPointerCapture(event.pointerId);
+  };
+
+  private readonly onTouchLookMove = (event: PointerEvent): void => {
+    if (event.pointerId !== this.lookPointer) return;
+    const delta = event.clientX - this.lookLastX;
+    const deltaY = event.clientY - this.lookLastY;
+    this.lookLastX = event.clientX;
+    this.lookLastY = event.clientY;
+    this.cameraYaw -= delta * 0.0055;
+    if (this.cameraMode === 'first') {
+      this.cameraPitch = THREE.MathUtils.clamp(this.cameraPitch - deltaY * 0.004, -0.82, 0.82);
+    }
+    this.lastManualCameraAt = this.elapsed;
+    event.preventDefault();
+  };
+
+  private readonly onTouchLookEnd = (event: PointerEvent): void => {
+    if (event.pointerId !== this.lookPointer) return;
+    this.lookPointer = null;
   };
 
   private readonly onVisibilityChange = (): void => {
     if (document.hidden && this.hud.activeModal === 'none') this.pauseGame();
+  };
+
+  private readonly onCameraKeyDown = (event: KeyboardEvent): void => {
+    if (event.repeat || event.code !== 'KeyV') return;
+    const target = event.target;
+    if (
+      target instanceof HTMLElement &&
+      (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))
+    ) {
+      return;
+    }
+    if (this.hud.activeModal !== 'none') return;
+    if (Object.values(this.input.getBindings()).includes(event.code)) return;
+    this.toggleCameraMode();
   };
 
   private readonly onBeforeUnload = (): void => {
@@ -98,6 +183,7 @@ export class GameScene {
     this.callbacks = callbacks;
     this.settings = { ...settings };
     this.save = save;
+    this.cameraYaw = save.player.yaw;
     this.save.vehicleStatus ??= {};
     this.save.vehiclePositions ??= {};
     this.save.garage ??= [];
@@ -108,11 +194,13 @@ export class GameScene {
     this.sceneRoot.classList.add('game-scene-root');
 
     this.renderer = createRenderer(settings);
+    this.environmentTarget = createEnvironment(this.renderer);
     this.renderer.domElement.className = 'game-canvas';
     this.renderer.domElement.setAttribute('aria-label', i18n.t('game.location'));
     this.sceneRoot.append(this.renderer.domElement);
 
     this.world = new World(settings);
+    this.world.scene.environment = this.environmentTarget.texture;
     this.camera = new THREE.PerspectiveCamera(
       59,
       window.innerWidth / window.innerHeight,
@@ -124,6 +212,7 @@ export class GameScene {
     this.createVehicles();
     this.hud = new GameHud(this.overlayRoot, i18n, this.input, {
       onPause: () => this.pauseGame(),
+      onToggleCamera: () => this.toggleCameraMode(),
       onHotwireAttempt: () => this.tryHotwire(),
       onHotwireCancel: () => this.cancelHotwire(),
       onBuy: (itemId) => this.buyItem(itemId),
@@ -133,17 +222,23 @@ export class GameScene {
       onMainMenu: () => this.returnToMenu(),
     });
     this.hud.setEffect(settings.postEffect);
+    this.hud.setCameraMode(this.cameraMode);
     this.world.setActiveMarker(this.missions.activeMarker(this.save));
     this.applyRenderScale();
     this.updateCamera(0, true);
 
     this.renderer.domElement.addEventListener('click', this.requestPointerLock);
+    this.renderer.domElement.addEventListener('pointerdown', this.onTouchLookStart);
+    this.renderer.domElement.addEventListener('pointermove', this.onTouchLookMove);
+    this.renderer.domElement.addEventListener('pointerup', this.onTouchLookEnd);
+    this.renderer.domElement.addEventListener('pointercancel', this.onTouchLookEnd);
     document.addEventListener('mousemove', this.onMouseMove);
     document.addEventListener('pointerlockchange', this.onPointerLockChange);
     document.addEventListener('visibilitychange', this.onVisibilityChange);
     window.addEventListener('resize', this.onResize);
     window.addEventListener('beforeunload', this.onBeforeUnload);
     this.renderer.domElement.addEventListener('webglcontextlost', this.onContextLost);
+    window.addEventListener('keydown', this.onCameraKeyDown);
 
     this.lastFrameTime = performance.now();
     this.lastRenderTime = this.lastFrameTime;
@@ -176,15 +271,21 @@ export class GameScene {
     window.clearTimeout(this.introTimer);
     window.removeEventListener('resize', this.onResize);
     window.removeEventListener('beforeunload', this.onBeforeUnload);
+    window.removeEventListener('keydown', this.onCameraKeyDown);
     document.removeEventListener('mousemove', this.onMouseMove);
     document.removeEventListener('pointerlockchange', this.onPointerLockChange);
     document.removeEventListener('visibilitychange', this.onVisibilityChange);
     this.renderer.domElement.removeEventListener('click', this.requestPointerLock);
+    this.renderer.domElement.removeEventListener('pointerdown', this.onTouchLookStart);
+    this.renderer.domElement.removeEventListener('pointermove', this.onTouchLookMove);
+    this.renderer.domElement.removeEventListener('pointerup', this.onTouchLookEnd);
+    this.renderer.domElement.removeEventListener('pointercancel', this.onTouchLookEnd);
     this.renderer.domElement.removeEventListener('webglcontextlost', this.onContextLost);
     if (document.pointerLockElement === this.renderer.domElement) document.exitPointerLock();
     this.hud.dispose();
     this.input.dispose();
     this.world.dispose();
+    this.environmentTarget.dispose();
     this.renderer.renderLists.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();
@@ -249,20 +350,27 @@ export class GameScene {
     if (this.input.consume('jump') && !this.activeVehicle) this.player.jump();
 
     if (this.activeVehicle) {
-      const throttle = -movement.z;
+      const pedals = this.input.driving();
+      const stickThrottle = shapeAxis(-movement.z, 0.1, 1.05);
+      const throttle = THREE.MathUtils.clamp(stickThrottle + pedals.throttle - pedals.brake, -1, 1);
+      const steering = shapeAxis(movement.x, 0.065, 1.28);
       const result = this.activeVehicle.drive(
         delta,
         throttle,
-        movement.x,
+        steering,
         this.input.isDown('jump'),
-        (x, z) =>
-          this.world.canMoveTo(
-            x,
-            z,
-            Math.max(1, (this.activeVehicle?.definition.width ?? 2) * 0.55),
-          ),
+        (x, z) => {
+          const radius = Math.max(1, (this.activeVehicle?.definition.width ?? 2) * 0.55);
+          return (
+            this.world.canMoveTo(x, z, radius) && !this.world.vehicleCollision(x, z, radius * 0.64)
+          );
+        },
       );
-      this.activeVehicle.animateDriver(delta, movement.x);
+      this.activeVehicle.animateDriver(delta, this.activeVehicle.steeringAmount);
+      this.controlledMotion = Math.min(
+        1,
+        Math.abs(this.activeVehicle.speed) / this.activeVehicle.definition.maxSpeed,
+      );
       if (result.collided && this.activeVehicle.takeDamage(this.elapsed, 0.035)) {
         this.hud.showToast(this.i18n.t('vehicle.damage'), 1700);
         this.syncGarageCondition();
@@ -276,6 +384,7 @@ export class GameScene {
       this.player.move(delta, movement, this.cameraYaw, this.input.isDown('run'), (x, z) =>
         this.world.canMoveTo(x, z, 0.48),
       );
+      this.controlledMotion = Math.min(1, Math.hypot(movement.x, movement.z));
     }
 
     const playerPosition = this.currentPosition();
@@ -289,20 +398,136 @@ export class GameScene {
 
   private updateCamera(delta: number, snap = false): void {
     const target = this.currentPosition();
-    this.cameraDirection.set(Math.sin(this.cameraYaw), 0, Math.cos(this.cameraYaw));
-    const distance = this.activeVehicle ? 9.2 : 7.4;
-    const height = this.activeVehicle ? 4.25 : 4.1;
-    this.cameraTarget.set(target.x, this.activeVehicle ? 1.18 : 1.35, target.z);
-    this.cameraDesired.set(
-      target.x + this.cameraDirection.x * distance,
-      target.y + height,
-      target.z + this.cameraDirection.z * distance,
+    const driving = Boolean(this.activeVehicle);
+    const actorYaw = this.activeVehicle ? this.activeVehicle.yaw : this.player.rig.root.rotation.y;
+    this.syncCameraPerspective();
+
+    if (this.cameraMode === 'first') {
+      this.updateFirstPersonCamera(target, driving, actorYaw, delta);
+    } else {
+      const manualCamera = this.elapsed - this.lastManualCameraAt < 1.1;
+      const yawDifference = Math.abs(
+        Math.atan2(Math.sin(actorYaw - this.cameraYaw), Math.cos(actorYaw - this.cameraYaw)),
+      );
+      const canFollow = driving || yawDifference < Math.PI * 0.58;
+      if (this.controlledMotion > 0.035 && !manualCamera && canFollow) {
+        const followRate = driving ? 2.1 + this.controlledMotion * 1.8 : 3.4;
+        this.cameraYaw = lerpAngle(
+          this.cameraYaw,
+          actorYaw,
+          snap ? 1 : 1 - Math.exp(-delta * followRate),
+        );
+      }
+
+      const forwardX = -Math.sin(this.cameraYaw);
+      const forwardZ = -Math.cos(this.cameraYaw);
+      const actorForwardX = -Math.sin(actorYaw);
+      const actorForwardZ = -Math.cos(actorYaw);
+      const distance = driving ? 8.4 + this.controlledMotion * 2.1 : 6.2;
+      const height = driving ? 4.4 + this.controlledMotion * 0.55 : 3.25;
+      const lead = driving ? this.controlledMotion * 4.2 : this.controlledMotion * 0.55;
+      this.cameraTarget.set(
+        target.x + actorForwardX * lead,
+        target.y + (driving ? 0.95 : 1.2),
+        target.z + actorForwardZ * lead,
+      );
+
+      let clearDistance = distance;
+      for (let attempt = 0; attempt < 6; attempt += 1) {
+        const testX = target.x - forwardX * clearDistance;
+        const testZ = target.z - forwardZ * clearDistance;
+        if (this.world.canMoveTo(testX, testZ, 0.45)) break;
+        clearDistance = Math.max(2.4, clearDistance - 1.05);
+      }
+      this.cameraDesired.set(
+        target.x - forwardX * clearDistance,
+        target.y + height,
+        target.z - forwardZ * clearDistance,
+      );
+      if (snap) this.camera.position.copy(this.cameraDesired);
+      else this.camera.position.lerp(this.cameraDesired, 1 - Math.exp(-delta * 6.2));
+      this.camera.lookAt(this.cameraTarget);
+    }
+
+    const desiredFov =
+      this.cameraMode === 'first'
+        ? (driving ? 70 : 68) + this.controlledMotion * (driving ? 7 : 2)
+        : 58 + (driving ? this.controlledMotion * 10 : 0);
+    if (Math.abs(this.camera.fov - desiredFov) > 0.04) {
+      this.camera.fov += (desiredFov - this.camera.fov) * (1 - Math.exp(-delta * 4));
+      this.camera.updateProjectionMatrix();
+    }
+    const far = this.settings.drawDistance + 90;
+    if (this.camera.far !== far) {
+      this.camera.far = far;
+      this.camera.updateProjectionMatrix();
+    }
+    const near = this.cameraMode === 'first' ? 0.045 : 0.1;
+    if (this.camera.near !== near) {
+      this.camera.near = near;
+      this.camera.updateProjectionMatrix();
+    }
+  }
+
+  private updateFirstPersonCamera(
+    target: THREE.Vector3,
+    driving: boolean,
+    actorYaw: number,
+    delta: number,
+  ): void {
+    const manualCamera = this.elapsed - this.lastManualCameraAt < 1.1;
+    if (driving && this.controlledMotion > 0.02 && !manualCamera) {
+      this.cameraYaw = lerpAngle(
+        this.cameraYaw,
+        actorYaw,
+        1 - Math.exp(-delta * (2.4 + this.controlledMotion * 2)),
+      );
+      this.cameraPitch += (-0.03 - this.cameraPitch) * (1 - Math.exp(-delta * 3));
+    }
+
+    if (this.activeVehicle) {
+      this.activeVehicle.firstPersonPosition(this.firstPersonEye);
+    } else {
+      const stride = this.input.isDown('run') ? 13 : 9;
+      const bob = Math.sin(this.elapsed * stride) * 0.025 * this.controlledMotion;
+      this.firstPersonEye.copy(target);
+      this.firstPersonEye.y += 1.62 + bob;
+    }
+
+    const horizontal = Math.cos(this.cameraPitch);
+    this.cameraTarget.set(
+      this.firstPersonEye.x - Math.sin(this.cameraYaw) * horizontal * 12,
+      this.firstPersonEye.y + Math.sin(this.cameraPitch) * 12,
+      this.firstPersonEye.z - Math.cos(this.cameraYaw) * horizontal * 12,
     );
-    if (snap) this.camera.position.copy(this.cameraDesired);
-    else this.camera.position.lerp(this.cameraDesired, 1 - Math.exp(-delta * 5.5));
+    this.camera.position.copy(this.firstPersonEye);
     this.camera.lookAt(this.cameraTarget);
-    this.camera.far = this.settings.drawDistance + 90;
-    this.camera.updateProjectionMatrix();
+  }
+
+  private syncCameraPerspective(): void {
+    const first = this.cameraMode === 'first';
+    this.player.setVisible(!first && !this.activeVehicle);
+    for (const vehicle of this.vehicles) {
+      vehicle.setFirstPerson(first && vehicle === this.activeVehicle);
+    }
+  }
+
+  private toggleCameraMode(): void {
+    this.cameraMode = this.cameraMode === 'third' ? 'first' : 'third';
+    try {
+      localStorage.setItem(CAMERA_MODE_KEY, this.cameraMode);
+    } catch {
+      // La cámara sigue funcionando aunque el navegador bloquee el almacenamiento.
+    }
+    this.cameraYaw = this.activeVehicle ? this.activeVehicle.yaw : this.player.rig.root.rotation.y;
+    this.cameraPitch = this.cameraMode === 'first' ? -0.03 : 0;
+    this.lastManualCameraAt = -10;
+    this.hud.setCameraMode(this.cameraMode);
+    this.hud.showToast(
+      this.i18n.t(this.cameraMode === 'first' ? 'game.firstPerson' : 'game.thirdPerson'),
+      1400,
+    );
+    this.updateCamera(0, true);
   }
 
   private updateHud(): void {
@@ -325,12 +550,18 @@ export class GameScene {
       active: vehicle.root.visible,
       stolen: this.save.vehicleStatus[vehicle.definition.id] === 'stolen',
     }));
+    const activeMarker = this.missions.activeMarker(this.save);
+    const markerPosition = this.world.markerPosition(activeMarker);
+    const objectiveDistance = markerPosition
+      ? Math.round(Math.hypot(markerPosition.x - position.x, markerPosition.z - position.z))
+      : 0;
     const frame: HudFrame = {
       save: this.save,
       position,
       objectiveTitle: this.i18n.t(mission.titleKey),
       objective: this.i18n.t(mission.objectiveKey),
-      activeMarker: this.missions.activeMarker(this.save),
+      activeMarker,
+      objectiveDistance,
       time: this.world.timeLabel,
       weather: this.world.weather,
       isNight: this.world.isNight,
@@ -338,6 +569,7 @@ export class GameScene {
       vehicleValue: value,
       vehicleCondition: this.activeVehicle?.condition ?? null,
       speed: this.activeVehicle?.speed ?? 0,
+      heading: this.activeVehicle?.yaw ?? this.player.rig.root.rotation.y,
       nearestAction: action,
       vehicles,
       police: this.world.policePositions(),
@@ -345,6 +577,7 @@ export class GameScene {
       drawCalls: this.renderer.info.render.calls,
       debug: this.settings.debug,
     };
+    this.hud.setDriving(Boolean(this.activeVehicle));
     this.hud.update(frame);
     if (this.activeVehicle) {
       const nearScrapyard = this.nearMarker('scrapyard', position, 7);
@@ -510,6 +743,8 @@ export class GameScene {
     vehicle.condition = 1;
     this.save.garage.push({ vehicleId, condition: vehicle.condition });
     this.activeVehicle = vehicle;
+    this.cameraYaw = vehicle.yaw;
+    this.lastManualCameraAt = -10;
     vehicle.setDriverActive(true);
     this.player.setVisible(false);
     this.selectedVehicle = null;
@@ -553,6 +788,7 @@ export class GameScene {
     this.player.setVisible(true);
     this.player.position.set(x - 2.1, 0, z);
     this.player.face(Math.PI / 2);
+    this.cameraYaw = this.player.rig.root.rotation.y;
     this.save.player = this.player.serialize();
     this.hud.showToast(this.i18n.t('vehicle.sold', { amount: result.amount }), 3600);
     const transition = this.missions.onVehicleSold(this.save);
@@ -572,6 +808,8 @@ export class GameScene {
     }
     vehicle.setDriverActive(false);
     this.activeVehicle = null;
+    this.cameraYaw = vehicle.yaw;
+    this.lastManualCameraAt = -10;
     this.save.activeVehicleId = null;
     this.player.setVisible(true);
     this.player.position.set(x, 0, z);
@@ -585,6 +823,8 @@ export class GameScene {
     if (this.save.vehicleStatus[vehicle.definition.id] !== 'stolen') return;
     if (!this.save.garage.some((entry) => entry.vehicleId === vehicle.definition.id)) return;
     this.activeVehicle = vehicle;
+    this.cameraYaw = vehicle.yaw;
+    this.lastManualCameraAt = -10;
     vehicle.setDriverActive(true);
     this.save.activeVehicleId = vehicle.definition.id;
     this.player.setVisible(false);
@@ -778,6 +1018,7 @@ export class GameScene {
         vehicle.position.set(this.save.player.x, 0, this.save.player.z);
         vehicle.setYaw(this.save.player.yaw);
         this.activeVehicle = vehicle;
+        this.cameraYaw = vehicle.yaw;
         vehicle.setDriverActive(true);
         this.player.setVisible(false);
       }

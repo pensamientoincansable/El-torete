@@ -1,7 +1,7 @@
 import type * as THREE from 'three';
 import type { I18n } from '../core/i18n';
 import { displayKey, type InputManager } from '../core/input';
-import type { GameSave, InputAction, PostEffect } from '../core/types';
+import type { CameraMode, GameSave, InputAction, PostEffect } from '../core/types';
 import { WORLD_MARKERS } from '../data/missions';
 import { MARKET_ITEMS } from '../data/items';
 import { VEHICLES } from '../data/vehicles';
@@ -21,6 +21,8 @@ export interface HudFrame {
   vehicleValue: number | null;
   vehicleCondition: number | null;
   speed: number;
+  heading: number;
+  objectiveDistance: number;
   nearestAction: {
     labelKey: string;
     key: string;
@@ -36,6 +38,7 @@ export interface HudFrame {
 
 export interface GameHudCallbacks {
   onPause: () => void;
+  onToggleCamera: () => void;
   onHotwireAttempt: () => void;
   onHotwireCancel: () => void;
   onBuy: (itemId: string) => void;
@@ -59,11 +62,17 @@ export class GameHud {
   private hotwireTarget = 0.58;
   private dialogueClose: (() => void) | null = null;
   private readonly onStickMove = (event: PointerEvent): void => this.updateStick(event);
-  private readonly onStickEnd = (): void => {
+  private readonly onStickEnd = (event?: PointerEvent): void => {
+    if (event && this.activeStickPointer !== null && event.pointerId !== this.activeStickPointer) {
+      return;
+    }
+    this.activeStickPointer = null;
     this.input.setVirtualMovement(0, 0);
     const knob = this.root.querySelector<HTMLElement>('[data-stick-knob]');
     if (knob) knob.style.transform = 'translate(0, 0)';
   };
+  private activeStickPointer: number | null = null;
+  private driving = false;
 
   constructor(root: HTMLElement, i18n: I18n, input: InputManager, callbacks: GameHudCallbacks) {
     this.root = root;
@@ -79,12 +88,13 @@ export class GameHud {
           <div class="hud-topbar__right">
             <div class="hud-wallet"><span>${i18n.t('game.cash')}</span><b><span data-money>0</span> <small>${i18n.t('game.currency')}</small></b></div>
             <div class="hud-heat"><span>${i18n.t('game.police')}</span><b data-stars>☆☆☆☆☆</b></div>
+            <button class="icon-button hud-camera" type="button" data-camera aria-pressed="false" aria-label="${i18n.t('game.cameraToggle')}" title="${i18n.t('game.cameraToggle')}"><b data-camera-label>3ª</b></button>
             <button class="icon-button hud-pause" type="button" data-pause aria-label="${i18n.t('game.pause')}">Ⅱ</button>
           </div>
         </header>
         <div class="hud-left-stack">
           <section class="mission-card">
-            <div class="mission-card__top"><span class="mission-card__chapter" data-chapter>${i18n.t('game.chapter', { number: '01' })}</span><span class="mission-card__signal"><i></i>${i18n.t('game.objective')}</span></div>
+            <div class="mission-card__top"><span class="mission-card__chapter" data-chapter>${i18n.t('game.chapter', { number: '01' })}</span><span class="mission-card__signal"><i></i>${i18n.t('game.objective')}</span><span class="mission-card__distance" data-objective-distance>0 m</span></div>
             <h2 data-objective-title></h2>
             <p data-objective></p>
             <div class="mission-card__progress"><i data-chapter-progress></i></div>
@@ -106,17 +116,21 @@ export class GameHud {
           <span><small data-prompt-name></small><b data-prompt-label></b></span>
           <span class="interaction-prompt__arrow" aria-hidden="true">↗</span>
         </div>
-        <div class="hud-bottom-hint"><span class="key-chip">ESC</span> ${i18n.t('game.pause')} <span class="key-chip">${displayKey(input.getBindings().useItem)}</span> ${i18n.t('game.useItem')} <span class="hud-bottom-hint__weather" data-weather-detail>${i18n.t('game.day')}</span></div>
+        <div class="hud-bottom-hint"><span class="key-chip">ESC</span> ${i18n.t('game.pause')} <span class="key-chip">V</span> ${i18n.t('game.cameraShort')} <span class="key-chip">${displayKey(input.getBindings().useItem)}</span> ${i18n.t('game.useItem')} <span class="hud-bottom-hint__weather" data-weather-detail>${i18n.t('game.day')}</span></div>
         <div class="debug-readout" data-debug hidden></div>
-        <div class="touch-hint">${i18n.t('game.touchHint')}</div>
+        <div class="touch-hint" data-touch-hint>${i18n.t('game.touchHint')}</div>
         <div class="touch-controls" data-touch-controls>
-          <div class="touch-stick" data-stick aria-label="${i18n.t('game.touchHint')}" role="application"><div class="touch-stick__ring"></div><div class="touch-stick__knob" data-stick-knob></div></div>
+          <div class="touch-stick" data-stick aria-label="${i18n.t('game.touchHint')}" role="application"><div class="touch-stick__ring"></div><div class="touch-stick__knob" data-stick-knob></div><span class="touch-stick__label" data-stick-label>${i18n.t('game.touchMove')}</span></div>
           <div class="touch-action-stack">
             <button class="touch-action touch-action--main" type="button" data-vaction="interact"><span>◇</span><b data-mobile-interact>${i18n.t('game.mobileInteract')}</b></button>
             <button class="touch-action touch-action--hotwire" type="button" data-vaction="steal"><span>⌁</span><b>${i18n.t('game.mobileSteal')}</b></button>
             <button class="touch-action" type="button" data-vaction="attack"><span>✦</span><b>${i18n.t('game.mobileAttack')}</b></button>
             <button class="touch-action touch-action--run" type="button" data-vaction="run"><span>»</span><b>${i18n.t('game.mobileRun')}</b></button>
             <button class="touch-action touch-action--use" type="button" data-vaction="useItem" aria-label="${i18n.t('game.useItem')}"><span>◉</span><b>${i18n.t('game.mobileUse')}</b><small class="touch-action__count" data-soda-count>×0</small></button>
+          </div>
+          <div class="drive-pedals" aria-label="${i18n.t('game.touchDriveHint')}">
+            <button class="drive-pedal drive-pedal--brake" type="button" data-pedal="brake"><span>▼</span><b>${i18n.t('game.mobileBrake')}</b></button>
+            <button class="drive-pedal drive-pedal--throttle" type="button" data-pedal="throttle"><span>▲</span><b>${i18n.t('game.mobileThrottle')}</b></button>
           </div>
         </div>
         <div class="hud-modal-root" data-modal-root></div>
@@ -163,6 +177,7 @@ export class GameHud {
     this.setText('[data-clock]', frame.time);
     this.setText('[data-objective-title]', frame.objectiveTitle);
     this.setText('[data-objective]', frame.objective);
+    this.setText('[data-objective-distance]', `${frame.objectiveDistance} m`);
     this.setText(
       '[data-chapter]',
       this.i18n.t('game.chapter', { number: String(frame.save.chapter).padStart(2, '0') }),
@@ -217,6 +232,30 @@ export class GameHud {
 
   updateInteractLabel(labelKey: string): void {
     this.setText('[data-mobile-interact]', this.i18n.t(labelKey));
+  }
+
+  setCameraMode(mode: CameraMode): void {
+    const button = this.root.querySelector<HTMLButtonElement>('[data-camera]');
+    const label = this.root.querySelector<HTMLElement>('[data-camera-label]');
+    const first = mode === 'first';
+    if (label) label.textContent = first ? '1ª' : '3ª';
+    if (button) {
+      button.setAttribute('aria-pressed', String(first));
+      button.title = this.i18n.t(first ? 'game.thirdPersonAction' : 'game.firstPersonAction');
+    }
+  }
+
+  setDriving(active: boolean): void {
+    if (this.driving === active) return;
+    this.driving = active;
+    this.input.setVirtualPedals(0, 0);
+    const hud = this.root.querySelector<HTMLElement>('[data-game-hud]');
+    hud?.classList.toggle('is-driving', active);
+    this.setText(
+      '[data-touch-hint]',
+      this.i18n.t(active ? 'game.touchDriveHint' : 'game.touchHint'),
+    );
+    this.setText('[data-stick-label]', this.i18n.t(active ? 'game.touchSteer' : 'game.touchMove'));
   }
 
   showToast(message: string, duration = 2600): void {
@@ -374,8 +413,13 @@ export class GameHud {
 
   private bindControls(): void {
     this.root.querySelector('[data-pause]')?.addEventListener('click', this.callbacks.onPause);
+    this.root
+      .querySelector('[data-camera]')
+      ?.addEventListener('click', this.callbacks.onToggleCamera);
     this.root.querySelector('[data-stick]')?.addEventListener('pointerdown', (event) => {
       const pointer = event as PointerEvent;
+      if (this.activeStickPointer !== null) return;
+      this.activeStickPointer = pointer.pointerId;
       (event.currentTarget as HTMLElement).setPointerCapture(pointer.pointerId);
       this.updateStick(pointer);
     });
@@ -395,14 +439,36 @@ export class GameHud {
       button.addEventListener('pointercancel', release);
       button.addEventListener('lostpointercapture', release);
     });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-pedal]').forEach((button) => {
+      const pedal = button.dataset.pedal;
+      const setPressed = (pressed: boolean): void => {
+        const current = this.input.driving();
+        const value = pressed ? 1 : 0;
+        this.input.setVirtualPedals(
+          pedal === 'throttle' ? value : current.throttle,
+          pedal === 'brake' ? value : current.brake,
+        );
+        button.classList.toggle('is-pressed', pressed);
+      };
+      button.addEventListener('pointerdown', (event) => {
+        event.preventDefault();
+        button.setPointerCapture(event.pointerId);
+        setPressed(true);
+      });
+      button.addEventListener('pointerup', () => setPressed(false));
+      button.addEventListener('pointercancel', () => setPressed(false));
+      button.addEventListener('lostpointercapture', () => setPressed(false));
+    });
   }
 
   private updateStick(event: PointerEvent): void {
     const stick = this.root.querySelector<HTMLElement>('[data-stick]');
     const knob = this.root.querySelector<HTMLElement>('[data-stick-knob]');
-    if (!stick || !knob || !stick.hasPointerCapture(event.pointerId)) return;
+    if (!stick || !knob || event.pointerId !== this.activeStickPointer) return;
+    if (!stick.hasPointerCapture(event.pointerId)) return;
     const rect = stick.getBoundingClientRect();
-    const max = rect.width * 0.29;
+    const max = rect.width * 0.32;
     let x = event.clientX - (rect.left + rect.width / 2);
     let y = event.clientY - (rect.top + rect.height / 2);
     const length = Math.hypot(x, y);
@@ -489,6 +555,18 @@ export class GameHud {
       context.fillStyle = marker.id === frame.activeMarker ? '#61e0d7' : '#db9467';
       context.fill();
     }
+    const target = WORLD_MARKERS.find((marker) => marker.id === frame.activeMarker);
+    if (target) {
+      context.save();
+      context.strokeStyle = 'rgba(97,224,215,.65)';
+      context.lineWidth = 1.5;
+      context.setLineDash([4, 4]);
+      context.beginPath();
+      context.moveTo(mapX(frame.position.x), mapY(frame.position.z));
+      context.lineTo(mapX(target.x), mapY(target.z));
+      context.stroke();
+      context.restore();
+    }
     for (const vehicle of frame.vehicles) {
       if (!vehicle.active) continue;
       context.fillStyle = vehicle.stolen ? '#f26ab8' : '#e4c66e';
@@ -502,7 +580,7 @@ export class GameHud {
     });
     context.save();
     context.translate(mapX(frame.position.x), mapY(frame.position.z));
-    context.rotate(0);
+    context.rotate(-frame.heading);
     context.fillStyle = '#72eee4';
     context.strokeStyle = '#15222a';
     context.lineWidth = 2;

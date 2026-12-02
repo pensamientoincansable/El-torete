@@ -1,5 +1,12 @@
 import * as THREE from 'three';
 import type { GraphicsSettings } from '../core/types';
+import {
+  makeAsphaltTexture,
+  makeFacadeTexture,
+  makeGroundTexture,
+  makeSidewalkTexture,
+  makeSignTexture,
+} from '../core/procedural-textures';
 import { WORLD_MARKERS, type WorldMarkerDefinition } from '../data/missions';
 import { VEHICLES } from '../data/vehicles';
 import { CrowdSystem } from '../entities/crowd';
@@ -85,12 +92,12 @@ export class World {
   private elapsed = 0;
   private settings: GraphicsSettings;
   private activeMarker = 'mechanic';
-  private readonly dayColor = new THREE.Color(0x8dbec3);
-  private readonly nightColor = new THREE.Color(0x18192d);
-  private readonly dayFog = new THREE.Color(0x96b9b4);
-  private readonly nightFog = new THREE.Color(0x28263a);
-  private buildingMaterial: THREE.MeshStandardMaterial | null = null;
-  private facadeTexture: THREE.CanvasTexture | null = null;
+  private readonly dayColor = new THREE.Color(0x91b8c4);
+  private readonly nightColor = new THREE.Color(0x121526);
+  private readonly dayFog = new THREE.Color(0xb6c3b3);
+  private readonly nightFog = new THREE.Color(0x27263a);
+  private buildingMaterials: THREE.MeshStandardMaterial[] = [];
+  private lampMaterial: THREE.MeshStandardMaterial | null = null;
 
   constructor(settings: GraphicsSettings) {
     this.settings = settings;
@@ -98,9 +105,10 @@ export class World {
     this.scene.fog = new THREE.Fog(this.dayFog.clone(), 28, settings.drawDistance);
     this.scene.add(this.worldRoot);
 
-    this.ambient = new THREE.HemisphereLight(0xc5dcdf, 0x5b5041, 0.75);
+    this.ambient = new THREE.HemisphereLight(0xd5e4df, 0x67533e, 1.05);
     this.scene.add(this.ambient);
-    this.sun = new THREE.DirectionalLight(0xffe0b0, 1.35);
+    this.sun = new THREE.DirectionalLight(0xffdfad, 2.15);
+    this.scene.environmentIntensity = 0.72;
     this.sun.position.set(-40, 62, 26);
     this.sun.castShadow = settings.shadows !== 'off';
     this.sun.shadow.mapSize.set(
@@ -118,6 +126,7 @@ export class World {
     this.buildCityBlocks();
     this.buildLandmarks();
     this.buildVegetation();
+    this.buildStreetFurniture();
     this.buildMarkers();
 
     this.traffic = new TrafficSystem();
@@ -146,8 +155,8 @@ export class World {
   setSettings(settings: GraphicsSettings): void {
     const previousTextureQuality = this.settings.textureQuality;
     this.settings = { ...settings };
-    if (previousTextureQuality !== settings.textureQuality && this.buildingMaterial) {
-      this.replaceFacadeTexture(settings.textureQuality);
+    if (previousTextureQuality !== settings.textureQuality && this.buildingMaterials.length) {
+      this.replaceFacadeTextures(settings.textureQuality);
     }
     this.traffic.setDensity(settings.trafficDensity);
     this.crowd.setDensity(settings.pedestrianDensity);
@@ -215,6 +224,17 @@ export class World {
     return true;
   }
 
+  vehicleCollision(x: number, z: number, radius: number): boolean {
+    if (this.traffic.collides(x, z, radius)) return true;
+    for (const police of this.policeCars) {
+      if (!police.root.visible) continue;
+      if (Math.hypot(police.root.position.x - x, police.root.position.z - z) < radius + 1.02) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   nearestPoliceDistance(position: THREE.Vector3): number {
     let nearest = Number.POSITIVE_INFINITY;
     for (const police of this.policeCars) {
@@ -252,82 +272,165 @@ export class World {
       objectMaterials.forEach((material) => materials.add(material));
     });
     geometries.forEach((geometry) => geometry.dispose());
-    materials.forEach((material) => material.dispose());
-    this.facadeTexture?.dispose();
+    const textures = new Set<THREE.Texture>();
+    materials.forEach((material) => {
+      const mapped = material as THREE.MeshStandardMaterial;
+      if (mapped.map) textures.add(mapped.map);
+      if (mapped.bumpMap) textures.add(mapped.bumpMap);
+      material.dispose();
+    });
+    textures.forEach((texture) => texture.dispose());
     this.sun.shadow.map?.dispose();
   }
 
   private buildGroundAndRoads(): void {
-    const ground = new THREE.Mesh(new THREE.PlaneGeometry(232, 232), standard(0x87907b));
+    const groundMaterial = standard(0xffffff);
+    groundMaterial.map = makeGroundTexture(this.settings.textureQuality);
+    groundMaterial.roughness = 1;
+    const ground = new THREE.Mesh(new THREE.PlaneGeometry(232, 232), groundMaterial);
     ground.rotation.x = -Math.PI / 2;
     ground.position.set(0, -0.08, 0);
     ground.receiveShadow = true;
     this.worldRoot.add(ground);
 
-    const roadMaterial = standard(0x393940);
-    const sidewalkMaterial = standard(0xb3a791);
-    const edgeLine = standard(0xd3bd7c);
+    const roadXMaterial = standard(0xffffff);
+    roadXMaterial.map = makeAsphaltTexture(this.settings.textureQuality, true);
+    roadXMaterial.roughness = 0.96;
+    const roadZMaterial = standard(0xffffff);
+    roadZMaterial.map = makeAsphaltTexture(this.settings.textureQuality, false);
+    roadZMaterial.roughness = 0.96;
+    const sidewalkXMaterial = standard(0xffffff);
+    sidewalkXMaterial.map = makeSidewalkTexture(this.settings.textureQuality, true);
+    const sidewalkZMaterial = standard(0xffffff);
+    sidewalkZMaterial.map = makeSidewalkTexture(this.settings.textureQuality, false);
     const roadWidth = 9.5;
     for (const line of ROAD_POSITIONS) {
-      addBox(this.worldRoot, [220, 0.055, roadWidth], roadMaterial, [0, 0.005, line]);
-      addBox(this.worldRoot, [roadWidth, 0.055, 220], roadMaterial, [line, 0.005, 0]);
+      addBox(this.worldRoot, [220, 0.055, roadWidth], roadXMaterial, [0, 0.005, line]);
+      addBox(this.worldRoot, [roadWidth, 0.055, 220], roadZMaterial, [line, 0.005, 0]);
       for (const side of [-1, 1]) {
         const offset = roadWidth / 2 + 1.55;
-        addBox(this.worldRoot, [220, 0.1, 2.7], sidewalkMaterial, [0, 0.02, line + offset * side]);
-        addBox(this.worldRoot, [2.7, 0.1, 220], sidewalkMaterial, [line + offset * side, 0.02, 0]);
+        addBox(this.worldRoot, [220, 0.11, 2.7], sidewalkXMaterial, [
+          0,
+          0.025,
+          line + offset * side,
+        ]);
+        addBox(this.worldRoot, [2.7, 0.11, 220], sidewalkZMaterial, [
+          line + offset * side,
+          0.025,
+          0,
+        ]);
+        addBox(this.worldRoot, [220, 0.15, 0.16], standard(0x9d947f), [
+          0,
+          0.07,
+          line + side * (roadWidth / 2 + 0.12),
+        ]);
+        addBox(this.worldRoot, [0.16, 0.15, 220], standard(0x9d947f), [
+          line + side * (roadWidth / 2 + 0.12),
+          0.07,
+          0,
+        ]);
       }
-      addBox(this.worldRoot, [220, 0.025, 0.08], edgeLine, [0, 0.04, line - roadWidth / 2 + 0.3]);
     }
 
-    // Línea central discontinua instanciada para no disparar el número de llamadas de dibujo.
     const dashes: Array<{ x: number; z: number; yaw: number }> = [];
     for (const line of ROAD_POSITIONS) {
       for (let offset = -104; offset < 104; offset += 8) {
+        if (ROAD_POSITIONS.some((cross) => Math.abs(offset - cross) < 8)) continue;
         dashes.push({ x: offset, z: line, yaw: 0 });
         dashes.push({ x: line, z: offset, yaw: Math.PI / 2 });
       }
     }
     const dashMesh = new THREE.InstancedMesh(
-      new THREE.BoxGeometry(2.6, 0.035, 0.11),
-      standard(0xd5ba78),
+      new THREE.BoxGeometry(2.8, 0.025, 0.11),
+      standard(0xd8cda9),
       dashes.length,
     );
     const dashObject = new THREE.Object3D();
     dashes.forEach((dash, index) => {
-      dashObject.position.set(dash.x, 0.06, dash.z);
+      dashObject.position.set(dash.x, 0.055, dash.z);
       dashObject.rotation.y = dash.yaw;
       dashObject.updateMatrix();
       dashMesh.setMatrixAt(index, dashObject.matrix);
     });
+    dashMesh.receiveShadow = true;
     dashMesh.frustumCulled = true;
     this.worldRoot.add(dashMesh);
 
-    // Una plaza abierta rompe la cuadrícula y sirve de punto de encuentro inicial.
-    addBox(this.worldRoot, [19, 0.12, 19], standard(0xc7b895), [0, 0.045, 0]);
-    const fountain = new THREE.Mesh(
-      new THREE.CylinderGeometry(1.25, 1.6, 0.52, 8),
-      standard(0x726d70),
+    const crosswalkTransforms: Array<{ x: number; z: number; yaw: number }> = [];
+    for (const x of ROAD_POSITIONS) {
+      for (const z of ROAD_POSITIONS) {
+        for (const side of [-1, 1]) {
+          for (let stripe = -3; stripe <= 3; stripe += 1) {
+            crosswalkTransforms.push({
+              x: x + side * 6.2 + stripe * 0.48,
+              z,
+              yaw: 0,
+            });
+            crosswalkTransforms.push({
+              x,
+              z: z + side * 6.2 + stripe * 0.48,
+              yaw: Math.PI / 2,
+            });
+          }
+        }
+      }
+    }
+    const crosswalks = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(2.9, 0.025, 0.28),
+      standard(0xd7d3bd),
+      crosswalkTransforms.length,
     );
-    fountain.position.set(2.5, 0.32, -2.4);
+    crosswalkTransforms.forEach((entry, index) => {
+      dashObject.position.set(entry.x, 0.062, entry.z);
+      dashObject.rotation.y = entry.yaw;
+      dashObject.updateMatrix();
+      crosswalks.setMatrixAt(index, dashObject.matrix);
+    });
+    crosswalks.receiveShadow = true;
+    this.worldRoot.add(crosswalks);
+
+    // La plaza conserva el punto de encuentro, pero con pavimento y fuente más cuidados.
+    addBox(this.worldRoot, [19, 0.13, 19], standard(0xc5b493), [0, 0.055, 0]);
+    for (let line = -8; line <= 8; line += 2) {
+      addBox(this.worldRoot, [0.035, 0.015, 18.4], standard(0xaa9a7d), [line, 0.13, 0]);
+      addBox(this.worldRoot, [18.4, 0.015, 0.035], standard(0xaa9a7d), [0, 0.13, line]);
+    }
+    const fountain = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.25, 1.6, 0.52, 12),
+      standard(0x77716c),
+    );
+    fountain.position.set(2.5, 0.36, -2.4);
     fountain.castShadow = true;
     this.worldRoot.add(fountain);
-    const water = new THREE.Mesh(
-      new THREE.CylinderGeometry(1.08, 1.08, 0.08, 12),
-      standard(0x438b91),
+    const fountainRim = new THREE.Mesh(
+      new THREE.TorusGeometry(1.28, 0.12, 6, 18),
+      standard(0x969087),
     );
-    water.position.set(2.5, 0.61, -2.4);
+    fountainRim.rotation.x = Math.PI / 2;
+    fountainRim.position.set(2.5, 0.64, -2.4);
+    this.worldRoot.add(fountainRim);
+    const water = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.08, 1.08, 0.07, 18),
+      new THREE.MeshPhysicalMaterial({
+        color: 0x438d94,
+        roughness: 0.16,
+        metalness: 0.12,
+        clearcoat: 0.8,
+        transparent: true,
+        opacity: 0.88,
+      }),
+    );
+    water.position.set(2.5, 0.63, -2.4);
     this.worldRoot.add(water);
 
-    // La carretera de salida continúa hasta el descampado del borde sur.
-    addBox(this.worldRoot, [13, 0.06, 40], roadMaterial, [0, 0.02, -89]);
+    addBox(this.worldRoot, [13, 0.06, 40], roadXMaterial, [0, 0.02, -89]);
     for (let x = -5; x <= 5; x += 2) {
-      addBox(this.worldRoot, [0.15, 0.04, 3], standard(0xd6c278), [x, 0.08, -75]);
+      addBox(this.worldRoot, [0.15, 0.035, 3], standard(0xd6c278), [x, 0.08, -75]);
     }
   }
 
   private buildCityBlocks(): void {
     const records: BuildingRecord[] = [];
-    const palette = [0xb97861, 0xc9a56e, 0xa7a28e, 0x8c737c, 0xb68b73, 0x828b81, 0xd0bc91];
     let seed = 13;
     const random = (): number => {
       seed = (seed * 9301 + 49297) % 233280;
@@ -345,7 +448,7 @@ export class World {
           records.push({
             ...entry,
             height: 7.5 + Math.floor(random() * 6) * 1.9,
-            color: palette[Math.floor(random() * palette.length)],
+            color: records.length % 7,
           });
         }
       }
@@ -354,58 +457,121 @@ export class World {
     if (!records.length) return;
 
     const cube = new THREE.BoxGeometry(1, 1, 1);
-    this.facadeTexture = this.makeFacadeTexture(this.settings.textureQuality);
-    this.buildingMaterial = new THREE.MeshStandardMaterial({
-      map: this.facadeTexture ?? undefined,
-      roughness: 0.96,
-      flatShading: true,
+    const variantCount = 7;
+    this.buildingMaterials = Array.from({ length: variantCount }, (_, variant) => {
+      const facade = makeFacadeTexture(this.settings.textureQuality, variant);
+      return new THREE.MeshStandardMaterial({
+        map: facade,
+        roughness: 0.94,
+        metalness: 0.01,
+      });
     });
-    const buildings = new THREE.InstancedMesh(cube, this.buildingMaterial, records.length);
-    buildings.castShadow = true;
-    buildings.receiveShadow = true;
+    const roofMaterial = standard(0x777168);
+    roofMaterial.roughness = 1;
     const object = new THREE.Object3D();
-    records.forEach((building, index) => {
-      object.position.set(building.x, building.height / 2, building.z);
-      object.scale.set(building.width, building.height, building.depth);
-      object.updateMatrix();
-      buildings.setMatrixAt(index, object.matrix);
-      buildings.setColorAt(index, new THREE.Color(building.color));
-    });
-    buildings.instanceMatrix.needsUpdate = true;
-    buildings.frustumCulled = true;
-    this.worldRoot.add(buildings);
+    for (let variant = 0; variant < variantCount; variant += 1) {
+      const subset = records
+        .map((record, index) => ({ record, index }))
+        .filter(({ index }) => index % variantCount === variant);
+      if (!subset.length) continue;
+      const facade = this.buildingMaterials[variant];
+      const buildings = new THREE.InstancedMesh(
+        cube,
+        [facade, facade, roofMaterial, roofMaterial, facade, facade],
+        subset.length,
+      );
+      buildings.castShadow = true;
+      buildings.receiveShadow = true;
+      subset.forEach(({ record }, index) => {
+        object.position.set(record.x, record.height / 2, record.z);
+        object.scale.set(record.width, record.height, record.depth);
+        object.rotation.set(0, 0, 0);
+        object.updateMatrix();
+        buildings.setMatrixAt(index, object.matrix);
+      });
+      buildings.instanceMatrix.needsUpdate = true;
+      buildings.frustumCulled = true;
+      this.worldRoot.add(buildings);
+    }
 
-    const windowPositions: Array<{ x: number; y: number; z: number }> = [];
-    for (const building of records) {
-      for (let y = 2.2; y < building.height - 1; y += 2.25) {
+    const windows: Array<{ x: number; y: number; z: number; yaw: number }> = [];
+    const balconies: Array<{ x: number; y: number; z: number; yaw: number }> = [];
+    for (const [buildingIndex, building] of records.entries()) {
+      for (let y = 2.2; y < building.height - 0.8; y += 2.25) {
         for (let x = -building.width / 2 + 1.4; x < building.width / 2 - 0.8; x += 2.7) {
-          windowPositions.push({
+          windows.push({
             x: building.x + x,
             y,
             z: building.z - building.depth / 2 - 0.055,
+            yaw: Math.PI,
           });
-          windowPositions.push({
+          windows.push({
             x: building.x + x,
             y,
             z: building.z + building.depth / 2 + 0.055,
+            yaw: 0,
+          });
+          if ((buildingIndex + Math.round(y)) % 7 === 0) {
+            balconies.push({
+              x: building.x + x,
+              y: y - 0.62,
+              z: building.z - building.depth / 2 - 0.35,
+              yaw: 0,
+            });
+          }
+        }
+        for (let z = -building.depth / 2 + 1.5; z < building.depth / 2 - 0.8; z += 2.8) {
+          windows.push({
+            x: building.x - building.width / 2 - 0.055,
+            y,
+            z: building.z + z,
+            yaw: -Math.PI / 2,
+          });
+          windows.push({
+            x: building.x + building.width / 2 + 0.055,
+            y,
+            z: building.z + z,
+            yaw: Math.PI / 2,
           });
         }
       }
     }
+    const glassMaterial = new THREE.MeshStandardMaterial({
+      color: 0x29434e,
+      roughness: 0.32,
+      metalness: 0.28,
+    });
     const windowMesh = new THREE.InstancedMesh(
-      new THREE.BoxGeometry(1, 1, 0.075),
-      standard(0x334047, 0.6),
-      windowPositions.length,
+      new THREE.BoxGeometry(0.9, 0.98, 0.075),
+      glassMaterial,
+      windows.length,
     );
-    const windowObject = new THREE.Object3D();
-    windowPositions.forEach((window, index) => {
-      windowObject.position.set(window.x, window.y, window.z);
-      windowObject.scale.set(0.82, 0.92, 1);
-      windowObject.updateMatrix();
-      windowMesh.setMatrixAt(index, windowObject.matrix);
+    windows.forEach((window, index) => {
+      object.position.set(window.x, window.y, window.z);
+      object.rotation.set(0, window.yaw, 0);
+      object.scale.set(1, 1, 1);
+      object.updateMatrix();
+      windowMesh.setMatrixAt(index, object.matrix);
     });
     windowMesh.frustumCulled = true;
     this.worldRoot.add(windowMesh);
+
+    if (balconies.length) {
+      const balconyMesh = new THREE.InstancedMesh(
+        new THREE.BoxGeometry(1.5, 0.11, 0.75),
+        standard(0x55544f),
+        balconies.length,
+      );
+      balconies.forEach((balcony, index) => {
+        object.position.set(balcony.x, balcony.y, balcony.z);
+        object.rotation.set(0, balcony.yaw, 0);
+        object.updateMatrix();
+        balconyMesh.setMatrixAt(index, object.matrix);
+      });
+      balconyMesh.castShadow = true;
+      balconyMesh.receiveShadow = true;
+      this.worldRoot.add(balconyMesh);
+    }
 
     const rooftop = new THREE.Group();
     for (const [index, building] of records.entries()) {
@@ -416,6 +582,11 @@ export class World {
         standard(index % 2 ? 0x918875 : 0x73766f),
         [building.x + 0.7, building.height + 0.6, building.z],
       );
+      addBox(rooftop, [0.12, 1.8, 0.12], standard(0x55565a), [
+        building.x - building.width * 0.25,
+        building.height + 0.9,
+        building.z,
+      ]);
     }
     this.worldRoot.add(rooftop);
   }
@@ -426,16 +597,19 @@ export class World {
     addBox(workshop, [11.4, 0.28, 7.9], 0x574e49, [-16, 8.1, 13]);
     addBox(workshop, [3.4, 3.7, 0.18], 0x465055, [-15, 1.95, 9.2]);
     addBox(workshop, [1.4, 2.2, 0.08], 0xe2b54f, [-10.5, 1.2, 9.1]);
+    this.addSign('TALLER LOLO', -16, 5.7, 9.08, 5.5, 1.05, Math.PI, '#f1d393', '#763f32');
 
     const orphanage = this.addLandmarkBuilding(-43, 8, -47, 10, 9, 0xb18b72);
     addBox(orphanage, [3.5, 2.6, 0.1], 0x43555c, [-43, 1.5, -52.1]);
     addBox(orphanage, [2.2, 1.3, 0.12], 0xd8c58d, [-43, 8.7, -47]);
     addBox(orphanage, [0.28, 1.5, 0.28], 0x608177, [-47, 0.8, -42]);
     addBox(orphanage, [0.28, 1.5, 0.28], 0x608177, [-39, 0.8, -42]);
+    this.addSign('HOGAR DEL BARRIO', -43, 5.4, -52.05, 5.2, 0.95, Math.PI, '#f1dfb3', '#526b64');
 
     const eastWorkshop = this.addLandmarkBuilding(38, 9, 32, 11, 8, 0x866c55);
     addBox(eastWorkshop, [3.4, 3.9, 0.18], 0x3e4b4f, [38, 1.95, 26.9]);
     addBox(eastWorkshop, [1.6, 2.1, 0.08], 0xe0b153, [31.8, 1.2, 27]);
+    this.addSign('RECAMBIOS · PINTURA', 38, 5.5, 26.88, 5.8, 0.95, Math.PI, '#efd18a', '#514d49');
 
     // Mercado abierto con toldo, cajones y fruta geométrica.
     const stall = new THREE.Group();
@@ -460,6 +634,7 @@ export class World {
       stall.add(fruit);
     }
     this.worldRoot.add(stall);
+    this.addSign('PUESTO DE LA PURI', -29, 3.28, -20, 4.4, 0.72, 0, '#f5dfad', '#9a4b43');
 
     // Desguace: coches donantes, bidones y una valla abierta hacia la calle.
     const yard = new THREE.Group();
@@ -478,6 +653,7 @@ export class World {
     addBox(yard, [20, 0.12, 0.12], 0x787369, [39, 1.05, -36]);
     addBox(yard, [20, 0.12, 0.12], 0x787369, [39, 1.05, -18]);
     this.worldRoot.add(yard);
+    this.addSign('DESGUACE JULIÁN', 39, 2.3, -36, 6.4, 1.05, 0, '#f0d29b', '#4e5d59');
 
     // Bancos, farolas y cubos visten la plaza sin texturas externas.
     for (const [x, z] of [
@@ -562,6 +738,113 @@ export class World {
     this.worldRoot.add(trunk, crown);
   }
 
+  private buildStreetFurniture(): void {
+    const lampSpots: Array<{ x: number; z: number; yaw: number }> = [];
+    for (const road of ROAD_POSITIONS) {
+      for (let position = -84; position <= 84; position += 28) {
+        if (Math.hypot(position, road) < 13) continue;
+        lampSpots.push({ x: position, z: road - 6.15, yaw: 0 });
+        lampSpots.push({ x: road + 6.15, z: position, yaw: Math.PI / 2 });
+      }
+    }
+    const poleMaterial = standard(0x3d4647, 0.62);
+    const poles = new THREE.InstancedMesh(
+      new THREE.CylinderGeometry(0.055, 0.11, 4.8, 6),
+      poleMaterial,
+      lampSpots.length,
+    );
+    const lampHeadGeometry = new THREE.BoxGeometry(0.38, 0.17, 0.24);
+    this.lampMaterial = new THREE.MeshStandardMaterial({
+      color: 0xe6d4a7,
+      emissive: 0xffb45d,
+      emissiveIntensity: 0,
+      roughness: 0.4,
+    });
+    const lamps = new THREE.InstancedMesh(lampHeadGeometry, this.lampMaterial, lampSpots.length);
+    const object = new THREE.Object3D();
+    lampSpots.forEach((spot, index) => {
+      object.position.set(spot.x, 2.4, spot.z);
+      object.rotation.set(0, spot.yaw, 0);
+      object.scale.set(1, 1, 1);
+      object.updateMatrix();
+      poles.setMatrixAt(index, object.matrix);
+      object.position.set(spot.x, 4.78, spot.z);
+      object.updateMatrix();
+      lamps.setMatrixAt(index, object.matrix);
+    });
+    poles.castShadow = true;
+    this.worldRoot.add(poles, lamps);
+
+    const shopNames = ['BAR', 'ESTANCO', 'FARMACIA', 'ULTRAMARINOS', 'PANADERÍA', 'CERVECERÍA'];
+    let shopIndex = 0;
+    for (const [index, building] of this.buildingBounds.entries()) {
+      if (index % 4 !== 0 || shopIndex >= shopNames.length * 2) continue;
+      const front = building.z - building.depth / 2;
+      const name = shopNames[shopIndex % shopNames.length];
+      const colors =
+        name === 'FARMACIA'
+          ? { fg: '#e7f0d5', bg: '#39705a' }
+          : name === 'ESTANCO'
+            ? { fg: '#f5d891', bg: '#875331' }
+            : { fg: '#f1d6a0', bg: shopIndex % 2 ? '#344e55' : '#85453e' };
+      this.addSign(
+        name,
+        building.x,
+        2.65,
+        front - 0.07,
+        Math.min(4.6, building.width * 0.55),
+        0.85,
+        Math.PI,
+        colors.fg,
+        colors.bg,
+      );
+      addBox(
+        this.worldRoot,
+        [Math.min(4.4, building.width * 0.52), 0.16, 1.1],
+        shopIndex % 2 ? 0xd6c6a2 : 0xa84f47,
+        [building.x, 3.25, front - 0.52],
+      );
+      shopIndex += 1;
+    }
+
+    for (const [index, position] of [
+      [-33, -12],
+      [-20, -40],
+      [15, -27],
+      [45, 8],
+      [65, -42],
+      [-58, 42],
+    ].entries()) {
+      const container = new THREE.Group();
+      addBox(container, [1.15, 0.9, 0.72], index % 2 ? 0x3f6e62 : 0x42617b, [0, 0.55, 0]);
+      addBox(container, [1.2, 0.1, 0.77], 0x2d3538, [0, 1.03, 0]);
+      container.position.set(position[0], 0, position[1]);
+      container.rotation.y = (index % 3) * 0.4;
+      this.worldRoot.add(container);
+    }
+  }
+
+  private addSign(
+    text: string,
+    x: number,
+    y: number,
+    z: number,
+    width: number,
+    height: number,
+    rotationY: number,
+    foreground: string,
+    background: string,
+  ): void {
+    const texture = makeSignTexture(text, foreground, background);
+    const sign = new THREE.Mesh(
+      new THREE.PlaneGeometry(width, height),
+      new THREE.MeshBasicMaterial({ map: texture, side: THREE.DoubleSide }),
+    );
+    sign.position.set(x, y, z);
+    sign.rotation.y = rotationY;
+    this.worldRoot.add(sign);
+  }
+
   private buildMarkers(): void {
     for (const definition of WORLD_MARKERS) {
       const root = new THREE.Group();
@@ -583,7 +866,7 @@ export class World {
         new THREE.MeshBasicMaterial({ color: definition.color, transparent: true, opacity: 0.85 }),
       );
       ring.rotation.x = -Math.PI / 2;
-      ring.position.y = 0.09;
+      ring.position.y = 0.16;
       const inner = new THREE.Mesh(
         new THREE.ConeGeometry(0.48, 0.8, 5),
         basic(definition.color, 0.9),
@@ -596,47 +879,12 @@ export class World {
     this.setActiveMarker(this.activeMarker);
   }
 
-  private makeFacadeTexture(quality: 'low' | 'high'): THREE.CanvasTexture | null {
-    const size = quality === 'high' ? 256 : 64;
-    const canvas = document.createElement('canvas');
-    canvas.width = size;
-    canvas.height = size;
-    const context = canvas.getContext('2d');
-    if (!context) return null;
-    context.fillStyle = '#f4ecdc';
-    context.fillRect(0, 0, size, size);
-    let seed = 85;
-    const random = (): number => {
-      seed = (seed * 16807) % 2147483647;
-      return seed / 2147483647;
-    };
-    const grainCount = quality === 'high' ? 1800 : 180;
-    for (let index = 0; index < grainCount; index += 1) {
-      const alpha = 0.025 + random() * 0.055;
-      context.fillStyle =
-        random() > 0.5 ? `rgba(85, 66, 57, ${alpha})` : `rgba(255, 255, 255, ${alpha})`;
-      context.fillRect(
-        Math.floor(random() * size),
-        Math.floor(random() * size),
-        1 + Math.floor(random() * 2),
-        1,
-      );
-    }
-    const texture = new THREE.CanvasTexture(canvas);
-    texture.colorSpace = THREE.SRGBColorSpace;
-    texture.wrapS = THREE.RepeatWrapping;
-    texture.wrapT = THREE.RepeatWrapping;
-    texture.magFilter = THREE.LinearFilter;
-    texture.minFilter = THREE.LinearMipmapLinearFilter;
-    texture.generateMipmaps = true;
-    return texture;
-  }
-
-  private replaceFacadeTexture(quality: 'low' | 'high'): void {
-    this.facadeTexture?.dispose();
-    this.facadeTexture = this.makeFacadeTexture(quality);
-    this.buildingMaterial!.map = this.facadeTexture;
-    this.buildingMaterial!.needsUpdate = true;
+  private replaceFacadeTextures(quality: 'low' | 'high'): void {
+    this.buildingMaterials.forEach((buildingMaterial, variant) => {
+      buildingMaterial.map?.dispose();
+      buildingMaterial.map = makeFacadeTexture(quality, variant);
+      buildingMaterial.needsUpdate = true;
+    });
   }
 
   private createRain(): RainData {
@@ -684,7 +932,12 @@ export class World {
     this.sun.intensity = light;
     this.sun.color.set(daylight > 0.45 ? 0xffe0b0 : 0x909ac7);
     this.sun.position.set(-40, 22 + daylight * 48, 30);
-    this.ambient.intensity = 0.24 + daylight * 0.62;
+    this.ambient.intensity = 0.3 + daylight * 0.82;
+    this.scene.environmentIntensity = 0.28 + daylight * 0.5;
+    if (this.lampMaterial) {
+      this.lampMaterial.emissiveIntensity = THREE.MathUtils.clamp(1.15 - daylight * 1.7, 0, 1.15);
+      this.lampMaterial.color.set(daylight < 0.3 ? 0xffd594 : 0xe6d4a7);
+    }
     if (this.scene.background instanceof THREE.Color) {
       this.scene.background.copy(this.nightColor).lerp(this.dayColor, daylight);
     }
@@ -716,15 +969,15 @@ export class World {
       };
       const root = createTrafficCar(policeDefinition);
       const red = new THREE.Mesh(
-        new THREE.BoxGeometry(0.28, 0.18, 0.2),
+        new THREE.BoxGeometry(0.34, 0.14, 0.22),
         new THREE.MeshBasicMaterial({ color: 0xf04155 }),
       );
       const blue = new THREE.Mesh(
-        new THREE.BoxGeometry(0.28, 0.18, 0.2),
+        new THREE.BoxGeometry(0.34, 0.14, 0.22),
         new THREE.MeshBasicMaterial({ color: 0x48b8ff }),
       );
-      red.position.set(-0.18, 1.22, -0.04);
-      blue.position.set(0.18, 1.22, -0.04);
+      red.position.set(-0.2, 1.82, -0.04);
+      blue.position.set(0.2, 1.82, -0.04);
       root.add(red, blue);
       root.visible = false;
       this.scene.add(root);

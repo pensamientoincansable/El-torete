@@ -50,6 +50,15 @@ export class TrafficSystem {
     });
   }
 
+  collides(x: number, z: number, radius: number): boolean {
+    for (const agent of this.agents) {
+      if (!agent.active) continue;
+      const vehicleRadius = 1.02;
+      if (Math.hypot(agent.x - x, agent.z - z) < radius + vehicleRadius) return true;
+    }
+    return false;
+  }
+
   update(delta: number): void {
     for (const agent of this.agents) {
       if (!agent.active) continue;
