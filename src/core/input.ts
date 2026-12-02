@@ -10,11 +10,13 @@ export class InputManager {
   private bindings: KeyBindings;
   private virtualX = 0;
   private virtualZ = 0;
+  private pedalThrottle = 0;
+  private pedalBrake = 0;
   private enabled = true;
 
   private readonly onKeyDown = (event: KeyboardEvent): void => {
     if (!this.enabled || this.isTypingTarget(event.target)) return;
-    this.pressedCodes.add(event.code);
+    if (!event.repeat) this.pressedCodes.add(event.code);
     const action = this.actionForCode(event.code);
     if (!action) return;
     event.preventDefault();
@@ -92,12 +94,23 @@ export class InputManager {
     this.virtualZ = Math.max(-1, Math.min(1, z));
   }
 
+  setVirtualPedals(throttle: number, brake: number): void {
+    this.pedalThrottle = Math.max(0, Math.min(1, throttle));
+    this.pedalBrake = Math.max(0, Math.min(1, brake));
+  }
+
+  driving(): { throttle: number; brake: number } {
+    return { throttle: this.pedalThrottle, brake: this.pedalBrake };
+  }
+
   clear(): void {
     this.held.clear();
     this.pressed.clear();
     this.pressedCodes.clear();
     this.virtualX = 0;
     this.virtualZ = 0;
+    this.pedalThrottle = 0;
+    this.pedalBrake = 0;
   }
 
   dispose(): void {

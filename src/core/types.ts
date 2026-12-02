@@ -2,6 +2,7 @@ export type Locale = 'es' | 'fr' | 'en' | 'pt';
 export type QualityPreset = 'auto' | 'low' | 'medium' | 'high' | 'ultra';
 export type ShadowQuality = 'off' | 'basic' | 'pcf';
 export type PostEffect = 'none' | 'scanlines' | 'vignette' | 'bloom';
+export type CameraMode = 'third' | 'first';
 export type VehicleStatus = 'parked' | 'stolen' | 'sold';
 
 export interface GraphicsSettings {

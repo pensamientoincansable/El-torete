@@ -1,6 +1,6 @@
 # Barrio Bajo: Madrid 1985
 
-Aventura sandbox 3D de bajo poligonaje para navegador. Recorre un distrito ficticio de Madrid, ayuda a tu cuadrilla y a los chavales del barrio, busca coches de época y decide cuándo bajar el ritmo. La ciudad, la trama, los nombres y los vehículos son ficticios; no es un producto oficial ni está afiliado a ninguna saga.
+Aventura 3D por capítulos, con conducción arcade y estética de barrio español de los ochenta. Recorre un distrito ficticio de Madrid, ayuda a tu cuadrilla y a los chavales del barrio, busca coches de época y decide cuándo bajar el ritmo. La ciudad, la trama, los nombres y los vehículos son ficticios; no es un producto oficial ni está afiliado a ninguna saga.
 
 ## Requisitos
 
@@ -47,7 +47,7 @@ La selección de idioma aparece antes del menú la primera vez. Elige Español, 
 
 **Móvil o tableta**
 
-Usa el joystick virtual y los botones táctiles retro. Los botones de acción son sensibles al tacto y permanecen dentro de las zonas seguras del dispositivo.
+Pulsa **V** o el botón **3ª/1ª** del HUD para alternar entre cámara de persecución y primera persona; en primera persona puedes arrastrar sobre la escena para mirar. Usa el joystick virtual de gran formato y los botones táctiles. Al conducir, el eje horizontal dirige, el vertical acelera/frena y los pedales independientes permiten acelerar o frenar mientras giras. Arrastra sobre la escena para orientar la cámara; el minimapa marca la ruta del objetivo.
 
 **Primeros encargos**
 
@@ -83,8 +83,9 @@ public/       archivos estáticos de Pages
 ## Decisiones técnicas y optimizaciones
 
 - **Three.js + TypeScript estricto + Vite**, sin framework de UI ni backend. Las pantallas se cargan con `import()` y la salida se minifica; Three.js va en un chunk separado.
-- Ciudad modular de geometría low-poly y materiales planos, con niebla para acotar el horizonte. Los edificios, ventanas y vegetación repetida usan `InstancedMesh`; los viandantes comparten seis instancias animadas y los vehículos usan `LOD`.
-- Tráfico con un pool fijo reutilizable; lluvia como un único buffer de puntos. No se cargan modelos ni texturas remotas, de modo que no hay peticiones de assets de terceros ni problemas de CORS.
+- Ciudad modular con fachadas procedurales, asfalto, aceras, pasos de cebra, comercios y mobiliario urbano, con niebla para acotar el horizonte. Los edificios, ventanas y vegetación repetida usan `InstancedMesh`; los viandantes comparten seis instancias animadas y los vehículos usan `LOD`.
+- Vehículos con carrocería volumétrica, cristales, llantas, retrovisores, pintura con reflejos y ruedas directrices animadas; geometría estática fusionada para reducir llamadas de dibujo.
+- Tráfico con un pool fijo reutilizable y colisiones; lluvia como un único buffer de puntos. No se cargan modelos ni texturas remotas, de modo que no hay peticiones de assets de terceros ni problemas de CORS.
 - Perfil automático a partir de WebGL, memoria/CPU disponibles y renderer GPU cuando el navegador lo expone. Los perfiles manuales controlan escala de render, distancia, sombras, tráfico, peatones, efecto CRT y límite de FPS. La escala dinámica puede bajar o subir según el rendimiento medido.
 - Renderizado con `requestAnimationFrame`, pausa al ocultar la pestaña, resize con debounce, controles Pointer Events y liberación de geometrías/materiales al salir de la escena. Sombras desactivadas en el perfil bajo.
 - i18n propio con JSON semántico para los cuatro idiomas; store pequeño para el estado compartido y logger configurable con `localStorage` (`bb85.log-level`: `debug`, `info`, `warn` o `error`).
