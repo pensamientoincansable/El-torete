@@ -4,7 +4,7 @@ import { ErrorBoundary } from './error-boundary';
 import type { GameScene } from '../scenes/game-scene';
 import { detectDeviceProfile, settingsForPreset } from './quality';
 import type { DeviceProfile, GameSave, GraphicsSettings, KeyBindings, Locale } from './types';
-import { saveManager } from './save';
+import { saveManager, SaveStorageError } from './save';
 import { logger } from './logger';
 
 const LANGUAGE_KEY = 'bb85.language';
@@ -146,7 +146,7 @@ export class GameApp {
     this.disposeSettings();
     const route = ++this.routeVersion;
     const normalized = JSON.parse(JSON.stringify(save)) as GameSave;
-    normalized.slot = Math.min(3, Math.max(1, normalized.slot || 1));
+    normalized.slot = Math.min(10, Math.max(1, normalized.slot || 1));
     this.store.setState({ activeScene: 'game', activeSave: normalized });
     this.sceneRoot.innerHTML = '';
     this.overlayRoot.innerHTML = '';
@@ -161,13 +161,16 @@ export class GameApp {
       this.bindings,
       {
         onSettings: (snapshot) => void this.showSettings('game', snapshot),
+        onSlots: (snapshot) => void this.showSlots('game', snapshot),
         onMenu: (snapshot) => {
           this.store.setState({ activeSave: snapshot });
           void this.showMenu();
         },
       },
     );
-    void saveManager.saveSlot(normalized, normalized.slot);
+    void saveManager
+      .saveSlot(normalized, normalized.slot)
+      .catch(() => this.showNotice(this.i18n.t('toast.saveFailed')));
   }
 
   async showSettings(returnTo: 'menu' | 'game', saveOverride?: GameSave): Promise<void> {
@@ -241,10 +244,13 @@ export class GameApp {
       onSaveSlot: (slot) => {
         if (!this.returnSave) return;
         const save = { ...this.returnSave, slot };
-        void saveManager.saveSlot(save, slot).then(() => {
-          this.returnSave = save;
-          void this.showSlots(this.slotsReturn, save);
-        });
+        void saveManager
+          .saveSlot(save, slot)
+          .then(() => {
+            this.returnSave = save;
+            void this.showSlots(this.slotsReturn, save);
+          })
+          .catch(() => this.showNotice(this.i18n.t('toast.saveFailed')));
       },
       onQuickLoad: () => {
         void saveManager.readQuick().then((save) => {
@@ -258,7 +264,8 @@ export class GameApp {
         if (!this.returnSave) return;
         void saveManager
           .saveQuick(this.returnSave)
-          .then(() => void this.showSlots(this.slotsReturn, this.returnSave ?? undefined));
+          .then(() => void this.showSlots(this.slotsReturn, this.returnSave ?? undefined))
+          .catch(() => this.showNotice(this.i18n.t('toast.saveFailed')));
       },
       onExport: () => {
         const save = currentSave ?? quick;
@@ -271,7 +278,11 @@ export class GameApp {
             this.returnSave = null;
             void this.startGame(save);
           })
-          .catch(() => this.showNotice(this.i18n.t('slots.invalid')));
+          .catch((error: unknown) =>
+            this.showNotice(
+              this.i18n.t(error instanceof SaveStorageError ? 'toast.saveFailed' : 'slots.invalid'),
+            ),
+          );
       },
     });
   }

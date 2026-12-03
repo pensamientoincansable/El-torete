@@ -31,7 +31,7 @@ export function mountSlotsScene(
       <div class="slots-header">
         <button class="icon-button" type="button" aria-label="${i18n.t('slots.back')}" data-slots-back>←</button>
         <div><p class="eyebrow">BB / ${i18n.t('ui.archiveStamp')}</p><h1>${i18n.t('slots.title')}</h1></div>
-        <span class="slots-counter">03 <small>/ 03</small></span>
+        <span class="slots-counter">10 <small>/ 10</small></span>
       </div>
       <div class="slots-grid">
         ${saves

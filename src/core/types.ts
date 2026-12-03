@@ -62,6 +62,10 @@ export interface GameSave {
   deliveredGroceries: boolean;
   envelopeCollected: boolean;
   finished: boolean;
+  crate?: { x: number; z: number; held: boolean; broken: boolean };
+  tutorialCompleted?: boolean;
+  sideJobs?: Record<string, boolean>;
+  vehicleDetails?: Record<string, { fuel: number; paint: number; tuned: boolean }>;
   playTimeSeconds: number;
   updatedAt: number;
 }

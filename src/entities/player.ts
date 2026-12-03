@@ -8,7 +8,10 @@ export class PlayerEntity {
   readonly position: THREE.Vector3;
   private phase = 0;
   private punchTimer = 0;
-  private jumpTimer = 0;
+  private verticalVelocity = 0;
+  private jumpHeight = 0;
+  private velocityX = 0;
+  private velocityZ = 0;
 
   constructor(position: { x: number; z: number; yaw: number }) {
     this.rig = createHumanoid({ jacket: 0x3b4850, trousers: 0x393540, hair: 0x28252b });
@@ -24,14 +27,7 @@ export class PlayerEntity {
     running: boolean,
     canMoveTo: (x: number, z: number) => boolean,
   ): number {
-    const length = Math.hypot(movement.x, movement.z);
-    if (length < 0.02) {
-      this.punchTimer = Math.max(0, this.punchTimer - delta);
-      animateHumanoid(this.rig, this.phase, 0, false, this.punchTimer > 0);
-      this.updateJump(delta);
-      return 0;
-    }
-
+    const length = Math.min(1, Math.hypot(movement.x, movement.z));
     const forwardX = -Math.sin(cameraYaw);
     const forwardZ = -Math.cos(cameraYaw);
     const rightX = Math.cos(cameraYaw);
@@ -39,21 +35,33 @@ export class PlayerEntity {
     const dirX = rightX * movement.x + forwardX * -movement.z;
     const dirZ = rightZ * movement.x + forwardZ * -movement.z;
     const magnitude = Math.hypot(dirX, dirZ) || 1;
-    const normalizedX = dirX / magnitude;
-    const normalizedZ = dirZ / magnitude;
-    const speed = running ? 6.4 : 3.9;
-    const distance = speed * delta;
-    const nextX = this.position.x + normalizedX * distance;
-    const nextZ = this.position.z + normalizedZ * distance;
-
-    if (canMoveTo(nextX, this.position.z)) this.position.x = nextX;
+    const speed = (running ? 6.4 : 3.9) * length;
+    const blend = 1 - Math.exp(-(length > 0.02 ? 10 : 14) * delta);
+    this.velocityX += ((dirX / magnitude) * speed - this.velocityX) * blend;
+    this.velocityZ += ((dirZ / magnitude) * speed - this.velocityZ) * blend;
+    const oldX = this.position.x;
+    const oldZ = this.position.z;
+    const nextX = oldX + this.velocityX * delta;
+    const nextZ = oldZ + this.velocityZ * delta;
+    if (canMoveTo(nextX, oldZ)) this.position.x = nextX;
+    else this.velocityX = 0;
     if (canMoveTo(this.position.x, nextZ)) this.position.z = nextZ;
-    this.rig.root.rotation.y = Math.atan2(-normalizedX, -normalizedZ);
-    this.phase += delta * (running ? 13 : 8.5);
+    else this.velocityZ = 0;
+    const actualSpeed =
+      Math.hypot(this.position.x - oldX, this.position.z - oldZ) / Math.max(delta, 0.001);
+    if (length > 0.02) {
+      const target = Math.atan2(-dirX, -dirZ);
+      const difference = Math.atan2(
+        Math.sin(target - this.rig.root.rotation.y),
+        Math.cos(target - this.rig.root.rotation.y),
+      );
+      this.rig.root.rotation.y += difference * (1 - Math.exp(-12 * delta));
+    }
+    this.phase += delta * actualSpeed * 2.1;
     this.punchTimer = Math.max(0, this.punchTimer - delta);
-    animateHumanoid(this.rig, this.phase, length, running, this.punchTimer > 0);
+    animateHumanoid(this.rig, this.phase, actualSpeed / 3.9, running, this.punchTimer > 0);
     this.updateJump(delta);
-    return distance;
+    return actualSpeed * delta;
   }
 
   punch(): void {
@@ -61,7 +69,7 @@ export class PlayerEntity {
   }
 
   jump(): void {
-    if (this.jumpTimer <= 0) this.jumpTimer = 0.48;
+    if (this.jumpHeight === 0) this.verticalVelocity = 5.2;
   }
 
   face(yaw: number): void {
@@ -73,10 +81,10 @@ export class PlayerEntity {
   }
 
   private updateJump(delta: number): void {
-    if (this.jumpTimer <= 0) return;
-    const progress = 1 - this.jumpTimer / 0.48;
-    this.rig.root.position.y += Math.sin(progress * Math.PI) * 0.74;
-    this.jumpTimer = Math.max(0, this.jumpTimer - delta);
+    this.verticalVelocity -= 18 * delta;
+    this.jumpHeight = Math.max(0, this.jumpHeight + this.verticalVelocity * delta);
+    if (this.jumpHeight === 0) this.verticalVelocity = 0;
+    this.rig.root.position.y += this.jumpHeight;
   }
 
   serialize(): { x: number; z: number; yaw: number } {

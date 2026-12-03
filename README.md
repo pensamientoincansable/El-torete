@@ -18,6 +18,7 @@ npm run dev
 Vite anuncia la dirección local; el juego se sirve bajo `/El-torete/` para mantener la misma base que GitHub Pages.
 
 ```bash
+npm test            # pruebas de guardado, economía, misiones y movimiento
 npm run typecheck   # TypeScript estricto
 npm run lint        # ESLint
 npm run build       # comprobación de tipos + build de producción en dist/
@@ -51,20 +52,31 @@ Pulsa **V** o el botón **3ª/1ª** del HUD para alternar entre cámara de perse
 
 **Primeros encargos**
 
-1. Busca a Lolo en la plaza y habla con él.
+1. Sal del hogar católico Santa María, lee el tutorial de controles y busca a Lolo en la plaza.
 2. Acércate a un vehículo aparcado, pulsa `F` y detén el pulso dentro de la franja verde. Llévalo al desguace del sur y vende a baja velocidad.
 3. En el puesto de la Puri compra pan y un refresco; entrégalos en el hogar de los chavales.
 4. Recoge el sobre en el taller del este y llega a la salida del sur.
+
+**Servicios y encargos opcionales**
+
+- La gasolinera está al este de la plaza central; detén un coche junto al surtidor y pulsa `E`. Los depósitos son de 15 L (moto), 50 L (turismos) o 65 L (furgoneta y todoterreno). Se consume según la distancia recorrida, a 4–12 L/100 km según el tipo; llenar cuesta 8 ptas/L. El HUD muestra litros. El mapa representa distancias cortas en metros, por lo que un depósito dura muchas vueltas.
+- En el taller del oeste puedes reparar, cambiar entre cuatro colores y mejorar una vez el motor. Detente junto al marcador y pulsa `E`. En el taller, la gasolinera y el desguace puedes elegir bajar del vehículo desde el menú de servicio.
+- El banco del norte y la joyería del sur ofrecen un atraco simplificado y único cada uno: recompensa inmediata y dos estrellas. Rafa y Carmen, en el norte, proponen dos encargos de reparto consecutivos.
+- Junto al hogar hay una caja de ejemplo: `E` para cogerla o soltarla y `G` para lanzarla. Se rompe al chocar contra un edificio y se repara con `E`. No todos los objetos del escenario son interactivos.
 
 La tasación del coche considera modelo, rareza, estado, calor policial y capítulo. El nivel de búsqueda sube con delitos y desciende tras alejarse de la zona. Durante una persecución puedes lanzar una lata con `Q` para bajar una estrella; si gastas el refresco destinado a la entrega, compra otro. También puedes explorar el distrito, comprar otros alimentos y conducir nueve modelos ficticios.
 
 ## Partidas y privacidad
 
 - **Partida rápida** y autoguardado: `localStorage` como respaldo y `IndexedDB` como almacén principal cuando está disponible.
-- Tres ranuras independientes, carga y guardado manual; la actividad actual se actualiza automáticamente.
+- Diez ranuras independientes, carga y guardado manual; desde pausa abre **Partidas guardadas** para guardar una copia en otra ranura. La ranura activa y la partida rápida se actualizan al completar misiones, al cambiar el dinero y periódicamente. Si fallan tanto IndexedDB como localStorage, el juego muestra un aviso en lugar de confirmar el guardado.
 - Exportación e importación de partidas JSON desde **Partidas guardadas**.
 - Idioma, calidad gráfica y remapeo de teclas permanecen en `localStorage`.
 - No se envían datos a servicios externos ni se necesita Supabase/backend.
+
+## Alcance de la simulación
+
+El movimiento usa aceleración, frenado, salto con gravedad, colisiones aproximadas con edificios y vehículos, y peatones que evitan al jugador y las fachadas. Los cuerpos siguen siendo modelos animados: no hay simulación ragdoll ni colisiones independientes por extremidad. Los atracos y la caja son mecánicas sencillas, no sistemas generales de destrucción o interacción con todos los objetos. Los números de consumo y capacidad son aproximaciones por categoría, no datos específicos de modelos reales.
 
 ## Arquitectura
 
@@ -103,7 +115,7 @@ El objetivo es mantener el arranque y la carga de la ciudad ligeros y sostener a
 - [ ] Forzar un coche con el minijuego, conducir, dañar y venderlo en el desguace; comprobar tasación y estrellas.
 - [ ] Comprar pan y refresco en el mercado y entregarlos en el hogar; verificar recompensa y capítulo siguiente.
 - [ ] Completar los cinco capítulos hasta la salida; probar búsqueda policial de día/noche y lluvia.
-- [ ] Guardar/cargar las tres ranuras, usar la partida rápida, exportar/importar JSON y recargar la página.
+- [ ] Guardar/cargar las diez ranuras, usar la partida rápida, exportar/importar JSON y recargar la página.
 - [ ] Abrir en Android con orientación vertical y horizontal; comprobar joystick, botones, safe areas y pausa al cambiar de pestaña.
 
 ## Créditos y licencia

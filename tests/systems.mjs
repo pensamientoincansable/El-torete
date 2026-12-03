@@ -1,0 +1,324 @@
+import assert from 'node:assert/strict';
+import process from 'node:process';
+import { Buffer } from 'node:buffer';
+import console from 'node:console';
+import { setTimeout } from 'node:timers';
+import { build } from 'esbuild';
+
+const result = await build({
+  stdin: {
+    contents: `export { SaveManager, SaveStorageError } from './src/core/save.ts';
+      export { logger } from './src/core/logger.ts';
+      export { createNewSave, DEFAULT_SETTINGS } from './src/core/store.ts';
+      export { GameScene } from './src/scenes/game-scene.ts';
+      export { World } from './src/scenes/world.ts';
+      export { WORLD_MARKERS } from './src/data/missions.ts';
+      export { PlayerEntity } from './src/entities/player.ts';
+      export { VehicleEntity } from './src/entities/vehicle.ts';
+      export { VEHICLES } from './src/data/vehicles.ts';
+      export { ReputationSystem } from './src/systems/reputation.ts';
+      export { EconomySystem } from './src/systems/economy.ts';
+      export { MissionSystem } from './src/systems/mission-system.ts';`,
+    resolveDir: process.cwd(),
+    loader: 'ts',
+  },
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  write: false,
+});
+const {
+  SaveManager,
+  SaveStorageError,
+  logger,
+  GameScene,
+  World,
+  WORLD_MARKERS,
+  DEFAULT_SETTINGS,
+  createNewSave,
+  PlayerEntity,
+  VehicleEntity,
+  VEHICLES,
+  ReputationSystem,
+  EconomySystem,
+  MissionSystem,
+} = await import(
+  `data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString('base64')}`
+);
+
+const storage = new Map();
+globalThis.localStorage = {
+  getItem: (key) => storage.get(key) ?? null,
+  setItem: (key, value) => storage.set(key, value),
+};
+globalThis.window = {};
+logger.configure('error');
+const manager = new SaveManager();
+const save = createNewSave(10);
+assert.equal(save.tutorialCompleted, false);
+assert.equal((await manager.listSlots()).length, 10);
+await manager.saveSlot(save, 10);
+assert.equal((await manager.readSlot(10)).slot, 10);
+assert.equal(await manager.readSlot(11), null);
+await assert.rejects(manager.saveSlot(save, 11));
+
+// Varias transacciones seguidas no deben descartar el último saldo.
+save.money = 100;
+const first = manager.saveSlot(save, 10);
+save.money = 60;
+const second = manager.saveSlot(save, 10);
+await Promise.all([first, second]);
+assert.equal((await manager.readSlot(10)).money, 60);
+assert.equal((await manager.readQuick()).money, 60);
+// Emula una base lenta: las escrituras deben llegar en orden, incluso si la primera tarda más.
+const db = new Map();
+manager.writeDatabase = async (key, value) => {
+  await new Promise((resolve) => setTimeout(resolve, value.money === 40 ? 15 : 0));
+  db.set(key, JSON.parse(JSON.stringify(value)));
+  return true;
+};
+manager.readDatabase = async (key) => db.get(key) ?? null;
+save.money = 40;
+const slow = manager.saveSlot(save, 10);
+save.money = 20;
+const fast = manager.saveSlot(save, 10);
+await Promise.all([slow, fast]);
+assert.equal(db.get('10').money, 20);
+assert.equal(db.get('quick').money, 20);
+assert.equal((await manager.readSlot(10)).money, 20);
+
+// El fallo de ambos almacenes se notifica y no bloquea guardados posteriores.
+const brokenStorage = new SaveManager();
+const setItem = globalThis.localStorage.setItem;
+globalThis.localStorage.setItem = () => {
+  throw new Error('quota');
+};
+await assert.rejects(brokenStorage.saveSlot(save, 2), SaveStorageError);
+await assert.rejects(brokenStorage.saveQuick(save), SaveStorageError);
+globalThis.localStorage.setItem = setItem;
+await brokenStorage.saveSlot(save, 2);
+assert.equal((await brokenStorage.readSlot(2)).money, save.money);
+
+// Si localStorage falla en una escritura y ambas caen en el mismo milisegundo,
+// la copia nueva de IndexedDB no debe perder frente a la copia local anterior.
+const clockManager = new SaveManager();
+const clockDb = new Map();
+clockManager.writeDatabase = async (key, value) => {
+  clockDb.set(key, value);
+  return true;
+};
+clockManager.readDatabase = async (key) => clockDb.get(key) ?? null;
+const realNow = Date.now;
+Date.now = () => 1000;
+const clockSave = createNewSave(3);
+clockSave.money = 100;
+await clockManager.saveSlot(clockSave, 3);
+globalThis.localStorage.setItem = () => {
+  throw new Error('quota');
+};
+clockSave.money = 30;
+await clockManager.saveSlot(clockSave, 3);
+globalThis.localStorage.setItem = setItem;
+Date.now = realNow;
+assert.equal((await clockManager.readSlot(3)).money, 30);
+
+// Tras leer un registro con fecha posterior al reloj actual, el siguiente guardado
+// debe seguir siendo más reciente, incluso si falla el respaldo local.
+const restartManager = new SaveManager();
+restartManager.writeDatabase = clockManager.writeDatabase;
+restartManager.readDatabase = clockManager.readDatabase;
+Date.now = () => 500;
+assert.equal((await restartManager.readSlot(3)).money, 30);
+globalThis.localStorage.setItem = () => {
+  throw new Error('quota');
+};
+clockSave.money = 10;
+await restartManager.saveSlot(clockSave, 3);
+globalThis.localStorage.setItem = setItem;
+Date.now = realNow;
+assert.equal((await restartManager.readSlot(3)).money, 10);
+
+// Una partida antigua sin campos nuevos sigue siendo válida y no repite el tutorial.
+const old = createNewSave(1);
+delete old.tutorialCompleted;
+delete old.sideJobs;
+delete old.vehicleDetails;
+await manager.saveSlot(old, 1);
+assert.equal((await manager.readSlot(1)).tutorialCompleted, true);
+
+const rep = new ReputationSystem();
+const economy = new EconomySystem(rep);
+const mission = new MissionSystem(rep);
+const story = createNewSave();
+assert.equal(mission.interact(story, 'mechanic').status, 'advance');
+assert.equal(story.chapter, 2);
+assert.equal(economy.buy(story, 'bread'), 'bought');
+assert.equal(story.inventory.bread, 1);
+assert.ok(story.money < 380);
+
+const player = new PlayerEntity({ x: 0, z: 0, yaw: 0 });
+player.jump();
+let maxHeight = 0;
+for (let i = 0; i < 100; i++) {
+  player.move(0.016, { x: 0, z: 0 }, 0, false, () => true);
+  maxHeight = Math.max(maxHeight, player.position.y);
+}
+assert.ok(maxHeight > 0.5 && maxHeight < 1);
+assert.ok(player.position.y < 0.001, 'jump returns to ground');
+for (let i = 0; i < 30; i++) player.move(0.016, { x: 1, z: 0 }, 0, false, () => false);
+assert.equal(player.position.x, 0, 'collision blocks movement');
+player.dispose();
+
+const context = new Proxy(
+  {},
+  {
+    get: (_target, key) =>
+      key === 'createRadialGradient' || key === 'createLinearGradient'
+        ? () => ({ addColorStop() {} })
+        : () => {},
+    set: () => true,
+  },
+);
+globalThis.document = { createElement: () => ({ getContext: () => context }) };
+const car = new VehicleEntity(VEHICLES[0]);
+const fuelBefore = car.fuel;
+let distance = 0;
+for (let i = 0; i < 300; i++) {
+  const x = car.position.x;
+  const z = car.position.z;
+  car.drive(0.05, 1, 0, false, () => true);
+  distance += Math.hypot(car.position.x - x, car.position.z - z);
+}
+assert.ok(distance > 0);
+assert.ok(Math.abs(fuelBefore - car.fuel - (distance * car.consumption) / 100000) < 1e-8);
+car.fuel = 0;
+car.speed = 0;
+car.drive(0.05, 1, 0, false, () => true);
+assert.equal(car.speed, 0, 'empty tank prevents acceleration');
+car.dispose();
+
+// Comprueba el mundo procedimental real, no solo coordenadas aisladas.
+const world = new World({ ...DEFAULT_SETTINGS, trafficDensity: 0, pedestrianDensity: 0 });
+assert.ok(world.canMoveTo(-34, -39, 0.38), 'the new story spawn is not inside a building');
+for (const definition of VEHICLES) {
+  assert.ok(
+    world.canMoveTo(definition.spawn.x, definition.spawn.z, 1),
+    `${definition.id} spawn is blocked`,
+  );
+}
+// Búsqueda en la cuadrícula para detectar puntos de misión aislados por edificios.
+const start = [-34, -40];
+const keyFor = (x, z) => `${x},${z}`;
+const visited = new Set([keyFor(...start)]);
+const queue = [start];
+for (let index = 0; index < queue.length; index++) {
+  const [x, z] = queue[index];
+  for (const [dx, dz] of [
+    [2, 0],
+    [-2, 0],
+    [0, 2],
+    [0, -2],
+  ]) {
+    const nx = x + dx;
+    const nz = z + dz;
+    const key = keyFor(nx, nz);
+    if (
+      Math.abs(nx) > 100 ||
+      nz < -98 ||
+      nz > 100 ||
+      visited.has(key) ||
+      !world.canMoveTo(nx, nz, 0.5)
+    )
+      continue;
+    visited.add(key);
+    queue.push([nx, nz]);
+  }
+}
+for (const marker of WORLD_MARKERS) {
+  let reachable = false;
+  for (let dx = -5; dx <= 5 && !reachable; dx++) {
+    for (let dz = -5; dz <= 5 && !reachable; dz++) {
+      if (
+        Math.hypot(dx, dz) <= marker.radius + 1 &&
+        world.canMoveTo(marker.x + dx, marker.z + dz, 0.5)
+      )
+        reachable = true;
+    }
+  }
+  assert.ok(reachable, `${marker.id} must have space for an interaction`);
+  assert.ok(
+    queue.some(([x, z]) => Math.hypot(marker.x - x, marker.z - z) <= marker.radius + 1),
+    `${marker.id} must be reachable from the starting area`,
+  );
+}
+
+// Prueba de interacción sin WebGL: servicios, salida alternativa y proximidad a un coche.
+const scene = Object.create(GameScene.prototype);
+const driver = new PlayerEntity({ x: 0, z: 0, yaw: 0 });
+const testCar = new VehicleEntity(VEHICLES[0]);
+testCar.position.set(36, 0, 4);
+testCar.setYaw(0);
+let choices = [];
+let dialogTitle = '';
+let saves = 0;
+scene.player = driver;
+scene.vehicles = [testCar];
+scene.activeVehicle = testCar;
+scene.save = createNewSave();
+scene.save.vehicleStatus[testCar.definition.id] = 'stolen';
+scene.save.garage = [{ vehicleId: testCar.definition.id, condition: 1 }];
+scene.input = { getBindings: () => ({ interact: 'KeyE', steal: 'KeyF' }) };
+scene.i18n = { t: (key) => key };
+scene.hud = {
+  showToast() {},
+  showChoices: (title, _body, items) => {
+    dialogTitle = title;
+    choices = items;
+  },
+};
+scene.persistQuick = async () => {
+  saves++;
+  return true;
+};
+scene.world = {
+  nearestMarker: (position) =>
+    WORLD_MARKERS.map((marker) => ({
+      marker,
+      distance: Math.hypot(marker.x - position.x, marker.z - position.z),
+    })).sort((a, b) => a.distance - b.distance)[0],
+  // El lado derecho está bloqueado; debe probarse el izquierdo.
+  canMoveTo: (x) => x <= 36,
+  vehicleCollision: () => false,
+};
+scene.interact();
+assert.equal(dialogTitle, 'npc.fuel');
+assert.ok(choices.some((choice) => choice.label === 'service.exitVehicle'));
+choices.find((choice) => choice.label === 'service.exitVehicle').action();
+assert.equal(scene.activeVehicle, null);
+assert.ok(driver.position.x < 36, 'can leave through the unblocked side');
+assert.ok(saves > 0);
+
+testCar.position.set(37, 0, -27);
+scene.activeVehicle = testCar;
+scene.interact();
+assert.equal(dialogTitle, 'npc.scrapyard');
+assert.ok(
+  choices.some((choice) => choice.label === 'service.exitVehicle'),
+  'scrapyard offers a way out',
+);
+
+// Un coche cercano no debe ocultar la interacción del banco si estamos sobre el marcador.
+scene.activeVehicle = null;
+driver.position.set(4, 0, 36);
+testCar.position.set(4, 0, 39);
+scene.crateHeld = false;
+scene.crate = { position: { distanceTo: () => 100 } };
+scene.interact();
+assert.equal(dialogTitle, 'npc.bank');
+
+world.dispose();
+driver.dispose();
+testCar.dispose();
+console.log(
+  'Systems: save recovery, ordering, migration, economy, missions, fuel, map and interactions OK',
+);
