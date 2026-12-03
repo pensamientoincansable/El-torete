@@ -5,7 +5,7 @@ import type { CameraMode, GameSave, InputAction, PostEffect } from '../core/type
 import { WORLD_MARKERS } from '../data/missions';
 import { MARKET_ITEMS } from '../data/items';
 import { VEHICLES } from '../data/vehicles';
-import { simpleDialogMarkup } from './dialogs';
+import { escapeHtml, simpleDialogMarkup } from './dialogs';
 import { applyRetroEffect } from './retro-theme';
 
 export interface HudFrame {
@@ -20,6 +20,8 @@ export interface HudFrame {
   vehicleName: string | null;
   vehicleValue: number | null;
   vehicleCondition: number | null;
+  fuel: number | null;
+  fuelCapacity: number | null;
   speed: number;
   heading: number;
   objectiveDistance: number;
@@ -44,6 +46,7 @@ export interface GameHudCallbacks {
   onBuy: (itemId: string) => void;
   onResume: () => void;
   onSave: () => void;
+  onSlots: () => void;
   onSettings: () => void;
   onMainMenu: () => void;
 }
@@ -198,7 +201,10 @@ export class GameHud {
       const definition = VEHICLES.find(
         (vehicle) => vehicle.nameKey && this.i18n.t(vehicle.nameKey) === frame.vehicleName,
       );
-      this.setText('[data-vehicle-name]', frame.vehicleName);
+      this.setText(
+        '[data-vehicle-name]',
+        `${frame.vehicleName} · ${this.i18n.t('service.fuelLevel', { fuel: (frame.fuel ?? 0).toFixed(1), capacity: frame.fuelCapacity ?? 0 })}`,
+      );
       this.setText(
         '[data-vehicle-type]',
         definition ? this.i18n.t(definition.typeKey) : this.i18n.t('game.vehicleLabel'),
@@ -356,11 +362,12 @@ export class GameHud {
       <section class="dialog-shade dialog-shade--pause" role="dialog" aria-modal="true" aria-labelledby="pause-title">
         <div class="pause-card"><div class="pause-card__header"><span class="eyebrow">BB / 1985</span><span class="pause-card__pause">Ⅱ</span></div>
           <h2 id="pause-title">${this.i18n.t('game.pauseTitle')}</h2><p>${this.i18n.t('game.resumeHint')}</p>
-          <div class="pause-actions"><button class="button button--primary" type="button" data-resume>${this.i18n.t('game.resume')}</button><button class="button button--ghost" type="button" data-save>${this.i18n.t('game.save')}</button><button class="button button--ghost" type="button" data-settings>${this.i18n.t('game.settings')}</button><button class="button button--ghost" type="button" data-menu>${this.i18n.t('game.returnMenu')}</button></div>
+          <div class="pause-actions"><button class="button button--primary" type="button" data-resume>${this.i18n.t('game.resume')}</button><button class="button button--ghost" type="button" data-save>${this.i18n.t('game.save')}</button><button class="button button--ghost" type="button" data-slots>${this.i18n.t('slots.title')}</button><button class="button button--ghost" type="button" data-settings>${this.i18n.t('game.settings')}</button><button class="button button--ghost" type="button" data-menu>${this.i18n.t('game.returnMenu')}</button></div>
           <div class="pause-card__foot">${this.i18n.t('game.pause')}</div></div>
       </section>`;
     modalRoot.querySelector('[data-resume]')?.addEventListener('click', this.callbacks.onResume);
     modalRoot.querySelector('[data-save]')?.addEventListener('click', this.callbacks.onSave);
+    modalRoot.querySelector('[data-slots]')?.addEventListener('click', this.callbacks.onSlots);
     modalRoot
       .querySelector('[data-settings]')
       ?.addEventListener('click', this.callbacks.onSettings);
@@ -391,6 +398,28 @@ export class GameHud {
     modalRoot
       .querySelector('[data-dialog-close]')
       ?.addEventListener('click', () => this.closeModal());
+  }
+
+  showChoices(
+    title: string,
+    body: string,
+    choices: Array<{ label: string; action: () => void }>,
+  ): void {
+    this.modal = 'dialog';
+    this.dialogueClose = null;
+    const modalRoot = this.root.querySelector<HTMLElement>('[data-modal-root]');
+    if (!modalRoot) return;
+    modalRoot.innerHTML = `<section class="dialog-shade" role="dialog" aria-modal="true" aria-labelledby="dialog-title"><div class="dialog-card simple-dialog"><span class="eyebrow">BB / 1985</span><h2 id="dialog-title">${escapeHtml(title)}</h2><p>${escapeHtml(body)}</p><div class="service-choices">${choices.map((choice, index) => `<button class="button button--primary" type="button" data-choice="${index}">${escapeHtml(choice.label)}</button>`).join('')}<button class="button button--ghost" type="button" data-dialog-close>${escapeHtml(this.i18n.t('game.close'))}</button></div></div></section>`;
+    modalRoot
+      .querySelector('[data-dialog-close]')
+      ?.addEventListener('click', () => this.closeModal());
+    modalRoot.querySelectorAll<HTMLButtonElement>('[data-choice]').forEach((button) =>
+      button.addEventListener('click', () => {
+        const choice = choices[Number(button.dataset.choice)];
+        this.closeModal();
+        choice?.action();
+      }),
+    );
   }
 
   closeModal(): void {

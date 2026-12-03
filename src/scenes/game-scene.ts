@@ -23,6 +23,7 @@ import { World } from './world';
 
 export interface GameSceneCallbacks {
   onSettings: (save: GameSave) => void;
+  onSlots: (save: GameSave) => void;
   onMenu: (save: GameSave) => void;
 }
 
@@ -61,6 +62,13 @@ export class GameScene {
   private readonly hud: GameHud;
   private readonly player: PlayerEntity;
   private readonly vehicles: VehicleEntity[] = [];
+  private readonly crate = new THREE.Mesh(
+    new THREE.BoxGeometry(0.6, 0.6, 0.6),
+    new THREE.MeshStandardMaterial({ color: 0x9c6a3a, roughness: 1 }),
+  );
+  private crateHeld = false;
+  private crateBroken = false;
+  private readonly crateVelocity = new THREE.Vector3();
   private readonly reputation = new ReputationSystem();
   private readonly economy = new EconomySystem(this.reputation);
   private readonly missions = new MissionSystem(this.reputation);
@@ -97,7 +105,6 @@ export class GameScene {
   private readonly maxFrameDelta = 0.06;
   private runtimeResolutionScale = 0;
   private dynamicCheckElapsed = 0;
-  private saving = false;
 
   private readonly onResize = (): void => {
     window.clearTimeout(this.resizeTimer);
@@ -209,6 +216,13 @@ export class GameScene {
     );
     this.player = new PlayerEntity(save.player);
     this.world.add(this.player.rig.root);
+    const crate = save.crate;
+    this.crate.position.set(crate?.x ?? -29, 0.3, crate?.z ?? -39);
+    this.crateHeld = Boolean(crate?.held);
+    this.crateBroken = Boolean(crate?.broken);
+    this.crate.castShadow = true;
+    this.crate.scale.y = this.crateBroken ? 0.35 : 1;
+    this.world.add(this.crate);
     this.createVehicles();
     this.hud = new GameHud(this.overlayRoot, i18n, this.input, {
       onPause: () => this.pauseGame(),
@@ -218,6 +232,7 @@ export class GameScene {
       onBuy: (itemId) => this.buyItem(itemId),
       onResume: () => this.resumeGame(),
       onSave: () => void this.saveManually(),
+      onSlots: () => void this.openSlots(),
       onSettings: () => this.openSettings(),
       onMainMenu: () => this.returnToMenu(),
     });
@@ -244,7 +259,10 @@ export class GameScene {
     this.lastRenderTime = this.lastFrameTime;
     this.animationFrame = requestAnimationFrame(this.frame);
     this.introTimer = window.setTimeout(() => {
-      if (!this.save.finished && this.hud.activeModal === 'none') this.showCurrentChapterIntro();
+      if (!this.save.finished && this.hud.activeModal === 'none') {
+        if (this.save.tutorialCompleted === false) this.showTutorial();
+        else this.showCurrentChapterIntro();
+      }
     }, 500);
     if (this.save.finished) this.hud.showFinish();
   }
@@ -334,7 +352,9 @@ export class GameScene {
     }
     if (this.autoSaveElapsed >= 20 && this.hud.activeModal !== 'pause') {
       this.autoSaveElapsed = 0;
-      void this.persistQuick().then(() => this.hud.showToast(this.i18n.t('toast.autosave'), 1700));
+      void this.persistQuick().then((saved) => {
+        if (saved && !this.disposed) this.hud.showToast(this.i18n.t('toast.autosave'), 1700);
+      });
     }
 
     this.updateHud();
@@ -350,6 +370,14 @@ export class GameScene {
     if (this.input.consume('jump') && !this.activeVehicle) this.player.jump();
 
     if (this.activeVehicle) {
+      if (this.crateHeld) {
+        this.crateHeld = false;
+        this.crate.position.set(
+          this.activeVehicle.position.x + 2,
+          0.3,
+          this.activeVehicle.position.z,
+        );
+      }
       const pedals = this.input.driving();
       const stickThrottle = shapeAxis(-movement.z, 0.1, 1.05);
       const throttle = THREE.MathUtils.clamp(stickThrottle + pedals.throttle - pedals.brake, -1, 1);
@@ -362,7 +390,9 @@ export class GameScene {
         (x, z) => {
           const radius = Math.max(1, (this.activeVehicle?.definition.width ?? 2) * 0.55);
           return (
-            this.world.canMoveTo(x, z, radius) && !this.world.vehicleCollision(x, z, radius * 0.64)
+            this.world.canMoveTo(x, z, radius) &&
+            !this.world.vehicleCollision(x, z, radius * 0.64) &&
+            !this.parkedVehicleCollision(x, z, radius * 0.64, this.activeVehicle)
           );
         },
       );
@@ -381,12 +411,21 @@ export class GameScene {
         yaw: this.activeVehicle.yaw,
       };
     } else {
-      this.player.move(delta, movement, this.cameraYaw, this.input.isDown('run'), (x, z) =>
-        this.world.canMoveTo(x, z, 0.48),
+      this.player.move(
+        delta,
+        movement,
+        this.cameraYaw,
+        this.input.isDown('run'),
+        (x, z) =>
+          this.world.canMoveTo(x, z, 0.38) &&
+          !this.parkedVehicleCollision(x, z, 0.38, null) &&
+          (!this.world.crowd.collides(x, z, 0.38) ||
+            this.world.crowd.collides(this.player.position.x, this.player.position.z, 0.38)),
       );
       this.controlledMotion = Math.min(1, Math.hypot(movement.x, movement.z));
     }
 
+    this.updateCrate(delta);
     const playerPosition = this.currentPosition();
     this.world.update(delta, playerPosition, this.save.heat);
     const heatDropped = this.police.update(this.save, playerPosition, delta, this.world.isNight);
@@ -568,6 +607,8 @@ export class GameScene {
       vehicleName: vehicleDefinition ? this.i18n.t(vehicleDefinition.nameKey) : null,
       vehicleValue: value,
       vehicleCondition: this.activeVehicle?.condition ?? null,
+      fuel: this.activeVehicle?.fuel ?? null,
+      fuelCapacity: this.activeVehicle?.fuelCapacity ?? null,
       speed: this.activeVehicle?.speed ?? 0,
       heading: this.activeVehicle?.yaw ?? this.player.rig.root.rotation.y,
       nearestAction: action,
@@ -580,8 +621,10 @@ export class GameScene {
     this.hud.setDriving(Boolean(this.activeVehicle));
     this.hud.update(frame);
     if (this.activeVehicle) {
-      const nearScrapyard = this.nearMarker('scrapyard', position, 7);
-      this.hud.updateInteractLabel(nearScrapyard ? 'game.mobileInteract' : 'game.mobileExit');
+      const nearService = ['scrapyard', 'fuel', 'workshop'].some((id) =>
+        this.nearMarker(id as WorldMarkerDefinition['id'], position, 7),
+      );
+      this.hud.updateInteractLabel(nearService ? 'game.mobileInteract' : 'game.mobileExit');
     } else if (action?.labelKey === 'game.market') {
       this.hud.updateInteractLabel('game.market');
     } else if (action?.labelKey === 'game.deliver') {
@@ -595,6 +638,18 @@ export class GameScene {
 
   private getNearbyAction(position: THREE.Vector3): HudFrame['nearestAction'] {
     if (this.activeVehicle) {
+      const service = WORLD_MARKERS.find(
+        (marker) =>
+          (marker.id === 'fuel' || marker.id === 'workshop') &&
+          this.markerDistance(marker.id, position) < 7,
+      );
+      if (service)
+        return {
+          labelKey: 'game.interact',
+          key: this.keyLabel('interact'),
+          name: this.i18n.t(service.titleKey),
+          action: 'interact',
+        };
       const scrapyard = this.markerDistance('scrapyard', position);
       if (scrapyard <= 7) {
         return {
@@ -616,8 +671,24 @@ export class GameScene {
       return null;
     }
 
+    if (this.crateHeld || this.crate.position.distanceTo(position) < 2) {
+      return {
+        labelKey: 'game.interact',
+        key: this.keyLabel('interact'),
+        name: this.i18n.t(
+          this.crateBroken ? 'object.repair' : this.crateHeld ? 'object.drop' : 'object.pickup',
+        ),
+        action: 'interact',
+      };
+    }
     const nearVehicle = this.nearestUsableVehicle(position);
-    if (nearVehicle && nearVehicle.distance < 4.3) {
+    const nearest = this.world.nearestMarker(position);
+    const markerInRange = nearest && nearest.distance <= nearest.marker.radius + 2;
+    if (
+      nearVehicle &&
+      nearVehicle.distance < 4.3 &&
+      (!markerInRange || nearVehicle.distance < nearest.distance)
+    ) {
       const isStolen = nearVehicle.status === 'stolen';
       return {
         labelKey: isStolen ? 'game.enterCar' : 'game.steal',
@@ -627,8 +698,7 @@ export class GameScene {
       };
     }
 
-    const nearest = this.world.nearestMarker(position);
-    if (!nearest || nearest.distance > nearest.marker.radius + 2) return null;
+    if (!markerInRange) return null;
     let labelKey = 'game.interact';
     if (nearest.marker.id === 'market') labelKey = 'game.market';
     if (nearest.marker.id === 'orphanage')
@@ -644,29 +714,79 @@ export class GameScene {
   private interact(): void {
     const position = this.currentPosition();
     if (this.activeVehicle) {
+      const service = WORLD_MARKERS.find(
+        (marker) =>
+          (marker.id === 'fuel' || marker.id === 'workshop') &&
+          this.markerDistance(marker.id, position) < 7,
+      );
+      if (service) {
+        if (Math.abs(this.activeVehicle.speed) > 1) this.hud.showToast(this.i18n.t('service.stop'));
+        else this.openVehicleService(service.id);
+        return;
+      }
       if (this.nearMarker('scrapyard', position, 7)) {
-        if (Math.abs(this.activeVehicle.speed) > 2.3) {
-          this.hud.showToast(this.i18n.t('vehicle.policeNearby'));
+        if (Math.abs(this.activeVehicle.speed) > 1) {
+          this.hud.showToast(this.i18n.t('service.stop'));
           return;
         }
-        this.sellVehicle();
+        this.hud.showChoices(this.i18n.t('npc.scrapyard'), this.i18n.t('service.scrapyardInfo'), [
+          { label: this.i18n.t('service.sell'), action: () => this.sellVehicle() },
+          { label: this.i18n.t('service.exitVehicle'), action: () => this.exitVehicle() },
+        ]);
         return;
       }
       this.exitVehicle();
       return;
     }
 
-    const nearbyVehicle = this.nearestUsableVehicle(position);
-    if (nearbyVehicle?.status === 'stolen' && nearbyVehicle.distance < 4.3) {
+    if (this.crateHeld || this.crate.position.distanceTo(position) < 2) {
+      if (this.crateBroken) {
+        this.crateBroken = false;
+        this.crate.scale.y = 1;
+        this.crate.position.y = 0.3;
+        this.hud.showToast(this.i18n.t('object.repaired'));
+      } else {
+        this.crateHeld = !this.crateHeld;
+        this.crateVelocity.set(0, 0, 0);
+        if (!this.crateHeld) this.crate.position.y = 0.3;
+        this.hud.showToast(
+          this.i18n.t(this.crateHeld ? 'object.held' : 'object.dropped', {
+            attack: this.input.getBindings().attack.replace('Key', ''),
+            interact: this.keyLabel('interact'),
+          }),
+        );
+      }
+      void this.persistQuick();
+      return;
+    }
+    const nearbyVehicle = this.nearestUsableVehicle(position, 'stolen');
+    const nearest = this.world.nearestMarker(position);
+    const markerInRange = nearest && nearest.distance <= nearest.marker.radius + 2;
+    if (
+      nearbyVehicle &&
+      nearbyVehicle.distance < 4.3 &&
+      (!markerInRange || nearbyVehicle.distance < nearest.distance)
+    ) {
       this.enterStolenVehicle(nearbyVehicle.vehicle);
       return;
     }
-    const nearest = this.world.nearestMarker(position);
-    if (!nearest || nearest.distance > nearest.marker.radius + 2) return;
+    if (!markerInRange) return;
     this.interactWithMarker(nearest.marker);
   }
 
   private interactWithMarker(marker: WorldMarkerDefinition): void {
+    if (marker.id === 'fuel' || marker.id === 'workshop') {
+      this.hud.showToast(this.i18n.t('service.needCar'));
+      return;
+    }
+    if (marker.id === 'bank' || marker.id === 'jewelry') {
+      this.openRobbery(marker.id);
+      return;
+    }
+    if (marker.id === 'courier' || marker.id === 'neighbor') {
+      this.interactSideJob(marker.id);
+      return;
+    }
     if (marker.id === 'market') {
       this.hud.openMarket(this.save);
       return;
@@ -765,6 +885,11 @@ export class GameScene {
       this.hud.showToast(this.i18n.t('vehicle.noSale'));
       return;
     }
+    const exit = this.findVehicleExit(vehicle, true);
+    if (!exit) {
+      this.hud.showToast(this.i18n.t('service.noExit'));
+      return;
+    }
     const policeClose = this.world.nearestPoliceDistance(vehicle.position) < 5.5;
     if (policeClose && this.save.heat >= 2) {
       this.hud.showToast(this.i18n.t('vehicle.policeNearby'));
@@ -780,13 +905,11 @@ export class GameScene {
       return;
     }
 
-    const x = vehicle.position.x;
-    const z = vehicle.position.z;
     vehicle.setDriverActive(false);
     vehicle.setVisible(false);
     this.activeVehicle = null;
     this.player.setVisible(true);
-    this.player.position.set(x - 2.1, 0, z);
+    this.player.position.set(exit.x, 0, exit.z);
     this.player.face(Math.PI / 2);
     this.cameraYaw = this.player.rig.root.rotation.y;
     this.save.player = this.player.serialize();
@@ -796,14 +919,44 @@ export class GameScene {
     void this.persistQuick();
   }
 
+  private findVehicleExit(
+    vehicle: VehicleEntity,
+    allowCenter = false,
+  ): { x: number; z: number } | null {
+    const side = vehicle.definition.width / 2 + 0.7;
+    const end = vehicle.definition.length / 2 + 0.7;
+    const cos = Math.cos(vehicle.yaw);
+    const sin = Math.sin(vehicle.yaw);
+    const offsets = [
+      [side, 0],
+      [-side, 0],
+      [0, end],
+      [0, -end],
+    ];
+    if (allowCenter) offsets.push([0, 0]);
+    for (const [localX, localZ] of offsets) {
+      const x = vehicle.position.x + cos * localX + sin * localZ;
+      const z = vehicle.position.z - sin * localX + cos * localZ;
+      if (
+        this.world.canMoveTo(x, z, 0.5) &&
+        !this.parkedVehicleCollision(x, z, 0.5, vehicle) &&
+        !this.world.vehicleCollision(x, z, 0.5)
+      )
+        return { x, z };
+    }
+    return null;
+  }
+
   private exitVehicle(): void {
     if (!this.activeVehicle) return;
     const vehicle = this.activeVehicle;
-    const side = vehicle.definition.width * 0.75 + 0.55;
-    const x = vehicle.position.x + Math.cos(vehicle.yaw) * side;
-    const z = vehicle.position.z - Math.sin(vehicle.yaw) * side;
-    if (!this.world.canMoveTo(x, z, 0.5)) {
-      this.hud.showToast(this.i18n.t('npc.tooFar'));
+    if (Math.abs(vehicle.speed) > 1) {
+      this.hud.showToast(this.i18n.t('service.stop'));
+      return;
+    }
+    const exit = this.findVehicleExit(vehicle);
+    if (!exit) {
+      this.hud.showToast(this.i18n.t('service.noExit'));
       return;
     }
     vehicle.setDriverActive(false);
@@ -812,7 +965,7 @@ export class GameScene {
     this.lastManualCameraAt = -10;
     this.save.activeVehicleId = null;
     this.player.setVisible(true);
-    this.player.position.set(x, 0, z);
+    this.player.position.set(exit.x, 0, exit.z);
     this.player.face(vehicle.yaw);
     vehicle.speed = 0;
     this.save.player = this.player.serialize();
@@ -834,12 +987,51 @@ export class GameScene {
 
   private attack(): void {
     if (this.activeVehicle) return;
+    if (this.crateHeld) {
+      this.crateHeld = false;
+      const yaw = this.player.rig.root.rotation.y;
+      this.crateVelocity.set(-Math.sin(yaw) * 8, 4, -Math.cos(yaw) * 8);
+      this.hud.showToast(this.i18n.t('object.thrown'));
+      void this.persistQuick();
+      return;
+    }
     this.player.punch();
     if (this.world.scarePedestrians(this.player.position.x, this.player.position.z)) {
       this.reputation.add(this.save, 'barrioReputation', -1);
       this.police.reportCrime(this.save, this.player.position);
       this.world.crimeReported(this.player.position);
       this.hud.showToast(this.i18n.t('toast.attack'));
+    }
+  }
+
+  private updateCrate(delta: number): void {
+    if (this.crateHeld) {
+      const yaw = this.player.rig.root.rotation.y;
+      this.crate.position.set(
+        this.player.position.x - Math.sin(yaw) * 0.65,
+        this.player.position.y + 1,
+        this.player.position.z - Math.cos(yaw) * 0.65,
+      );
+      return;
+    }
+    if (this.crateVelocity.lengthSq() === 0) return;
+    const nextX = this.crate.position.x + this.crateVelocity.x * delta;
+    const nextZ = this.crate.position.z + this.crateVelocity.z * delta;
+    if (this.world.canMoveTo(nextX, nextZ, 0.3)) {
+      this.crate.position.x = nextX;
+      this.crate.position.z = nextZ;
+    } else {
+      this.crateVelocity.x *= -0.2;
+      this.crateVelocity.z *= -0.2;
+      this.crateBroken = true;
+      this.crate.scale.y = 0.35;
+    }
+    this.crateVelocity.y -= 9.8 * delta;
+    this.crate.position.y += this.crateVelocity.y * delta;
+    if (this.crate.position.y <= (this.crateBroken ? 0.105 : 0.3)) {
+      this.crate.position.y = this.crateBroken ? 0.105 : 0.3;
+      this.crateVelocity.set(0, 0, 0);
+      void this.persistQuick();
     }
   }
 
@@ -869,6 +1061,7 @@ export class GameScene {
   private applyTransition(transition: MissionTransition): void {
     if (transition.status !== 'advance') return;
     this.world.setActiveMarker(this.missions.activeMarker(this.save));
+    void this.persistQuick();
     const next = CHAPTERS[transition.nextChapter - 1];
     if (!next) return;
     this.hud.showChapterDialogue(
@@ -876,6 +1069,186 @@ export class GameScene {
       this.i18n.t(next.titleKey),
       this.i18n.t(next.dialogueKey),
     );
+  }
+
+  private showTutorial(): void {
+    this.hud.showGenericDialog(
+      this.i18n.t('tutorial.title'),
+      this.i18n.t('tutorial.body', {
+        forward: this.input.getBindings().moveForward.replace('Key', ''),
+        interact: this.keyLabel('interact'),
+        steal: this.keyLabel('steal'),
+      }),
+      () => {
+        this.save.tutorialCompleted = true;
+        void this.persistQuick();
+        this.showCurrentChapterIntro();
+      },
+    );
+  }
+
+  private openVehicleService(id: WorldMarkerDefinition['id']): void {
+    const vehicle = this.activeVehicle;
+    if (!vehicle) return;
+    if (id === 'fuel') {
+      const litres = Math.max(0, vehicle.fuelCapacity - vehicle.fuel);
+      const cost = Math.ceil(litres * 8);
+      this.hud.showChoices(
+        this.i18n.t('npc.fuel'),
+        this.i18n.t('service.fuelInfo', {
+          fuel: vehicle.fuel.toFixed(1),
+          capacity: vehicle.fuelCapacity,
+          consumption: vehicle.consumption,
+          cost,
+        }),
+        [
+          {
+            label: this.i18n.t('service.refuel', { cost }),
+            action: () => {
+              if (litres < 0.01) {
+                this.hud.showToast(this.i18n.t('service.full'));
+                return;
+              }
+              if (this.save.money < cost) {
+                this.hud.showToast(this.i18n.t('shop.notEnough'));
+                return;
+              }
+              this.save.money -= cost;
+              vehicle.fuel = vehicle.fuelCapacity;
+              this.hud.showToast(this.i18n.t('service.done'));
+              void this.persistQuick();
+            },
+          },
+          { label: this.i18n.t('service.exitVehicle'), action: () => this.exitVehicle() },
+        ],
+      );
+      return;
+    }
+    const repairCost = Math.ceil((1 - vehicle.condition) * 250);
+    const spend = (cost: number, action: () => void): void => {
+      if (this.save.money < cost) {
+        this.hud.showToast(this.i18n.t('shop.notEnough'));
+        return;
+      }
+      this.save.money -= cost;
+      action();
+      this.syncGarageCondition();
+      this.hud.showToast(this.i18n.t('service.done'));
+      void this.persistQuick();
+    };
+    this.hud.showChoices(this.i18n.t('npc.workshop'), this.i18n.t('service.workshopInfo'), [
+      {
+        label: this.i18n.t('service.repair', { cost: repairCost }),
+        action: () =>
+          spend(repairCost, () => {
+            vehicle.condition = 1;
+          }),
+      },
+      {
+        label: this.i18n.t('service.paint'),
+        action: () =>
+          spend(80, () => {
+            const colors = [0x9d342f, 0x355b8c, 0xe1a23e, 0x20232a];
+            vehicle.setPaint(colors[(colors.indexOf(vehicle.paint) + 1) % colors.length]);
+          }),
+      },
+      {
+        label: this.i18n.t(vehicle.tuned ? 'service.tuned' : 'service.tune'),
+        action: () => {
+          if (vehicle.tuned) return;
+          spend(160, () => {
+            vehicle.tuned = true;
+          });
+        },
+      },
+      { label: this.i18n.t('service.exitVehicle'), action: () => this.exitVehicle() },
+    ]);
+  }
+
+  private openRobbery(id: 'bank' | 'jewelry'): void {
+    this.save.sideJobs ??= {};
+    if (this.save.sideJobs[id]) {
+      this.hud.showToast(this.i18n.t('side.already'));
+      return;
+    }
+    const amount = id === 'bank' ? 750 : 450;
+    this.hud.showChoices(this.i18n.t(`npc.${id}`), this.i18n.t('side.robberyWarning', { amount }), [
+      {
+        label: this.i18n.t('side.rob'),
+        action: () => {
+          this.save.sideJobs![id] = true;
+          this.save.money += amount;
+          this.police.reportCrime(this.save, this.currentPosition());
+          this.police.reportCrime(this.save, this.currentPosition());
+          this.world.crimeReported(this.currentPosition());
+          this.hud.showToast(this.i18n.t('side.robbed', { amount }));
+          void this.persistQuick();
+        },
+      },
+    ]);
+  }
+
+  private interactSideJob(id: 'courier' | 'neighbor'): void {
+    this.save.sideJobs ??= {};
+    const jobs = this.save.sideJobs;
+    if (id === 'courier') {
+      if (jobs.deliveryDone) {
+        if (jobs.breadStarted && !jobs.breadDone) {
+          if (this.save.inventory.bread < 1) {
+            this.hud.showToast(this.i18n.t('side.breadMissing'));
+            return;
+          }
+          this.save.inventory.bread -= 1;
+          this.save.money += 90;
+          jobs.breadDone = true;
+          this.reputation.add(this.save, 'contactReputation', 5);
+          this.hud.showGenericDialog(this.i18n.t('npc.courier'), this.i18n.t('side.breadDone'));
+          void this.persistQuick();
+        } else this.hud.showToast(this.i18n.t('side.already'));
+        return;
+      }
+      if (jobs.deliveryStarted) {
+        this.hud.showToast(this.i18n.t('side.deliveryReminder'));
+        return;
+      }
+      this.hud.showChoices(this.i18n.t('npc.courier'), this.i18n.t('side.deliveryOffer'), [
+        {
+          label: this.i18n.t('side.accept'),
+          action: () => {
+            jobs.deliveryStarted = true;
+            this.hud.showToast(this.i18n.t('side.deliveryReminder'));
+            void this.persistQuick();
+          },
+        },
+      ]);
+      return;
+    }
+    if (jobs.deliveryDone && !jobs.breadStarted) {
+      this.hud.showChoices(this.i18n.t('npc.neighbor'), this.i18n.t('side.breadOffer'), [
+        {
+          label: this.i18n.t('side.accept'),
+          action: () => {
+            jobs.breadStarted = true;
+            this.hud.showToast(this.i18n.t('side.breadReminder'));
+            void this.persistQuick();
+          },
+        },
+      ]);
+      return;
+    }
+    if (!jobs.deliveryStarted || jobs.deliveryDone) {
+      this.hud.showToast(
+        this.i18n.t(
+          jobs.breadStarted && !jobs.breadDone ? 'side.breadReminder' : 'side.neighborIdle',
+        ),
+      );
+      return;
+    }
+    jobs.deliveryDone = true;
+    this.save.money += 120;
+    this.reputation.add(this.save, 'barrioReputation', 5);
+    this.hud.showGenericDialog(this.i18n.t('npc.neighbor'), this.i18n.t('side.deliveryDone'));
+    void this.persistQuick();
   }
 
   private showCurrentChapterIntro(): void {
@@ -928,30 +1301,26 @@ export class GameScene {
   }
 
   private async saveManually(): Promise<void> {
+    if (await this.persistQuick()) this.hud.showToast(this.i18n.t('game.saved'));
+  }
+
+  private async persistQuick(): Promise<boolean> {
+    if (this.disposed) return false;
     this.captureSave();
-    if (this.saving) return;
-    this.saving = true;
+    // Cada evento crea su propia instantánea; nunca se descarta mientras otra escritura sigue pendiente.
+    const snapshot = JSON.parse(JSON.stringify(this.save)) as GameSave;
     try {
-      await saveManager.saveSlot(this.save, this.save.slot);
-      this.hud.showToast(this.i18n.t('game.saved'));
+      await saveManager.saveSlot(snapshot, snapshot.slot);
+      return true;
     } catch {
-      this.hud.showToast(this.i18n.t('errors.body'));
-    } finally {
-      this.saving = false;
+      if (!this.disposed) this.hud.showToast(this.i18n.t('toast.saveFailed'), 6000);
+      return false;
     }
   }
 
-  private async persistQuick(): Promise<void> {
-    if (this.saving || this.disposed) return;
-    this.saving = true;
-    try {
-      this.captureSave();
-      await saveManager.saveSlot(this.save, this.save.slot);
-    } catch {
-      // El guardado local puede fallar si el navegador ha agotado el almacenamiento.
-    } finally {
-      this.saving = false;
-    }
+  private async openSlots(): Promise<void> {
+    await this.persistQuick();
+    this.callbacks.onSlots(this.getSaveSnapshot());
   }
 
   private async openSettings(): Promise<void> {
@@ -965,6 +1334,12 @@ export class GameScene {
   }
 
   private captureSave(): void {
+    this.save.crate = {
+      x: this.crate.position.x,
+      z: this.crate.position.z,
+      held: this.crateHeld,
+      broken: this.crateBroken,
+    };
     if (this.activeVehicle) {
       this.save.player = {
         x: this.activeVehicle.position.x,
@@ -982,6 +1357,12 @@ export class GameScene {
     for (const vehicle of this.vehicles) {
       const vehicleId = vehicle.definition.id;
       if (!(vehicleId in this.save.vehicleStatus)) this.save.vehicleStatus[vehicleId] = 'parked';
+      this.save.vehicleDetails ??= {};
+      this.save.vehicleDetails[vehicleId] = {
+        fuel: vehicle.fuel,
+        paint: vehicle.paint,
+        tuned: vehicle.tuned,
+      };
       if (vehicle.root.visible) {
         this.save.vehiclePositions[vehicleId] = {
           x: vehicle.position.x,
@@ -1009,6 +1390,12 @@ export class GameScene {
       if (status === 'sold') vehicle.setVisible(false);
       const record = this.save.garage.find((entry) => entry.vehicleId === definition.id);
       if (record) vehicle.condition = record.condition;
+      const details = this.save.vehicleDetails?.[definition.id];
+      if (details) {
+        vehicle.fuel = Math.min(vehicle.fuelCapacity, Math.max(0, details.fuel));
+        vehicle.setPaint(details.paint);
+        vehicle.tuned = details.tuned;
+      }
       const storedPosition = this.save.vehiclePositions?.[definition.id];
       if (storedPosition && status !== 'sold') {
         vehicle.position.set(storedPosition.x, 0, storedPosition.z);
@@ -1027,6 +1414,32 @@ export class GameScene {
     }
   }
 
+  private parkedVehicleCollision(
+    x: number,
+    z: number,
+    radius: number,
+    exclude: VehicleEntity | null,
+  ): boolean {
+    return this.vehicles.some((vehicle) => {
+      if (vehicle === exclude || !vehicle.root.visible) return false;
+      const dx = x - vehicle.position.x;
+      const dz = z - vehicle.position.z;
+      const cos = Math.cos(vehicle.yaw);
+      const sin = Math.sin(vehicle.yaw);
+      const localX = cos * dx - sin * dz;
+      const localZ = sin * dx + cos * dz;
+      const nearestX = Math.max(
+        -vehicle.definition.width / 2,
+        Math.min(localX, vehicle.definition.width / 2),
+      );
+      const nearestZ = Math.max(
+        -vehicle.definition.length / 2,
+        Math.min(localZ, vehicle.definition.length / 2),
+      );
+      return Math.hypot(localX - nearestX, localZ - nearestZ) < radius;
+    });
+  }
+
   private nearestParkedVehicle(
     position: THREE.Vector3,
   ): { vehicle: VehicleEntity; distance: number } | null {
@@ -1042,12 +1455,14 @@ export class GameScene {
 
   private nearestUsableVehicle(
     position: THREE.Vector3,
+    statusFilter?: 'parked' | 'stolen',
   ): { vehicle: VehicleEntity; distance: number; status: 'parked' | 'stolen' } | null {
     let nearest: { vehicle: VehicleEntity; distance: number; status: 'parked' | 'stolen' } | null =
       null;
     for (const vehicle of this.vehicles) {
       const status = this.save.vehicleStatus[vehicle.definition.id];
       if (status !== 'parked' && status !== 'stolen') continue;
+      if (statusFilter && status !== statusFilter) continue;
       if (
         status === 'stolen' &&
         !this.save.garage.some((entry) => entry.vehicleId === vehicle.definition.id)

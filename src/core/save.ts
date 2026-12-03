@@ -4,7 +4,9 @@ import { logger } from './logger';
 const DATABASE_NAME = 'barrio-bajo-local';
 const STORE_NAME = 'saves';
 const QUICK_KEY = 'quick';
-const SLOT_COUNT = 3;
+export const SLOT_COUNT = 10;
+
+export class SaveStorageError extends Error {}
 
 function localKey(slot: number | 'quick'): string {
   return `bb85.save.${slot}`;
@@ -18,16 +20,16 @@ function isSave(value: unknown): value is GameSave {
   const garage = save.garage;
   return (
     save.version === 1 &&
-    typeof save.slot === 'number' &&
+    Number.isFinite(save.slot) &&
     Number.isFinite(save.chapter) &&
     Number.isFinite(save.money) &&
-    typeof player?.x === 'number' &&
-    Number.isFinite(player.z) &&
-    Number.isFinite(player.yaw) &&
-    typeof inventory?.bread === 'number' &&
-    Number.isFinite(inventory.soda) &&
-    Number.isFinite(inventory.sausage) &&
-    Number.isFinite(inventory.milk) &&
+    Number.isFinite(player?.x) &&
+    Number.isFinite(player?.z) &&
+    Number.isFinite(player?.yaw) &&
+    Number.isFinite(inventory?.bread) &&
+    Number.isFinite(inventory?.soda) &&
+    Number.isFinite(inventory?.sausage) &&
+    Number.isFinite(inventory?.milk) &&
     !!save.vehicleStatus &&
     typeof save.vehicleStatus === 'object' &&
     !Array.isArray(save.vehicleStatus) &&
@@ -48,6 +50,8 @@ function cloneSave(save: GameSave): GameSave {
 
 /** IndexedDB para ranuras; localStorage actúa como respaldo y partida rápida. */
 export class SaveManager {
+  private writeQueue: Promise<void> = Promise.resolve();
+  private lastTimestamp = 0;
   private database: IDBDatabase | null = null;
   private openPromise: Promise<IDBDatabase | null> | null = null;
 
@@ -60,7 +64,7 @@ export class SaveManager {
   }
 
   async readSlot(slot: number): Promise<GameSave | null> {
-    if (slot < 1 || slot > SLOT_COUNT) return null;
+    if (!Number.isInteger(slot) || slot < 1 || slot > SLOT_COUNT) return null;
     return this.read(slot);
   }
 
@@ -69,17 +73,40 @@ export class SaveManager {
   }
 
   async saveQuick(save: GameSave): Promise<void> {
-    const copy = cloneSave({ ...save, updatedAt: Date.now() });
-    this.writeLocal('quick', copy);
-    await this.writeDatabase(QUICK_KEY, copy);
+    const copy = cloneSave({ ...save, updatedAt: this.nextTimestamp() });
+    const localSaved = this.writeLocal('quick', copy);
+    await this.enqueueWrite(async () => {
+      const databaseSaved = await this.writeDatabase(QUICK_KEY, copy);
+      if (!localSaved && !databaseSaved)
+        throw new SaveStorageError('Could not save to local storage');
+    });
   }
 
   async saveSlot(save: GameSave, slot = save.slot): Promise<void> {
-    if (slot < 1 || slot > SLOT_COUNT) throw new Error('Save slot must be between 1 and 3');
-    const copy = cloneSave({ ...save, slot, updatedAt: Date.now() });
-    this.writeLocal(slot, copy);
-    await this.writeDatabase(String(slot), copy);
-    await this.saveQuick(copy);
+    if (!Number.isInteger(slot) || slot < 1 || slot > SLOT_COUNT)
+      throw new Error('Save slot must be between 1 and 10');
+    const copy = cloneSave({ ...save, slot, updatedAt: this.nextTimestamp() });
+    // El respaldo se escribe antes de cualquier espera, incluso al cerrar la página.
+    const localSlot = this.writeLocal(slot, copy);
+    const localQuick = this.writeLocal('quick', copy);
+    await this.enqueueWrite(async () => {
+      const databaseSlot = await this.writeDatabase(String(slot), copy);
+      const databaseQuick = await this.writeDatabase(QUICK_KEY, copy);
+      if ((!localSlot && !databaseSlot) || (!localQuick && !databaseQuick)) {
+        throw new SaveStorageError('Could not save to local storage');
+      }
+    });
+  }
+
+  private nextTimestamp(): number {
+    this.lastTimestamp = Math.max(Date.now(), this.lastTimestamp + 1);
+    return this.lastTimestamp;
+  }
+
+  private enqueueWrite(write: () => Promise<void>): Promise<void> {
+    const result = this.writeQueue.then(write);
+    this.writeQueue = result.catch(() => undefined);
+    return result;
   }
 
   async importFile(file: File): Promise<GameSave> {
@@ -112,18 +139,26 @@ export class SaveManager {
 
   private async read(slot: number | 'quick'): Promise<GameSave | null> {
     const key = slot === 'quick' ? QUICK_KEY : String(slot);
+    await this.writeQueue;
     const fromDatabase = await this.readDatabase(key);
-    if (isSave(fromDatabase)) return this.normalize(fromDatabase);
-
+    let local: unknown = null;
     try {
       const raw = localStorage.getItem(localKey(slot));
-      if (!raw) return null;
-      const value: unknown = JSON.parse(raw);
-      if (isSave(value)) return this.normalize(value);
+      if (raw) local = JSON.parse(raw) as unknown;
     } catch (error) {
       logger.warn('Could not read a local save.', error);
     }
-    return null;
+    const dbSave = isSave(fromDatabase) ? fromDatabase : null;
+    const localSave = isSave(local) ? local : null;
+    const newest =
+      localSave && (!dbSave || (localSave.updatedAt || 0) >= (dbSave.updatedAt || 0))
+        ? localSave
+        : dbSave;
+    if (!newest) return null;
+    if (Number.isFinite(newest.updatedAt)) {
+      this.lastTimestamp = Math.max(this.lastTimestamp, newest.updatedAt);
+    }
+    return this.normalize(newest);
   }
 
   private normalize(save: GameSave): GameSave {
@@ -185,16 +220,43 @@ export class SaveManager {
       deliveredGroceries: Boolean(save.deliveredGroceries),
       envelopeCollected: Boolean(save.envelopeCollected),
       finished: Boolean(save.finished),
+      crate:
+        save.crate && Number.isFinite(save.crate.x) && Number.isFinite(save.crate.z)
+          ? {
+              x: clamp(save.crate.x, -100, 100),
+              z: clamp(save.crate.z, -99, 100),
+              held: Boolean(save.crate.held),
+              broken: Boolean(save.crate.broken),
+            }
+          : undefined,
+      tutorialCompleted: save.tutorialCompleted !== false,
+      sideJobs: save.sideJobs && typeof save.sideJobs === 'object' ? save.sideJobs : {},
+      vehicleDetails: Object.fromEntries(
+        Object.entries(save.vehicleDetails ?? {})
+          .filter(
+            ([, detail]) => detail && Number.isFinite(detail.fuel) && Number.isFinite(detail.paint),
+          )
+          .map(([id, detail]) => [
+            id,
+            {
+              fuel: clamp(detail.fuel, 0, 100),
+              paint: Math.floor(clamp(detail.paint, 0, 0xffffff)),
+              tuned: Boolean(detail.tuned),
+            },
+          ]),
+      ),
       playTimeSeconds: Math.max(0, save.playTimeSeconds || 0),
       updatedAt: Number.isFinite(save.updatedAt) ? save.updatedAt : Date.now(),
     };
   }
 
-  private writeLocal(slot: number | 'quick', save: GameSave): void {
+  private writeLocal(slot: number | 'quick', save: GameSave): boolean {
     try {
       localStorage.setItem(localKey(slot), JSON.stringify(save));
+      return true;
     } catch (error) {
-      logger.warn('LocalStorage is full or unavailable; IndexedDB remains enabled.', error);
+      logger.warn('LocalStorage is full or unavailable; trying IndexedDB.', error);
+      return false;
     }
   }
 
@@ -251,22 +313,22 @@ export class SaveManager {
     });
   }
 
-  private async writeDatabase(key: string, save: GameSave): Promise<void> {
+  private async writeDatabase(key: string, save: GameSave): Promise<boolean> {
     const database = await this.openDatabase();
-    if (!database) return;
-    await new Promise<void>((resolve) => {
+    if (!database) return false;
+    return new Promise<boolean>((resolve) => {
       try {
         const transaction = database.transaction(STORE_NAME, 'readwrite');
         transaction.objectStore(STORE_NAME).put(save, key);
-        transaction.oncomplete = () => resolve();
+        transaction.oncomplete = () => resolve(true);
         transaction.onerror = () => {
           logger.warn('Could not write to IndexedDB.', transaction.error);
-          resolve();
+          resolve(false);
         };
-        transaction.onabort = () => resolve();
+        transaction.onabort = () => resolve(false);
       } catch (error) {
         logger.warn('Could not open an IndexedDB save transaction.', error);
-        resolve();
+        resolve(false);
       }
     });
   }

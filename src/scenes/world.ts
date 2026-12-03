@@ -10,6 +10,7 @@ import {
 import { WORLD_MARKERS, type WorldMarkerDefinition } from '../data/missions';
 import { VEHICLES } from '../data/vehicles';
 import { CrowdSystem } from '../entities/crowd';
+import { createHumanoid } from '../entities/humanoid';
 import { TrafficSystem } from '../entities/traffic';
 import { createTrafficCar } from '../entities/vehicle';
 
@@ -175,7 +176,7 @@ export class World {
   update(delta: number, playerPosition: THREE.Vector3, heat: number): void {
     this.elapsed += delta;
     this.traffic.update(delta);
-    this.crowd.update(delta);
+    this.crowd.update(delta, playerPosition, (x, z) => this.canMoveTo(x, z, 0.3));
     this.updateClockAndLighting();
     this.traffic.setDensity(this.settings.trafficDensity * (this.isNight ? 0.45 : 1));
     this.updateMarkers();
@@ -604,7 +605,7 @@ export class World {
     addBox(orphanage, [2.2, 1.3, 0.12], 0xd8c58d, [-43, 8.7, -47]);
     addBox(orphanage, [0.28, 1.5, 0.28], 0x608177, [-47, 0.8, -42]);
     addBox(orphanage, [0.28, 1.5, 0.28], 0x608177, [-39, 0.8, -42]);
-    this.addSign('HOGAR DEL BARRIO', -43, 5.4, -52.05, 5.2, 0.95, Math.PI, '#f1dfb3', '#526b64');
+    this.addSign('HOGAR SANTA MARÍA', -43, 5.4, -52.05, 5.2, 0.95, Math.PI, '#f1dfb3', '#526b64');
 
     const eastWorkshop = this.addLandmarkBuilding(38, 9, 32, 11, 8, 0x866c55);
     addBox(eastWorkshop, [3.4, 3.9, 0.18], 0x3e4b4f, [38, 1.95, 26.9]);
@@ -846,6 +847,26 @@ export class World {
   }
 
   private buildMarkers(): void {
+    // Fachadas sencillas y puntos de servicio, colocados junto a las calles.
+    for (const [x, z, label, color] of [
+      [13, 43, 'BANCO CENTRAL', 0x8b8274],
+      [13, -29, 'JOYERÍA LUNA', 0x9c7c74],
+      [-45, 11, 'TALLER PACO', 0x886452],
+    ] as Array<[number, number, string, number]>) {
+      this.addLandmarkBuilding(x, 7, z, 6, 6, color);
+      this.addSign(label, x, 4, z - 3.06, 5.5, 0.8, 0, '#f4deb2', '#453d39');
+    }
+    addBox(this.worldRoot, [1.2, 2, 0.8], 0xc84f3c, [39, 1, 7]);
+    addBox(this.worldRoot, [0.8, 0.55, 0.06], 0xe4d9b9, [39, 1.55, 6.58]);
+    this.addSign('GASOLINA', 39, 3.6, 7, 3.5, 0.7, 0, '#f6e8c9', '#a34132');
+    for (const [x, z, jacket] of [
+      [36, 42, 0x5d6f48],
+      [-36, 36, 0x9b6550],
+    ] as Array<[number, number, number]>) {
+      const npc = createHumanoid({ jacket });
+      npc.root.position.set(x + 1.5, 0, z + 1.5);
+      this.worldRoot.add(npc.root);
+    }
     for (const definition of WORLD_MARKERS) {
       const root = new THREE.Group();
       root.position.set(definition.x, 0, definition.z);

@@ -82,15 +82,30 @@ export class CrowdSystem {
     return true;
   }
 
-  update(delta: number): void {
+  collides(x: number, z: number, radius: number): boolean {
+    return this.agents
+      .slice(0, this.activeCount)
+      .some((agent) => Math.hypot(agent.x - x, agent.z - z) < radius + 0.32);
+  }
+
+  update(
+    delta: number,
+    player?: { x: number; z: number },
+    canMoveTo: (x: number, z: number) => boolean = () => true,
+  ): void {
     for (const agent of this.agents) {
       agent.phase += delta * agent.speed * 5;
-      if (agent.axis === 'x') {
-        agent.x += agent.direction * agent.speed * delta;
-        if (agent.x > 84 || agent.x < -84) agent.direction = agent.direction === 1 ? -1 : 1;
+      if (player && Math.hypot(agent.x - player.x, agent.z - player.z) < 1.2) {
+        const along = agent.axis === 'x' ? agent.x - player.x : agent.z - player.z;
+        agent.direction = along >= 0 ? 1 : -1;
+      }
+      const nextX = agent.x + (agent.axis === 'x' ? agent.direction * agent.speed * delta : 0);
+      const nextZ = agent.z + (agent.axis === 'z' ? agent.direction * agent.speed * delta : 0);
+      if (Math.abs(nextX) > 84 || Math.abs(nextZ) > 84 || !canMoveTo(nextX, nextZ)) {
+        agent.direction = agent.direction === 1 ? -1 : 1;
       } else {
-        agent.z += agent.direction * agent.speed * delta;
-        if (agent.z > 84 || agent.z < -84) agent.direction = agent.direction === 1 ? -1 : 1;
+        agent.x = nextX;
+        agent.z = nextZ;
       }
     }
     this.updateMatrices();

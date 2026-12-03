@@ -75,6 +75,16 @@ export function createHumanoid(
   );
   hair.position.set(0, 0.8, 0.015);
   torso.add(hair);
+  // Rizos cortos y desiguales, inspirados en los peinados juveniles de la época.
+  for (let i = 0; i < 11; i += 1) {
+    const angle = i * 2.4;
+    const curl = new THREE.Mesh(
+      new THREE.SphereGeometry(0.065 + (i % 3) * 0.008, 6, 5),
+      material(options.hair ?? 0x302832),
+    );
+    curl.position.set(Math.cos(angle) * 0.17, 0.91 + (i % 3) * 0.022, Math.sin(angle) * 0.16);
+    torso.add(curl);
+  }
   for (const side of [-1, 1]) {
     const eye = new THREE.Mesh(new THREE.SphereGeometry(0.022, 5, 4), material(0x1c2027));
     eye.position.set(side * 0.075, 0.74, -0.221);

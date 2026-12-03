@@ -20,6 +20,11 @@ export class VehicleEntity {
   private readonly eye: THREE.Vector3;
   speed = 0;
   condition = 1;
+  fuel: number;
+  readonly fuelCapacity: number;
+  readonly consumption: number;
+  tuned = false;
+  paint: number;
   private steering = 0;
   private bodyRoll = 0;
   private bodyPitch = 0;
@@ -31,6 +36,22 @@ export class VehicleEntity {
 
   constructor(definition: VehicleDefinition, position = definition.spawn) {
     this.definition = definition;
+    this.fuelCapacity =
+      definition.bodyStyle === 'motorcycle'
+        ? 15
+        : definition.bodyStyle === 'van' || definition.bodyStyle === 'offroad'
+          ? 65
+          : 50;
+    this.consumption =
+      definition.bodyStyle === 'motorcycle'
+        ? 4
+        : definition.bodyStyle === 'van' || definition.bodyStyle === 'offroad'
+          ? 11
+          : definition.bodyStyle === 'sport' || definition.bodyStyle === 'super'
+            ? 12
+            : 8;
+    this.fuel = this.fuelCapacity * 0.45;
+    this.paint = definition.paint;
     const built = buildVehicle(definition);
     this.root.add(built.group);
     this.wheels = built.wheels;
@@ -115,7 +136,8 @@ export class VehicleEntity {
       delta,
     );
 
-    const maximum = this.definition.maxSpeed;
+    if (this.fuel <= 0) throttle = 0;
+    const maximum = this.definition.maxSpeed * (this.tuned ? 1.08 : 1);
     const reversing = throttle < -0.02 && this.speed > 0.4;
     const accelerating = throttle > 0.02 && this.speed < -0.4;
     if (Math.abs(throttle) > 0.02) {
@@ -146,6 +168,8 @@ export class VehicleEntity {
 
     const forwardX = -Math.sin(this.root.rotation.y);
     const forwardZ = -Math.cos(this.root.rotation.y);
+    const beforeX = this.root.position.x;
+    const beforeZ = this.root.position.z;
     const nextX = this.root.position.x + forwardX * this.speed * delta;
     const nextZ = this.root.position.z + forwardZ * this.speed * delta;
     const canX = canMoveTo(nextX, this.root.position.z);
@@ -158,6 +182,8 @@ export class VehicleEntity {
     else if (impactSpeed > 3.5) collided = true;
     if (!canX || !canZ) this.speed *= -0.16;
 
+    const metres = Math.hypot(this.root.position.x - beforeX, this.root.position.z - beforeZ);
+    this.fuel = Math.max(0, this.fuel - ((metres / 1000) * this.consumption) / 100);
     for (const wheel of this.wheels) {
       wheel.spinner.rotation.x -= (this.speed * delta) / wheel.radius;
       if (wheel.front) wheel.pivot.rotation.y = -this.steering * Math.min(0.5, steeringLock);
@@ -178,6 +204,19 @@ export class VehicleEntity {
     this.body.rotation.z = this.bodyRoll;
     this.body.rotation.x = this.bodyPitch;
     return { speed: this.speed, collided };
+  }
+
+  setPaint(color: number): void {
+    const previous = this.paint;
+    this.root.traverse((object) => {
+      if (!(object instanceof THREE.Mesh)) return;
+      const materials = Array.isArray(object.material) ? object.material : [object.material];
+      for (const material of materials) {
+        if (material instanceof THREE.MeshStandardMaterial && material.color.getHex() === previous)
+          material.color.setHex(color);
+      }
+    });
+    this.paint = color;
   }
 
   takeDamage(time: number, amount: number): boolean {
