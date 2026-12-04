@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { VehicleDefinition } from '../data/vehicles';
 import type { HumanoidRig } from './humanoid';
 import { buildVehicle, type WheelRig } from './vehicle-model';
@@ -65,6 +66,52 @@ export class VehicleEntity {
     this.root.traverse((object) => {
       if (object instanceof THREE.Mesh) object.frustumCulled = true;
     });
+
+    if (definition.modelUrl && typeof window !== 'undefined' && typeof window.location?.origin === 'string') {
+      const loader = new GLTFLoader();
+      const base = (import.meta as { env?: { BASE_URL?: string } }).env?.BASE_URL ?? '/';
+      const url = `${base}${definition.modelUrl}`;
+      loader.load(
+        url,
+        (gltf) => {
+          const model = gltf.scene;
+          const box = new THREE.Box3().setFromObject(model);
+          const size = new THREE.Vector3();
+          box.getSize(size);
+          const maxHoriz = Math.max(size.x, size.z, 0.001);
+          const scale = definition.length / maxHoriz;
+          model.scale.setScalar(scale);
+
+          // Recompute bounds after scaling to center X/Z and rest on Y=0
+          const scaledBox = new THREE.Box3().setFromObject(model);
+          const center = new THREE.Vector3();
+          scaledBox.getCenter(center);
+          model.position.set(-center.x, -scaledBox.min.y, -center.z);
+          model.traverse((child) => {
+            if (child instanceof THREE.Mesh) {
+              child.castShadow = true;
+              child.receiveShadow = true;
+              child.frustumCulled = true;
+            }
+          });
+
+          // Replace procedural visual with the loaded GLB model
+          this.visual.clear();
+          this.visual.add(model);
+
+          // Fit driver rig cleanly into the driver's seat facing forward (+Z)
+          if (this.driverRig) {
+            this.driverRig.root.position.set(-0.34, 0.42, 0.05);
+            this.driverRig.root.rotation.set(0, 0, 0);
+            this.driverRig.root.scale.setScalar(0.88);
+          }
+        },
+        undefined,
+        () => {
+          // Keep procedural fallback if GLB fails to load
+        },
+      );
+    }
   }
 
   get position(): THREE.Vector3 {
@@ -222,7 +269,7 @@ export class VehicleEntity {
   takeDamage(time: number, amount: number): boolean {
     if (time - this.lastDamageAt < 1.2) return false;
     this.lastDamageAt = time;
-    this.condition = Math.max(0.18, this.condition - amount);
+    this.condition = Math.max(0, this.condition - amount);
     return true;
   }
 

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { soundFX } from '../core/sound';
 
 interface PedestrianAgent {
   x: number;
@@ -9,6 +10,10 @@ interface PedestrianAgent {
   phase: number;
   clothing: number;
   trousers: number;
+  squashed: boolean;
+  squashCount: number;
+  squashFactor: number;
+  dead: boolean;
 }
 
 /** Peatones de bajo coste: seis InstancedMesh comparten la pose de una multitud. */
@@ -90,10 +95,39 @@ export class CrowdSystem {
 
   update(
     delta: number,
-    player?: { x: number; z: number },
+    player?: { x: number; z: number; radius?: number },
     canMoveTo: (x: number, z: number) => boolean = () => true,
+    onPedestrianKilled?: () => void,
   ): void {
-    for (const agent of this.agents) {
+    const colliderRadius = player?.radius ?? 0.55;
+    for (let index = 0; index < this.activeCount; index += 1) {
+      const agent = this.agents[index];
+      if (agent.dead) {
+        agent.squashFactor = 1;
+        continue;
+      }
+
+      const isColliding =
+        !!player && Math.hypot(agent.x - player.x, agent.z - player.z) < colliderRadius + 0.35;
+
+      if (isColliding) {
+        if (!agent.squashed) {
+          agent.squashed = true;
+          agent.squashCount += 1;
+          soundFX.playSquash();
+          if (agent.squashCount >= 3) {
+            agent.dead = true;
+            agent.squashFactor = 1;
+            onPedestrianKilled?.();
+            continue;
+          }
+        }
+        agent.squashFactor = Math.min(1, agent.squashFactor + delta * 14);
+      } else {
+        agent.squashed = false;
+        agent.squashFactor = Math.max(0, agent.squashFactor - delta * 8);
+      }
+
       agent.phase += delta * agent.speed * 5;
       if (player && Math.hypot(agent.x - player.x, agent.z - player.z) < 1.2) {
         const along = agent.axis === 'x' ? agent.x - player.x : agent.z - player.z;
@@ -129,6 +163,10 @@ export class CrowdSystem {
         phase: index * 0.65,
         clothing: clothes[index % clothes.length],
         trousers: trousers[index % trousers.length],
+        squashed: false,
+        squashCount: 0,
+        squashFactor: 0,
+        dead: false,
       });
     }
     this.agents.forEach((agent, index) => {
@@ -190,12 +228,16 @@ export class CrowdSystem {
     swing: number,
     scaleFactor = 1,
   ): void {
-    this.position.set(agent.x, y, agent.z);
-    this.offset.set(offsetX, 0, offsetZ).applyQuaternion(this.rotation);
+    const s = agent.squashFactor;
+    const scaleY = scaleFactor * (1 - 0.88 * s);
+    const scaleXZ = scaleFactor * (1 + 0.52 * s);
+    const finalY = y * (1 - 0.88 * s) + 0.04 * s;
+    this.position.set(agent.x, finalY, agent.z);
+    this.offset.set(offsetX * (1 + 0.52 * s), 0, offsetZ * (1 + 0.52 * s)).applyQuaternion(this.rotation);
     this.position.add(this.offset);
-    this.localRotation.setFromAxisAngle(this.axisX, swing);
+    this.localRotation.setFromAxisAngle(this.axisX, swing * (1 - s));
     this.finalRotation.copy(this.rotation).multiply(this.localRotation);
-    this.scale.set(scaleFactor, scaleFactor, scaleFactor);
+    this.scale.set(scaleXZ, scaleY, scaleXZ);
     this.matrix.compose(this.position, this.finalRotation, this.scale);
     mesh.setMatrixAt(index, this.matrix);
   }

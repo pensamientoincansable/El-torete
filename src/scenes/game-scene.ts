@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { soundFX } from '../core/sound';
 import type { I18n } from '../core/i18n';
 import { InputManager } from '../core/input';
 import {
@@ -80,6 +81,8 @@ export class GameScene {
   private hotwireAttempts = 1;
   private hotwireInZone = false;
   private elapsed = 0;
+  private playerLives = 5;
+  private playerHitCooldown = 0;
   private lastFrameTime = 0;
   private lastRenderTime = 0;
   private fps = 60;
@@ -401,9 +404,23 @@ export class GameScene {
         1,
         Math.abs(this.activeVehicle.speed) / this.activeVehicle.definition.maxSpeed,
       );
-      if (result.collided && this.activeVehicle.takeDamage(this.elapsed, 0.035)) {
-        this.hud.showToast(this.i18n.t('vehicle.damage'), 1700);
-        this.syncGarageCondition();
+      if (result.collided) {
+        const speedRatio = THREE.MathUtils.clamp(
+          (Math.abs(result.speed) - 2) / Math.max(1, this.activeVehicle.definition.maxSpeed - 2),
+          0,
+          1,
+        );
+        const damage = 0.05 + speedRatio * 0.05;
+        if (this.activeVehicle.takeDamage(this.elapsed, damage)) {
+          this.hud.showToast(this.i18n.t('vehicle.damage'), 1700);
+          this.syncGarageCondition();
+        }
+        if (this.activeVehicle.condition <= 0) {
+          soundFX.playExplosion();
+          const destroyed = this.activeVehicle;
+          this.exitVehicle();
+          destroyed.setVisible(false);
+        }
       }
       this.save.player = {
         x: this.activeVehicle.position.x,
@@ -427,7 +444,14 @@ export class GameScene {
 
     this.updateCrate(delta);
     const playerPosition = this.currentPosition();
-    this.world.update(delta, playerPosition, this.save.heat);
+    this.playerHitCooldown = Math.max(0, this.playerHitCooldown - delta);
+    this.world.update(delta, playerPosition, this.save.heat, {
+      colliderRadius: this.activeVehicle ? 1.15 : 0.55,
+      onPedestrianKilled: () => {
+        this.police.reportCrime(this.save, playerPosition);
+        this.hud.showToast(this.i18n.t('toast.heat', { stars: this.save.heat }));
+      },
+    });
     const heatDropped = this.police.update(this.save, playerPosition, delta, this.world.isNight);
     if (heatDropped) this.hud.showToast(this.i18n.t('toast.heatGone'));
     if (this.activeVehicle) this.syncGarageCondition();
@@ -619,7 +643,7 @@ export class GameScene {
       debug: this.settings.debug,
     };
     this.hud.setDriving(Boolean(this.activeVehicle));
-    this.hud.update(frame);
+    this.hud.update({ ...frame, lives: this.playerLives });
     if (this.activeVehicle) {
       const nearService = ['scrapyard', 'fuel', 'workshop'].some((id) =>
         this.nearMarker(id as WorldMarkerDefinition['id'], position, 7),
