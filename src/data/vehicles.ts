@@ -13,9 +13,26 @@ export interface VehicleDefinition {
   bodyStyle:
     'sedan' | 'coupe' | 'offroad' | 'sport' | 'super' | 'motorcycle' | 'van' | 'pickup' | 'utility';
   spawn: { x: number; z: number; yaw: number };
+  modelUrl?: string;
 }
 
 export const VEHICLES: VehicleDefinition[] = [
+  {
+    id: 'personal-car',
+    nameKey: 'vehicle.sedan',
+    typeKey: 'vehicle.type.sedan',
+    paint: 0xc83e3b,
+    roof: 0x222222,
+    baseValue: 1200,
+    rarity: 1.0,
+    length: 4.3,
+    width: 1.85,
+    maxSpeed: 26,
+    acceleration: 12,
+    bodyStyle: 'sport',
+    spawn: { x: -4, z: 4, yaw: 0 },
+    modelUrl: 'models/personal-car.glb',
+  },
   {
     id: 'madrid-1500',
     nameKey: 'vehicle.sedan',

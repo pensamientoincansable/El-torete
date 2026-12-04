@@ -15,6 +15,7 @@ export interface HudFrame {
   objective: string;
   activeMarker: string;
   time: string;
+  lives?: number;
   weather: 'clear' | 'rain' | 'night';
   isNight: boolean;
   vehicleName: string | null;
@@ -177,7 +178,9 @@ export class GameHud {
       '[data-police-reputation]',
       String(Math.round(frame.save.policeReputation)).padStart(2, '0'),
     );
-    this.setText('[data-clock]', frame.time);
+    const livesCount = frame.lives ?? 5;
+    const hearts = '♥'.repeat(Math.max(0, livesCount)) + '♡'.repeat(Math.max(0, 5 - livesCount));
+    this.setText('[data-clock]', `${frame.time}  ${hearts}`);
     this.setText('[data-objective-title]', frame.objectiveTitle);
     this.setText('[data-objective]', frame.objective);
     this.setText('[data-objective-distance]', `${frame.objectiveDistance} m`);
@@ -215,7 +218,12 @@ export class GameHud {
         `${(frame.vehicleValue ?? 0).toLocaleString(this.i18n.getLocale())} ${this.i18n.t('game.currency')}`,
       );
       const condition = this.root.querySelector<HTMLElement>('[data-condition-bar]');
-      if (condition) condition.style.width = `${Math.max(0, frame.vehicleCondition ?? 0) * 100}%`;
+      if (condition) {
+        const cond = Math.max(0, frame.vehicleCondition ?? 0);
+        condition.style.width = `${cond * 100}%`;
+        condition.style.backgroundColor =
+          cond > 0.6 ? '#4caf50' : cond > 0.3 ? '#ffeb3b' : '#f44336';
+      }
     }
 
     const prompt = this.root.querySelector<HTMLElement>('[data-prompt]');

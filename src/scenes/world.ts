@@ -10,6 +10,7 @@ import {
 import { WORLD_MARKERS, type WorldMarkerDefinition } from '../data/missions';
 import { VEHICLES } from '../data/vehicles';
 import { CrowdSystem } from '../entities/crowd';
+import { PolicePursuitSystem } from '../entities/police-pursuit';
 import { createHumanoid } from '../entities/humanoid';
 import { TrafficSystem } from '../entities/traffic';
 import { createTrafficCar } from '../entities/vehicle';
@@ -82,7 +83,9 @@ export class World {
   readonly scene = new THREE.Scene();
   readonly crowd: CrowdSystem;
   readonly traffic: TrafficSystem;
+  private readonly pursuit: PolicePursuitSystem;
   private readonly buildingBounds: BuildingRecord[] = [];
+  private readonly treeBounds: Array<{ x: number; z: number; radius: number }> = [];
   private readonly markerVisuals = new Map<string, MarkerVisual>();
   private readonly policeCars: PoliceCar[] = [];
   private readonly rain: RainData;
@@ -132,6 +135,8 @@ export class World {
 
     this.traffic = new TrafficSystem();
     this.scene.add(this.traffic.root);
+    this.pursuit = new PolicePursuitSystem();
+    this.scene.add(this.pursuit.root);
     this.crowd = new CrowdSystem();
     this.scene.add(this.crowd.root);
     this.setSettings(settings);
@@ -173,15 +178,26 @@ export class World {
     this.scene.add(object);
   }
 
-  update(delta: number, playerPosition: THREE.Vector3, heat: number): void {
+  update(
+    delta: number,
+    playerPosition: THREE.Vector3,
+    heat: number,
+    options?: { colliderRadius?: number; onPedestrianKilled?: () => void },
+  ): void {
     this.elapsed += delta;
     this.traffic.update(delta);
-    this.crowd.update(delta, playerPosition, (x, z) => this.canMoveTo(x, z, 0.3));
+    this.crowd.update(
+      delta,
+      { x: playerPosition.x, z: playerPosition.z, radius: options?.colliderRadius },
+      (x, z) => this.canMoveTo(x, z, 0.3),
+      options?.onPedestrianKilled,
+    );
     this.updateClockAndLighting();
     this.traffic.setDensity(this.settings.trafficDensity * (this.isNight ? 0.45 : 1));
     this.updateMarkers();
     this.updateRain(delta, playerPosition);
     this.updatePolice(delta, playerPosition, heat);
+    this.pursuit.update(delta, playerPosition, heat);
   }
 
   setActiveMarker(markerId: string): void {
@@ -221,6 +237,9 @@ export class World {
         Math.min(z, building.z + building.depth / 2),
       );
       if (Math.hypot(x - nearestX, z - nearestZ) < radius) return false;
+    }
+    for (const tree of this.treeBounds) {
+      if (Math.hypot(x - tree.x, z - tree.z) < radius + tree.radius) return false;
     }
     return true;
   }
@@ -724,6 +743,7 @@ export class World {
     const trunkObject = new THREE.Object3D();
     const crownObject = new THREE.Object3D();
     treeSpots.forEach((spot, index) => {
+      this.treeBounds.push({ x: spot.x, z: spot.z, radius: 0.34 * spot.scale });
       trunkObject.position.set(spot.x, 0.78 * spot.scale, spot.z);
       trunkObject.scale.set(spot.scale, spot.scale, spot.scale);
       trunkObject.updateMatrix();
