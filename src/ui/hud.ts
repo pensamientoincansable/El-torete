@@ -54,6 +54,15 @@ export interface GameHudCallbacks {
 
 type ModalType = 'none' | 'dialog' | 'market' | 'hotwire' | 'pause' | 'finish';
 
+type StickSide = 'move' | 'look';
+
+interface FloatingStick {
+  side: StickSide;
+  pointerId: number | null;
+  originX: number;
+  originY: number;
+}
+
 export class GameHud {
   readonly root: HTMLElement;
   readonly input: InputManager;
@@ -65,17 +74,47 @@ export class GameHud {
   private modal: ModalType = 'none';
   private hotwireTarget = 0.58;
   private dialogueClose: (() => void) | null = null;
+  /**
+   * Sticks flotantes: el izquierdo (mover/dirección) nace donde se toca la mitad
+   * izquierda de la pantalla y el derecho (cámara) donde se toca la mitad derecha.
+   * Solo existen mientras el dedo sigue apoyado.
+   */
+  private readonly sticks: Record<StickSide, FloatingStick> = {
+    move: { side: 'move', pointerId: null, originX: 0, originY: 0 },
+    look: { side: 'look', pointerId: null, originX: 0, originY: 0 },
+  };
+  private readonly onStickStart = (event: PointerEvent): void => {
+    if (event.pointerType === 'mouse' || this.modal !== 'none') return;
+    // Los botones del HUD gestionan sus propios toques (nunca llegan aquí porque el HUD
+    // no captura punteros salvo en botones); solo el lienzo del juego es zona de stick.
+    if (
+      !(event.target instanceof HTMLCanvasElement) ||
+      !event.target.classList.contains('game-canvas')
+    )
+      return;
+    const side: StickSide = event.clientX < window.innerWidth / 2 ? 'move' : 'look';
+    const stick = this.sticks[side];
+    if (stick.pointerId !== null) return;
+    stick.pointerId = event.pointerId;
+    stick.originX = event.clientX;
+    stick.originY = event.clientY;
+    const element = this.stickElement(side);
+    if (element) {
+      element.style.left = `${stick.originX}px`;
+      element.style.top = `${stick.originY}px`;
+      element.classList.add('is-active');
+    }
+    const knob = this.stickKnob(side);
+    if (knob) knob.style.transform = 'translate(0, 0)';
+    event.preventDefault();
+  };
   private readonly onStickMove = (event: PointerEvent): void => this.updateStick(event);
   private readonly onStickEnd = (event?: PointerEvent): void => {
-    if (event && this.activeStickPointer !== null && event.pointerId !== this.activeStickPointer) {
-      return;
+    for (const stick of Object.values(this.sticks)) {
+      if (event && event.pointerId !== stick.pointerId) continue;
+      this.releaseStick(stick);
     }
-    this.activeStickPointer = null;
-    this.input.setVirtualMovement(0, 0);
-    const knob = this.root.querySelector<HTMLElement>('[data-stick-knob]');
-    if (knob) knob.style.transform = 'translate(0, 0)';
   };
-  private activeStickPointer: number | null = null;
   private driving = false;
 
   constructor(root: HTMLElement, i18n: I18n, input: InputManager, callbacks: GameHudCallbacks) {
@@ -123,8 +162,9 @@ export class GameHud {
         <div class="hud-bottom-hint"><span class="key-chip">ESC</span> ${i18n.t('game.pause')} <span class="key-chip">V</span> ${i18n.t('game.cameraShort')} <span class="key-chip">${displayKey(input.getBindings().useItem)}</span> ${i18n.t('game.useItem')} <span class="hud-bottom-hint__weather" data-weather-detail>${i18n.t('game.day')}</span></div>
         <div class="debug-readout" data-debug hidden></div>
         <div class="touch-hint" data-touch-hint>${i18n.t('game.touchHint')}</div>
+        <div class="touch-stick touch-stick--move" data-stick="move" aria-hidden="true"><div class="touch-stick__ring"></div><div class="touch-stick__knob" data-stick-knob="move"></div><span class="touch-stick__label" data-stick-label>${i18n.t('game.touchMove')}</span></div>
+        <div class="touch-stick touch-stick--look" data-stick="look" aria-hidden="true"><div class="touch-stick__ring"></div><div class="touch-stick__knob" data-stick-knob="look"></div><span class="touch-stick__label">${i18n.t('game.touchLook')}</span></div>
         <div class="touch-controls" data-touch-controls>
-          <div class="touch-stick" data-stick aria-label="${i18n.t('game.touchHint')}" role="application"><div class="touch-stick__ring"></div><div class="touch-stick__knob" data-stick-knob></div><span class="touch-stick__label" data-stick-label>${i18n.t('game.touchMove')}</span></div>
           <div class="touch-action-stack">
             <button class="touch-action touch-action--main" type="button" data-vaction="interact"><span>◇</span><b data-mobile-interact>${i18n.t('game.mobileInteract')}</b></button>
             <button class="touch-action touch-action--hotwire" type="button" data-vaction="steal"><span>⌁</span><b>${i18n.t('game.mobileSteal')}</b></button>
@@ -160,6 +200,7 @@ export class GameHud {
   }
 
   update(frame: HudFrame): void {
+    if (this.modal !== 'none') this.onStickEnd();
     this.setText('[data-money]', frame.save.money.toLocaleString(this.i18n.getLocale()));
     this.setText(
       '[data-stars]',
@@ -441,6 +482,7 @@ export class GameHud {
 
   dispose(): void {
     window.clearTimeout(this.toastTimer);
+    window.removeEventListener('pointerdown', this.onStickStart);
     window.removeEventListener('pointermove', this.onStickMove);
     window.removeEventListener('pointerup', this.onStickEnd);
     window.removeEventListener('pointercancel', this.onStickEnd);
@@ -453,13 +495,8 @@ export class GameHud {
     this.root
       .querySelector('[data-camera]')
       ?.addEventListener('click', this.callbacks.onToggleCamera);
-    this.root.querySelector('[data-stick]')?.addEventListener('pointerdown', (event) => {
-      const pointer = event as PointerEvent;
-      if (this.activeStickPointer !== null) return;
-      this.activeStickPointer = pointer.pointerId;
-      (event.currentTarget as HTMLElement).setPointerCapture(pointer.pointerId);
-      this.updateStick(pointer);
-    });
+    // Escucha en window: el toque cae sobre el canvas (el HUD no captura punteros salvo en botones).
+    window.addEventListener('pointerdown', this.onStickStart, { passive: false });
     window.addEventListener('pointermove', this.onStickMove, { passive: false });
     window.addEventListener('pointerup', this.onStickEnd);
     window.addEventListener('pointercancel', this.onStickEnd);
@@ -499,21 +536,43 @@ export class GameHud {
     });
   }
 
+  private stickElement(side: StickSide): HTMLElement | null {
+    return this.root.querySelector<HTMLElement>(`[data-stick="${side}"]`);
+  }
+
+  private stickKnob(side: StickSide): HTMLElement | null {
+    return this.root.querySelector<HTMLElement>(`[data-stick-knob="${side}"]`);
+  }
+
+  private applyStickValue(side: StickSide, x: number, y: number): void {
+    if (side === 'move') this.input.setVirtualMovement(x, y);
+    else this.input.setVirtualLook(x, y);
+  }
+
+  private releaseStick(stick: FloatingStick): void {
+    if (stick.pointerId === null) return;
+    stick.pointerId = null;
+    this.applyStickValue(stick.side, 0, 0);
+    this.stickElement(stick.side)?.classList.remove('is-active');
+    const knob = this.stickKnob(stick.side);
+    if (knob) knob.style.transform = 'translate(0, 0)';
+  }
+
   private updateStick(event: PointerEvent): void {
-    const stick = this.root.querySelector<HTMLElement>('[data-stick]');
-    const knob = this.root.querySelector<HTMLElement>('[data-stick-knob]');
-    if (!stick || !knob || event.pointerId !== this.activeStickPointer) return;
-    if (!stick.hasPointerCapture(event.pointerId)) return;
-    const rect = stick.getBoundingClientRect();
-    const max = rect.width * 0.32;
-    let x = event.clientX - (rect.left + rect.width / 2);
-    let y = event.clientY - (rect.top + rect.height / 2);
+    const stick = Object.values(this.sticks).find((entry) => entry.pointerId === event.pointerId);
+    if (!stick) return;
+    const element = this.stickElement(stick.side);
+    const knob = this.stickKnob(stick.side);
+    if (!element || !knob) return;
+    const max = Math.max(24, element.offsetWidth * 0.34);
+    let x = event.clientX - stick.originX;
+    let y = event.clientY - stick.originY;
     const length = Math.hypot(x, y);
     if (length > max) {
       x = (x / length) * max;
       y = (y / length) * max;
     }
-    this.input.setVirtualMovement(x / max, y / max);
+    this.applyStickValue(stick.side, x / max, y / max);
     knob.style.transform = `translate(${x}px, ${y}px)`;
     event.preventDefault();
   }

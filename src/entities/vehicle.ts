@@ -3,6 +3,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { VehicleDefinition } from '../data/vehicles';
 import type { HumanoidRig } from './humanoid';
 import { buildVehicle, type WheelRig } from './vehicle-model';
+import type { ExhaustEmitterState, ExhaustSmokeSystem } from './exhaust-smoke';
 
 const WORLD_UP = new THREE.Vector3(0, 1, 0);
 
@@ -34,6 +35,8 @@ export class VehicleEntity {
   private driverPhase = 0;
   private driverActive = false;
   private firstPerson = false;
+  private lastThrottle = 0;
+  private readonly exhaust: ExhaustEmitterState = { accumulator: 0 };
 
   constructor(definition: VehicleDefinition, position = definition.spawn) {
     this.definition = definition;
@@ -67,7 +70,11 @@ export class VehicleEntity {
       if (object instanceof THREE.Mesh) object.frustumCulled = true;
     });
 
-    if (definition.modelUrl && typeof window !== 'undefined' && typeof window.location?.origin === 'string') {
+    if (
+      definition.modelUrl &&
+      typeof window !== 'undefined' &&
+      typeof window.location?.origin === 'string'
+    ) {
       const loader = new GLTFLoader();
       const base = (import.meta as { env?: { BASE_URL?: string } }).env?.BASE_URL ?? '/';
       const url = `${base}${definition.modelUrl}`;
@@ -75,6 +82,9 @@ export class VehicleEntity {
         url,
         (gltf) => {
           const model = gltf.scene;
+          // El GLB viene modelado con el morro hacia +Z, pero la física y los modelos
+          // procedurales avanzan hacia -Z: sin este giro el coche "acelera" marcha atrás.
+          model.rotation.y = Math.PI;
           const box = new THREE.Box3().setFromObject(model);
           const size = new THREE.Vector3();
           box.getSize(size);
@@ -184,6 +194,7 @@ export class VehicleEntity {
     );
 
     if (this.fuel <= 0) throttle = 0;
+    this.lastThrottle = throttle;
     const maximum = this.definition.maxSpeed * (this.tuned ? 1.08 : 1);
     const reversing = throttle < -0.02 && this.speed > 0.4;
     const accelerating = throttle > 0.02 && this.speed < -0.4;
@@ -251,6 +262,24 @@ export class VehicleEntity {
     this.body.rotation.z = this.bodyRoll;
     this.body.rotation.x = this.bodyPitch;
     return { speed: this.speed, collided };
+  }
+
+  /** Humo del escape mientras el motor está en marcha (hay conductor, gasolina y el coche no está destruido). */
+  updateExhaust(delta: number, smoke: ExhaustSmokeSystem): void {
+    if (!this.driverActive || this.fuel <= 0 || this.condition <= 0 || !this.root.visible) {
+      this.exhaust.accumulator = 0;
+      return;
+    }
+    smoke.emitVehicle(
+      this.definition,
+      this.root.position.x,
+      this.root.position.z,
+      this.root.rotation.y,
+      this.lastThrottle,
+      this.speed,
+      delta,
+      this.exhaust,
+    );
   }
 
   setPaint(color: number): void {

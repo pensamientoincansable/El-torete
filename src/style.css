@@ -1808,6 +1808,86 @@ input:focus-visible {
 .touch-action {
   touch-action: none;
 }
+
+/* Sticks flotantes: nacen bajo el dedo (izquierda = mover, derecha = cámara) y desaparecen al soltar. */
+.touch-stick {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 3;
+  display: grid;
+  width: 158px;
+  height: 158px;
+  place-items: center;
+  border: 1px solid rgba(221, 239, 232, 0.13);
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(91, 222, 213, 0.04) 0 35%, transparent 36%);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translate(-50%, -50%) scale(0.86);
+  transition:
+    opacity 110ms ease-out,
+    transform 110ms ease-out,
+    visibility 0s linear 110ms;
+}
+.touch-stick.is-active {
+  opacity: 1;
+  visibility: visible;
+  transform: translate(-50%, -50%) scale(1);
+  transition:
+    opacity 90ms ease-out,
+    transform 90ms ease-out,
+    visibility 0s;
+}
+.touch-stick__ring {
+  position: absolute;
+  inset: 8px;
+  border: 2px solid rgba(238, 220, 198, 0.34);
+  border-radius: 50%;
+  background:
+    linear-gradient(90deg, transparent 49.5%, rgba(238, 220, 198, 0.13) 50%, transparent 50.5%),
+    linear-gradient(0deg, transparent 49.5%, rgba(238, 220, 198, 0.13) 50%, transparent 50.5%),
+    rgba(18, 16, 24, 0.42);
+  box-shadow:
+    inset 0 0 32px rgba(0, 0, 0, 0.38),
+    0 5px 24px rgba(0, 0, 0, 0.16);
+}
+.touch-stick__knob {
+  position: relative;
+  width: 70px;
+  height: 70px;
+  border: 2px solid rgba(139, 244, 232, 0.92);
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, rgba(139, 244, 232, 0.42), rgba(31, 94, 96, 0.58));
+  box-shadow:
+    0 0 24px rgba(91, 222, 213, 0.28),
+    inset 0 0 16px rgba(255, 255, 255, 0.12);
+}
+.touch-stick--look .touch-stick__knob {
+  border-color: rgba(240, 196, 110, 0.9);
+  background: radial-gradient(
+    circle at 35% 30%,
+    rgba(240, 196, 110, 0.42),
+    rgba(112, 78, 28, 0.58)
+  );
+  box-shadow:
+    0 0 24px rgba(240, 196, 110, 0.26),
+    inset 0 0 16px rgba(255, 255, 255, 0.12);
+}
+.touch-stick--look .touch-stick__ring {
+  border-color: rgba(240, 214, 170, 0.3);
+}
+.touch-stick__label {
+  position: absolute;
+  bottom: -17px;
+  display: block;
+  color: rgba(239, 229, 214, 0.62);
+  font: 700 7px var(--pixel);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  pointer-events: none;
+}
 .touch-controls button {
   pointer-events: auto;
 }
@@ -2706,35 +2786,8 @@ input:focus-visible {
     left: 8px;
     display: flex;
     align-items: flex-end;
-    justify-content: space-between;
+    justify-content: flex-end;
     pointer-events: none;
-  }
-  .touch-stick {
-    position: relative;
-    display: grid;
-    width: 117px;
-    height: 117px;
-    place-items: center;
-    border-radius: 50%;
-    pointer-events: auto;
-    touch-action: none;
-  }
-  .touch-stick__ring {
-    position: absolute;
-    inset: 0;
-    border: 1px solid rgba(238, 220, 198, 0.26);
-    border-radius: 50%;
-    background: rgba(18, 16, 24, 0.26);
-    box-shadow: inset 0 0 25px rgba(0, 0, 0, 0.26);
-  }
-  .touch-stick__knob {
-    position: relative;
-    width: 47px;
-    height: 47px;
-    border: 1px solid rgba(91, 222, 213, 0.8);
-    border-radius: 50%;
-    background: rgba(91, 222, 213, 0.2);
-    box-shadow: 0 0 17px rgba(91, 222, 213, 0.18);
   }
   .touch-action-stack {
     display: grid;
@@ -2912,14 +2965,6 @@ input:focus-visible {
   .touch-action {
     min-height: 47px;
   }
-  .touch-stick {
-    width: 103px;
-    height: 103px;
-  }
-  .touch-stick__knob {
-    width: 42px;
-    height: 42px;
-  }
 }
 
 @media (pointer: coarse) {
@@ -2947,34 +2992,8 @@ input:focus-visible {
     left: 28px;
     display: flex;
     align-items: flex-end;
-    justify-content: space-between;
+    justify-content: flex-end;
     pointer-events: none;
-  }
-  .touch-stick {
-    position: relative;
-    display: grid;
-    width: 142px;
-    height: 142px;
-    place-items: center;
-    border-radius: 50%;
-    pointer-events: auto;
-    touch-action: none;
-  }
-  .touch-stick__ring {
-    position: absolute;
-    inset: 0;
-    border: 1px solid rgba(238, 220, 198, 0.26);
-    border-radius: 50%;
-    background: rgba(18, 16, 24, 0.26);
-    box-shadow: inset 0 0 25px rgba(0, 0, 0, 0.26);
-  }
-  .touch-stick__knob {
-    position: relative;
-    width: 56px;
-    height: 56px;
-    border: 1px solid rgba(91, 222, 213, 0.8);
-    border-radius: 50%;
-    background: rgba(91, 222, 213, 0.2);
   }
   .touch-action-stack {
     display: grid;
@@ -3018,8 +3037,7 @@ input:focus-visible {
 }
 
 /* Controles táctiles de conducción: objetivo grande y pedales independientes. */
-.drive-pedals,
-.touch-stick__label {
+.drive-pedals {
   display: none;
 }
 
@@ -3028,48 +3046,7 @@ input:focus-visible {
     right: 12px;
     bottom: max(16px, calc(var(--safe-bottom) + 10px));
     left: 12px;
-    min-height: 174px;
-  }
-  .touch-stick {
-    width: 158px;
-    height: 158px;
-    flex: 0 0 158px;
-    border: 1px solid rgba(221, 239, 232, 0.13);
-    background: radial-gradient(circle, rgba(91, 222, 213, 0.04) 0 35%, transparent 36%);
-  }
-  .touch-stick__ring {
-    inset: 8px;
-    border: 2px solid rgba(238, 220, 198, 0.34);
-    background:
-      linear-gradient(90deg, transparent 49.5%, rgba(238, 220, 198, 0.13) 50%, transparent 50.5%),
-      linear-gradient(0deg, transparent 49.5%, rgba(238, 220, 198, 0.13) 50%, transparent 50.5%),
-      rgba(18, 16, 24, 0.42);
-    box-shadow:
-      inset 0 0 32px rgba(0, 0, 0, 0.38),
-      0 5px 24px rgba(0, 0, 0, 0.16);
-  }
-  .touch-stick__knob {
-    width: 70px;
-    height: 70px;
-    border: 2px solid rgba(139, 244, 232, 0.92);
-    background: radial-gradient(
-      circle at 35% 30%,
-      rgba(139, 244, 232, 0.42),
-      rgba(31, 94, 96, 0.58)
-    );
-    box-shadow:
-      0 0 24px rgba(91, 222, 213, 0.28),
-      inset 0 0 16px rgba(255, 255, 255, 0.12);
-  }
-  .touch-stick__label {
-    position: absolute;
-    bottom: -17px;
-    display: block;
-    color: rgba(239, 229, 214, 0.62);
-    font: 700 7px var(--pixel);
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
-    pointer-events: none;
+    min-height: 118px;
   }
   .touch-hint {
     right: 18px;
@@ -3142,15 +3119,6 @@ input:focus-visible {
 }
 
 @media (max-width: 380px) {
-  .touch-stick {
-    width: 140px;
-    height: 140px;
-    flex-basis: 140px;
-  }
-  .touch-stick__knob {
-    width: 62px;
-    height: 62px;
-  }
   .drive-pedal {
     width: 70px;
     height: 70px;
@@ -3165,24 +3133,17 @@ input:focus-visible {
   .touch-stick {
     width: 184px;
     height: 184px;
-    flex-basis: 184px;
   }
   .touch-stick__ring {
     inset: 9px;
-    border-width: 2px;
   }
   .touch-stick__knob {
     width: 82px;
     height: 82px;
   }
   .touch-stick__label {
-    position: absolute;
     bottom: -19px;
-    display: block;
-    color: rgba(239, 229, 214, 0.65);
-    font: 700 8px var(--pixel);
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
+    font-size: 8px;
   }
   .game-hud.is-driving .touch-action-stack {
     position: absolute;

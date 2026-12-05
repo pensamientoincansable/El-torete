@@ -10,6 +10,8 @@ export class InputManager {
   private bindings: KeyBindings;
   private virtualX = 0;
   private virtualZ = 0;
+  private lookX = 0;
+  private lookY = 0;
   private pedalThrottle = 0;
   private pedalBrake = 0;
   private enabled = true;
@@ -94,6 +96,16 @@ export class InputManager {
     this.virtualZ = Math.max(-1, Math.min(1, z));
   }
 
+  /** Stick derecho táctil: deflexión normalizada (-1..1) que gira la cámara a velocidad proporcional. */
+  setVirtualLook(x: number, y: number): void {
+    this.lookX = Math.max(-1, Math.min(1, x));
+    this.lookY = Math.max(-1, Math.min(1, y));
+  }
+
+  look(): { x: number; y: number } {
+    return { x: this.lookX, y: this.lookY };
+  }
+
   setVirtualPedals(throttle: number, brake: number): void {
     this.pedalThrottle = Math.max(0, Math.min(1, throttle));
     this.pedalBrake = Math.max(0, Math.min(1, brake));
@@ -109,6 +121,8 @@ export class InputManager {
     this.pressedCodes.clear();
     this.virtualX = 0;
     this.virtualZ = 0;
+    this.lookX = 0;
+    this.lookY = 0;
     this.pedalThrottle = 0;
     this.pedalBrake = 0;
   }
