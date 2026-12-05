@@ -233,7 +233,9 @@ export class CrowdSystem {
     const scaleXZ = scaleFactor * (1 + 0.52 * s);
     const finalY = y * (1 - 0.88 * s) + 0.04 * s;
     this.position.set(agent.x, finalY, agent.z);
-    this.offset.set(offsetX * (1 + 0.52 * s), 0, offsetZ * (1 + 0.52 * s)).applyQuaternion(this.rotation);
+    this.offset
+      .set(offsetX * (1 + 0.52 * s), 0, offsetZ * (1 + 0.52 * s))
+      .applyQuaternion(this.rotation);
     this.position.add(this.offset);
     this.localRotation.setFromAxisAngle(this.axisX, swing * (1 - s));
     this.finalRotation.copy(this.rotation).multiply(this.localRotation);

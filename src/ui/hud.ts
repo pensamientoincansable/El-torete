@@ -85,8 +85,13 @@ export class GameHud {
   };
   private readonly onStickStart = (event: PointerEvent): void => {
     if (event.pointerType === 'mouse' || this.modal !== 'none') return;
-    // Los botones del HUD gestionan sus propios toques; el resto de la pantalla es zona de stick.
-    if (event.target instanceof Element && this.root.contains(event.target)) return;
+    // Los botones del HUD gestionan sus propios toques (nunca llegan aquí porque el HUD
+    // no captura punteros salvo en botones); solo el lienzo del juego es zona de stick.
+    if (
+      !(event.target instanceof HTMLCanvasElement) ||
+      !event.target.classList.contains('game-canvas')
+    )
+      return;
     const side: StickSide = event.clientX < window.innerWidth / 2 ? 'move' : 'look';
     const stick = this.sticks[side];
     if (stick.pointerId !== null) return;

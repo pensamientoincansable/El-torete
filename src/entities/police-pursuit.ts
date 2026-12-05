@@ -139,7 +139,10 @@ export class PolicePursuitSystem {
       const radius = 16 + i * 5;
       const targetX = playerPosition.x + Math.cos(heli.angle) * radius;
       const targetZ = playerPosition.z + Math.sin(heli.angle) * radius;
-      heli.root.position.lerp(new THREE.Vector3(targetX, 17 + i * 2, targetZ), Math.min(1, delta * 2.5));
+      heli.root.position.lerp(
+        new THREE.Vector3(targetX, 17 + i * 2, targetZ),
+        Math.min(1, delta * 2.5),
+      );
       heli.root.lookAt(playerPosition.x, 1.2, playerPosition.z);
       heli.mainRotor.rotation.y += delta * 24;
       heli.tailRotor.rotation.x += delta * 28;
@@ -152,7 +155,11 @@ export class PolicePursuitSystem {
           heli.shotCooldown = 0.14;
           this.spawnProjectile(
             heli.root.position.clone().add(new THREE.Vector3(0, -0.5, 0)),
-            playerPosition.clone().add(new THREE.Vector3((Math.random() - 0.5) * 2.5, 0.8, (Math.random() - 0.5) * 2.5)),
+            playerPosition
+              .clone()
+              .add(
+                new THREE.Vector3((Math.random() - 0.5) * 2.5, 0.8, (Math.random() - 0.5) * 2.5),
+              ),
             48,
             false,
           );
@@ -171,8 +178,16 @@ export class PolicePursuitSystem {
       const desiredRadius = 22 + i * 4;
       const targetX = playerPosition.x + Math.cos(tank.angle) * desiredRadius;
       const targetZ = playerPosition.z + Math.sin(tank.angle) * desiredRadius;
-      tank.root.position.x = THREE.MathUtils.lerp(tank.root.position.x, targetX, Math.min(1, delta * 0.8));
-      tank.root.position.z = THREE.MathUtils.lerp(tank.root.position.z, targetZ, Math.min(1, delta * 0.8));
+      tank.root.position.x = THREE.MathUtils.lerp(
+        tank.root.position.x,
+        targetX,
+        Math.min(1, delta * 0.8),
+      );
+      tank.root.position.z = THREE.MathUtils.lerp(
+        tank.root.position.z,
+        targetZ,
+        Math.min(1, delta * 0.8),
+      );
       tank.root.lookAt(targetX, 0, targetZ);
       tank.turret.lookAt(playerPosition.x, 1.2, playerPosition.z);
 
