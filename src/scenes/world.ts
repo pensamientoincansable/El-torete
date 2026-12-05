@@ -8,11 +8,12 @@ import {
   makeSignTexture,
 } from '../core/procedural-textures';
 import { WORLD_MARKERS, type WorldMarkerDefinition } from '../data/missions';
-import { VEHICLES } from '../data/vehicles';
+import { VEHICLES, type VehicleDefinition } from '../data/vehicles';
 import { CrowdSystem } from '../entities/crowd';
 import { PolicePursuitSystem } from '../entities/police-pursuit';
 import { createHumanoid } from '../entities/humanoid';
 import { TrafficSystem } from '../entities/traffic';
+import { ExhaustSmokeSystem, type ExhaustEmitterState } from '../entities/exhaust-smoke';
 import { createTrafficCar } from '../entities/vehicle';
 
 interface BuildingRecord {
@@ -36,6 +37,8 @@ interface PoliceCar {
   red: THREE.Mesh;
   blue: THREE.Mesh;
   phase: number;
+  definition: VehicleDefinition;
+  exhaust: ExhaustEmitterState;
 }
 
 interface RainData {
@@ -83,6 +86,7 @@ export class World {
   readonly scene = new THREE.Scene();
   readonly crowd: CrowdSystem;
   readonly traffic: TrafficSystem;
+  readonly exhaust = new ExhaustSmokeSystem();
   private readonly pursuit: PolicePursuitSystem;
   private readonly buildingBounds: BuildingRecord[] = [];
   private readonly treeBounds: Array<{ x: number; z: number; radius: number }> = [];
@@ -135,6 +139,7 @@ export class World {
 
     this.traffic = new TrafficSystem();
     this.scene.add(this.traffic.root);
+    this.scene.add(this.exhaust.points);
     this.pursuit = new PolicePursuitSystem();
     this.scene.add(this.pursuit.root);
     this.crowd = new CrowdSystem();
@@ -185,7 +190,7 @@ export class World {
     options?: { colliderRadius?: number; onPedestrianKilled?: () => void },
   ): void {
     this.elapsed += delta;
-    this.traffic.update(delta);
+    this.traffic.update(delta, this.exhaust, playerPosition);
     this.crowd.update(
       delta,
       { x: playerPosition.x, z: playerPosition.z, radius: options?.colliderRadius },
@@ -198,6 +203,7 @@ export class World {
     this.updateRain(delta, playerPosition);
     this.updatePolice(delta, playerPosition, heat);
     this.pursuit.update(delta, playerPosition, heat);
+    this.exhaust.update(delta);
   }
 
   setActiveMarker(markerId: string): void {
@@ -300,6 +306,7 @@ export class World {
       material.dispose();
     });
     textures.forEach((texture) => texture.dispose());
+    this.exhaust.dispose();
     this.sun.shadow.map?.dispose();
   }
 
@@ -1022,7 +1029,14 @@ export class World {
       root.add(red, blue);
       root.visible = false;
       this.scene.add(root);
-      this.policeCars.push({ root, red, blue, phase: index });
+      this.policeCars.push({
+        root,
+        red,
+        blue,
+        phase: index,
+        definition: policeDefinition,
+        exhaust: { accumulator: 0 },
+      });
     }
   }
 
@@ -1039,13 +1053,24 @@ export class World {
       const dx = targetX - police.root.position.x;
       const dz = targetZ - police.root.position.z;
       const distance = Math.hypot(dx, dz);
+      let speed = 0;
       if (distance > 4) {
-        const speed = 3.4 + heat * 0.75 + (this.isNight ? 1.2 : 0);
+        speed = 3.4 + heat * 0.75 + (this.isNight ? 1.2 : 0);
         const step = Math.min(distance, speed * delta);
         police.root.position.x += (dx / distance) * step;
         police.root.position.z += (dz / distance) * step;
         police.root.rotation.y = Math.atan2(-dx, -dz);
       }
+      this.exhaust.emitVehicle(
+        police.definition,
+        police.root.position.x,
+        police.root.position.z,
+        police.root.rotation.y,
+        speed > 0 ? 0.7 : 0.05,
+        speed,
+        delta,
+        police.exhaust,
+      );
     });
   }
 }

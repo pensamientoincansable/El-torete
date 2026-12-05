@@ -1,15 +1,21 @@
 import * as THREE from 'three';
-import { VEHICLES } from '../data/vehicles';
+import { VEHICLES, type VehicleDefinition } from '../data/vehicles';
 import { createTrafficCar } from './vehicle';
+import type { ExhaustEmitterState, ExhaustSmokeSystem } from './exhaust-smoke';
 
 interface TrafficAgent {
   group: THREE.Group;
+  definition: VehicleDefinition;
   x: number;
   z: number;
   direction: 1 | -1;
   speed: number;
   active: boolean;
+  exhaust: ExhaustEmitterState;
 }
+
+/** Más allá de esta distancia el tráfico no emite humo: no se aprecia y ahorra partículas. */
+const SMOKE_RANGE = 58;
 
 /** Pool fijo de vehículos de tráfico: cambiar densidad solo activa/desactiva miembros. */
 export class TrafficSystem {
@@ -36,7 +42,16 @@ export class TrafficSystem {
       group.position.set(x, 0, z + (direction > 0 ? 2.2 : -2.2));
       group.rotation.y = direction > 0 ? -Math.PI / 2 : Math.PI / 2;
       this.root.add(group);
-      this.agents.push({ group, x, z, direction, speed: 5 + (index % 3) * 1.6, active: true });
+      this.agents.push({
+        group,
+        definition: definitions[index],
+        x,
+        z,
+        direction,
+        speed: 5 + (index % 3) * 1.6,
+        active: true,
+        exhaust: { accumulator: 0 },
+      });
     }
     this.setDensity(this.density);
   }
@@ -59,13 +74,29 @@ export class TrafficSystem {
     return false;
   }
 
-  update(delta: number): void {
+  update(delta: number, smoke?: ExhaustSmokeSystem, near?: { x: number; z: number }): void {
     for (const agent of this.agents) {
       if (!agent.active) continue;
       agent.x += agent.direction * agent.speed * delta;
       if (agent.x > 88) agent.x = -88;
       if (agent.x < -88) agent.x = 88;
       agent.group.position.x = agent.x;
+      if (!smoke || !near) continue;
+      const nearby = Math.hypot(agent.x - near.x, agent.group.position.z - near.z) < SMOKE_RANGE;
+      if (!nearby) {
+        agent.exhaust.accumulator = 0;
+        continue;
+      }
+      smoke.emitVehicle(
+        agent.definition,
+        agent.x,
+        agent.group.position.z,
+        agent.group.rotation.y,
+        0.3,
+        agent.speed,
+        delta,
+        agent.exhaust,
+      );
     }
   }
 

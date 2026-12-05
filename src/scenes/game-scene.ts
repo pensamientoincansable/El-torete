@@ -99,9 +99,6 @@ export class GameScene {
   private cameraMode: CameraMode = readCameraMode();
   private controlledMotion = 0;
   private lastManualCameraAt = -10;
-  private lookPointer: number | null = null;
-  private lookLastX = 0;
-  private lookLastY = 0;
   private readonly cameraTarget = new THREE.Vector3();
   private readonly cameraDesired = new THREE.Vector3();
   private readonly firstPersonEye = new THREE.Vector3();
@@ -126,34 +123,6 @@ export class GameScene {
       }
       this.lastManualCameraAt = this.elapsed;
     }
-  };
-
-  private readonly onTouchLookStart = (event: PointerEvent): void => {
-    if (event.pointerType !== 'touch' || this.lookPointer !== null) return;
-    if (this.hud.activeModal !== 'none') return;
-    this.lookPointer = event.pointerId;
-    this.lookLastX = event.clientX;
-    this.lookLastY = event.clientY;
-    this.renderer.domElement.setPointerCapture(event.pointerId);
-  };
-
-  private readonly onTouchLookMove = (event: PointerEvent): void => {
-    if (event.pointerId !== this.lookPointer) return;
-    const delta = event.clientX - this.lookLastX;
-    const deltaY = event.clientY - this.lookLastY;
-    this.lookLastX = event.clientX;
-    this.lookLastY = event.clientY;
-    this.cameraYaw -= delta * 0.0055;
-    if (this.cameraMode === 'first') {
-      this.cameraPitch = THREE.MathUtils.clamp(this.cameraPitch - deltaY * 0.004, -0.82, 0.82);
-    }
-    this.lastManualCameraAt = this.elapsed;
-    event.preventDefault();
-  };
-
-  private readonly onTouchLookEnd = (event: PointerEvent): void => {
-    if (event.pointerId !== this.lookPointer) return;
-    this.lookPointer = null;
   };
 
   private readonly onVisibilityChange = (): void => {
@@ -246,10 +215,6 @@ export class GameScene {
     this.updateCamera(0, true);
 
     this.renderer.domElement.addEventListener('click', this.requestPointerLock);
-    this.renderer.domElement.addEventListener('pointerdown', this.onTouchLookStart);
-    this.renderer.domElement.addEventListener('pointermove', this.onTouchLookMove);
-    this.renderer.domElement.addEventListener('pointerup', this.onTouchLookEnd);
-    this.renderer.domElement.addEventListener('pointercancel', this.onTouchLookEnd);
     document.addEventListener('mousemove', this.onMouseMove);
     document.addEventListener('pointerlockchange', this.onPointerLockChange);
     document.addEventListener('visibilitychange', this.onVisibilityChange);
@@ -297,10 +262,6 @@ export class GameScene {
     document.removeEventListener('pointerlockchange', this.onPointerLockChange);
     document.removeEventListener('visibilitychange', this.onVisibilityChange);
     this.renderer.domElement.removeEventListener('click', this.requestPointerLock);
-    this.renderer.domElement.removeEventListener('pointerdown', this.onTouchLookStart);
-    this.renderer.domElement.removeEventListener('pointermove', this.onTouchLookMove);
-    this.renderer.domElement.removeEventListener('pointerup', this.onTouchLookEnd);
-    this.renderer.domElement.removeEventListener('pointercancel', this.onTouchLookEnd);
     this.renderer.domElement.removeEventListener('webglcontextlost', this.onContextLost);
     if (document.pointerLockElement === this.renderer.domElement) document.exitPointerLock();
     this.hud.dispose();
@@ -400,6 +361,7 @@ export class GameScene {
         },
       );
       this.activeVehicle.animateDriver(delta, this.activeVehicle.steeringAmount);
+      this.activeVehicle.updateExhaust(delta, this.world.exhaust);
       this.controlledMotion = Math.min(
         1,
         Math.abs(this.activeVehicle.speed) / this.activeVehicle.definition.maxSpeed,
@@ -456,7 +418,25 @@ export class GameScene {
     if (heatDropped) this.hud.showToast(this.i18n.t('toast.heatGone'));
     if (this.activeVehicle) this.syncGarageCondition();
     this.save.playTimeSeconds += delta;
+    this.applyLookStick(delta);
     this.updateCamera(delta);
+  }
+
+  /** Stick táctil derecho: la deflexión gira la cámara a velocidad proporcional (yaw y, en 1ª persona, pitch). */
+  private applyLookStick(delta: number): void {
+    const look = this.input.look();
+    const yawAxis = shapeAxis(look.x, 0.09, 1.45);
+    const pitchAxis = shapeAxis(look.y, 0.09, 1.45);
+    if (yawAxis === 0 && pitchAxis === 0) return;
+    this.cameraYaw -= yawAxis * 3.1 * delta;
+    if (this.cameraMode === 'first') {
+      this.cameraPitch = THREE.MathUtils.clamp(
+        this.cameraPitch - pitchAxis * 2.1 * delta,
+        -0.82,
+        0.82,
+      );
+    }
+    this.lastManualCameraAt = this.elapsed;
   }
 
   private updateCamera(delta: number, snap = false): void {

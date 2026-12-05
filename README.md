@@ -48,7 +48,7 @@ La selección de idioma aparece antes del menú la primera vez. Elige Español, 
 
 **Móvil o tableta**
 
-Pulsa **V** o el botón **3ª/1ª** del HUD para alternar entre cámara de persecución y primera persona; en primera persona puedes arrastrar sobre la escena para mirar. Usa el joystick virtual de gran formato y los botones táctiles. Al conducir, el eje horizontal dirige, el vertical acelera/frena y los pedales independientes permiten acelerar o frenar mientras giras. Arrastra sobre la escena para orientar la cámara; el minimapa marca la ruta del objetivo.
+Pulsa **V** o el botón **3ª/1ª** del HUD para alternar entre cámara de persecución y primera persona. En pantallas táctiles los joysticks son flotantes: mantén pulsada la mitad **izquierda** de la pantalla y aparece bajo el dedo el stick de movimiento (dirección al conducir); mantén pulsada la mitad **derecha** y aparece el stick de cámara (en primera persona también inclina la vista). Ambos desaparecen al soltar. Al conducir, el eje horizontal del stick izquierdo dirige, el vertical acelera/frena y los pedales independientes permiten acelerar o frenar mientras giras. Los vehículos en marcha sueltan humo por el escape, más denso al acelerar desde parado; el minimapa marca la ruta del objetivo.
 
 **Primeros encargos**
 
