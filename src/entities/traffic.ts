@@ -211,11 +211,8 @@ export class TrafficSystem {
     let target = agent.cruise;
     const stop = this.nearestStop(agent);
     if (stop !== null) {
-      const { distance, phase } = stop;
-      const mustStop =
-        phase === 'red' ||
-        (phase === 'yellow' && (agent.speed * agent.speed) / (2 * COMFORT_BRAKE) < distance);
-      if (mustStop) {
+      if (stop.phase === 'red') {
+        const distance = stop.distance;
         target = Math.min(target, Math.sqrt(2 * COMFORT_BRAKE * Math.max(0, distance - 0.6)));
       }
     }
@@ -265,10 +262,8 @@ export class TrafficSystem {
   }
 
   /** Semáforo más próximo delante del vehículo en su calle. */
-  private nearestStop(
-    agent: TrafficAgent,
-  ): { distance: number; phase: 'green' | 'yellow' | 'red' } | null {
-    let best: { distance: number; phase: 'green' | 'yellow' | 'red' } | null = null;
+  private nearestStop(agent: TrafficAgent): { distance: number; phase: 'green' | 'red' } | null {
+    let best: { distance: number; phase: 'green' | 'red' } | null = null;
     for (const crossing of ROAD_POSITIONS) {
       if (
         agent.axis === 'x' ? isRoundabout(crossing, agent.road) : isRoundabout(agent.road, crossing)
@@ -278,8 +273,12 @@ export class TrafficSystem {
       const stopCoordinate = crossing - agent.dir * STOP_LINE;
       const distance = (stopCoordinate - agent.s) * agent.dir;
       if (distance <= 0 || distance > 30) continue;
+      const [x, z] = agent.axis === 'x' ? [crossing, agent.road] : [agent.road, crossing];
+      const phase = this.signals.phase(x, z, agent.axis);
+      // Cruce sin semáforo: el vehículo no se detiene.
+      if (phase === 'none') continue;
       if (!best || distance < best.distance) {
-        best = { distance, phase: this.signals.phase(agent.axis) };
+        best = { distance, phase };
       }
     }
     return best && best.phase !== 'green' ? best : null;

@@ -168,7 +168,13 @@ export class CrowdSystem {
       const distance = (crossing - alongTrack) * agent.direction;
       if (distance <= 0 || distance > WAIT_DISTANCE) continue;
       const crossedAxis = agent.axis === 'z' ? 'x' : 'z';
-      if (this.signals.phase(crossedAxis) !== 'red') return true;
+      const [x, z] = agent.axis === 'z' ? [road, crossing] : [crossing, road];
+      const phase = this.signals.phase(x, z, crossedAxis);
+      // Sin semáforo en este cruce, el peatón cruza sin esperar.
+      if (phase === 'none') continue;
+      if (phase === 'red') continue;
+      this.signals.requestCrossing(x, z, crossedAxis);
+      return true;
     }
     return false;
   }
