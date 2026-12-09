@@ -74,7 +74,7 @@ export class VehicleEntity {
     });
 
     if (definition.modelUrl && typeof window !== 'undefined') {
-      loadVehicleTemplate(definition.modelUrl)
+      loadVehicleTemplate(definition.modelUrl, definition.modelYaw ?? Math.PI)
         .then((template) => {
           if (this.disposed) return;
           const instance = instantiateVehicleModel(template, definition);
