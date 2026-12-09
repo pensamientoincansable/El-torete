@@ -52,6 +52,14 @@ const LAMP_ORDER: Array<keyof typeof COLORS> = ['red', 'amber', 'green'];
 const LAMP_SPACING = 0.62;
 /** El ámbar no forma parte de la regla de tiempos (verde 20 s, rojo de despeje 3 s); su lente queda apagada. */
 const MAST_HEIGHT = 5.4;
+/** Carcasa horizontal sobre el carril: contiene las tres lentes en fila. */
+const HOUSING_WIDTH = 2 * LAMP_SPACING + 0.5;
+const HOUSING_HEIGHT = 0.5;
+const HOUSING_DEPTH = 0.32;
+/** Eje vertical de la carcasa: su cara superior queda a la altura del mástil. */
+const HOUSING_Y = MAST_HEIGHT - HOUSING_HEIGHT / 2;
+/** Borde exterior de la carcasa, medido desde el centro de la calzada. */
+const HOUSING_OUTER = LANE_OFFSET + HOUSING_WIDTH / 2;
 const HEAD_OFFSET = STOP_LINE + 2.2;
 const SIDEWALK_LATERAL = ROAD_HALF + 1.6;
 const DIM = new THREE.Color(0.05, 0.05, 0.05);
@@ -166,9 +174,9 @@ export class TrafficSignalSystem {
           dummy.scale.set(1, 1, 1);
           dummy.updateMatrix();
           mastMatrices.push(dummy.matrix.clone());
-          // Brazo horizontal que cruza sobre el carril.
-          const armCenter = approach.at(HEAD_OFFSET, (SIDEWALK_LATERAL + LANE_OFFSET) / 2);
-          armCenter.y = MAST_HEIGHT;
+          // Brazo horizontal desde el mástil hasta el borde exterior de la carcasa.
+          const armCenter = approach.at(HEAD_OFFSET, (SIDEWALK_LATERAL + HOUSING_OUTER) / 2);
+          armCenter.y = HOUSING_Y;
           dummy.position.copy(armCenter);
           dummy.rotation.set(0, approach.laneYaw, 0);
           dummy.scale.set(1, 1, 1);
@@ -176,7 +184,7 @@ export class TrafficSignalSystem {
           armMatrices.push(dummy.matrix.clone());
           // Carcasa con tres lentes en fila, sobre el carril.
           const housingCenter = approach.at(HEAD_OFFSET, LANE_OFFSET);
-          housingCenter.y = MAST_HEIGHT - 0.42;
+          housingCenter.y = HOUSING_Y;
           dummy.position.copy(housingCenter);
           dummy.rotation.set(0, approach.yaw, 0);
           dummy.updateMatrix();
@@ -184,9 +192,9 @@ export class TrafficSignalSystem {
 
           LAMP_ORDER.forEach((_, k) => {
             const lateral = LANE_OFFSET + (k - 1) * LAMP_SPACING;
-            // Las lentes miran al coche que llega: cara delantera de la carcasa, hacia el cruce opuesto.
-            const lens = approach.at(HEAD_OFFSET + 0.2, lateral);
-            lens.y = MAST_HEIGHT - 0.42;
+            // Las lentes van en la cara delantera de la carcasa, que mira al coche que llega.
+            const lens = approach.at(HEAD_OFFSET + HOUSING_DEPTH / 2 + 0.04, lateral);
+            lens.y = HOUSING_Y;
             dummy.position.copy(lens);
             dummy.rotation.set(0, 0, 0);
             dummy.scale.set(1, 1, 1);
@@ -218,14 +226,19 @@ export class TrafficSignalSystem {
     );
     this.root.add(
       this.instanced(
-        new THREE.BoxGeometry(0.1, 0.1, SIDEWALK_LATERAL - LANE_OFFSET + 0.2),
+        new THREE.BoxGeometry(0.1, 0.1, SIDEWALK_LATERAL - HOUSING_OUTER + 0.1),
         metal,
         armMatrices,
         true,
       ),
     );
     this.root.add(
-      this.instanced(new THREE.BoxGeometry(0.34, 0.9, 0.3), housingMaterial, housingMatrices, true),
+      this.instanced(
+        new THREE.BoxGeometry(HOUSING_WIDTH, HOUSING_HEIGHT, HOUSING_DEPTH),
+        housingMaterial,
+        housingMatrices,
+        true,
+      ),
     );
 
     this.lensMesh = new THREE.InstancedMesh(
