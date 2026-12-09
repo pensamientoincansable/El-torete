@@ -47,6 +47,7 @@ export const VEHICLES: VehicleDefinition[] = [
     acceleration: 9,
     bodyStyle: 'sedan',
     spawn: { x: -13, z: 3, yaw: Math.PI / 2 },
+    modelUrl: 'models/personal-car.glb',
   },
   {
     id: 'rayo-gt',
@@ -62,6 +63,7 @@ export const VEHICLES: VehicleDefinition[] = [
     acceleration: 11,
     bodyStyle: 'coupe',
     spawn: { x: 16, z: 10, yaw: -Math.PI / 2 },
+    modelUrl: 'models/personal-car.glb',
   },
   {
     id: 'mastin-4x4',
@@ -77,6 +79,7 @@ export const VEHICLES: VehicleDefinition[] = [
     acceleration: 8.5,
     bodyStyle: 'offroad',
     spawn: { x: -47, z: 2, yaw: Math.PI / 2 },
+    modelUrl: 'models/personal-car.glb',
   },
   {
     id: 'tormenta-xr',
@@ -92,6 +95,7 @@ export const VEHICLES: VehicleDefinition[] = [
     acceleration: 13,
     bodyStyle: 'sport',
     spawn: { x: 48, z: -4, yaw: -Math.PI / 2 },
+    modelUrl: 'models/personal-car.glb',
   },
   {
     id: 'fenix-2000',
@@ -107,6 +111,7 @@ export const VEHICLES: VehicleDefinition[] = [
     acceleration: 15,
     bodyStyle: 'super',
     spawn: { x: 72, z: 39, yaw: Math.PI },
+    modelUrl: 'models/personal-car.glb',
   },
   {
     id: 'avispa-125',
@@ -152,6 +157,7 @@ export const VEHICLES: VehicleDefinition[] = [
     acceleration: 8,
     bodyStyle: 'pickup',
     spawn: { x: -50, z: -35, yaw: -Math.PI / 2 },
+    modelUrl: 'models/personal-car.glb',
   },
   {
     id: 'chispa-600',
@@ -167,6 +173,7 @@ export const VEHICLES: VehicleDefinition[] = [
     acceleration: 8.7,
     bodyStyle: 'utility',
     spawn: { x: 4, z: 39, yaw: Math.PI },
+    modelUrl: 'models/personal-car.glb',
   },
 ];
 

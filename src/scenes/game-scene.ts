@@ -21,6 +21,7 @@ import { PoliceSystem } from '../systems/police-system';
 import { ReputationSystem } from '../systems/reputation';
 import { GameHud, type HudFrame } from '../ui/hud';
 import { World } from './world';
+import { PostPipeline } from '../core/post-pipeline';
 
 export interface GameSceneCallbacks {
   onSettings: (save: GameSave) => void;
@@ -58,6 +59,7 @@ export class GameScene {
   private readonly renderer: THREE.WebGLRenderer;
   private readonly environmentTarget: THREE.WebGLRenderTarget;
   private readonly world: World;
+  private post: PostPipeline | null = null;
   private readonly camera: THREE.PerspectiveCamera;
   private readonly input: InputManager;
   private readonly hud: GameHud;
@@ -186,6 +188,7 @@ export class GameScene {
       0.1,
       settings.drawDistance + 90,
     );
+    this.syncPost();
     this.player = new PlayerEntity(save.player);
     this.world.add(this.player.rig.root);
     const crate = save.crate;
@@ -246,7 +249,43 @@ export class GameScene {
     this.world.setSettings(settings);
     configureRenderer(this.renderer, settings);
     this.hud.setEffect(settings.postEffect);
+    this.syncPost();
     this.applyRenderScale();
+  }
+
+  /** Crea, reconfigura o libera la cadena de post-proceso según el perfil gráfico. */
+  private syncPost(): void {
+    if (this.settings.postEffect === 'none') {
+      this.post?.dispose();
+      this.post = null;
+      return;
+    }
+    const cinematic = this.settings.postEffect === 'bloom';
+    const options = {
+      cinematic,
+      ambientOcclusion: cinematic && this.settings.shadows === 'pcf',
+      samples: this.settings.resolutionScale >= 0.95 ? 4 : 0,
+    };
+    if (this.post) {
+      this.post.configure(options);
+      return;
+    }
+    this.post = new PostPipeline(this.renderer, this.world.scene, this.camera, options);
+  }
+
+  private renderFrame(): void {
+    if (!this.post) {
+      this.renderer.render(this.world.scene, this.camera);
+      return;
+    }
+    const atmosphere = this.world.atmosphere;
+    this.post.setLighting(
+      atmosphere.sunDirection,
+      atmosphere.sunColor,
+      atmosphere.fogColor,
+      atmosphere.nightness,
+    );
+    this.post.render(this.camera, this.elapsed);
   }
 
   dispose(): void {
@@ -266,6 +305,8 @@ export class GameScene {
     if (document.pointerLockElement === this.renderer.domElement) document.exitPointerLock();
     this.hud.dispose();
     this.input.dispose();
+    this.post?.dispose();
+    this.post = null;
     this.world.dispose();
     this.environmentTarget.dispose();
     this.renderer.renderLists.dispose();
@@ -322,7 +363,7 @@ export class GameScene {
     }
 
     this.updateHud();
-    this.renderer.render(this.world.scene, this.camera);
+    this.renderFrame();
   };
 
   private updateGameplay(delta: number): void {
@@ -1537,14 +1578,16 @@ export class GameScene {
     const coarse = matchMedia('(pointer: coarse)').matches;
     const maxDpr = coarse ? 1.4 : 2;
     const scale = this.runtimeResolutionScale || this.settings.resolutionScale;
+    const ratio = Math.min(dpr, maxDpr) * scale;
     resizeRenderer(
       this.renderer,
       this.camera,
       window.innerWidth,
       window.innerHeight,
-      Math.min(dpr, maxDpr) * scale,
+      ratio,
       this.settings.drawDistance + 90,
     );
+    this.post?.resize(window.innerWidth, window.innerHeight, Math.max(0.5, ratio));
   }
 
   private adjustDynamicResolution(): void {
@@ -1565,6 +1608,7 @@ export class GameScene {
       Math.min(window.devicePixelRatio || 1, matchMedia('(pointer: coarse)').matches ? 1.4 : 2);
     this.renderer.setPixelRatio(next);
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
+    this.post?.resize(window.innerWidth, window.innerHeight, next);
   }
 }
 

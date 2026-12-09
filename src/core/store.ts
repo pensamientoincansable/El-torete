@@ -30,7 +30,7 @@ export const DEFAULT_SETTINGS: GraphicsSettings = {
   shadows: 'off',
   trafficDensity: 0.55,
   pedestrianDensity: 0.6,
-  postEffect: 'scanlines',
+  postEffect: 'vignette',
   textureQuality: 'low',
   fpsTarget: 60,
   dynamicResolution: true,

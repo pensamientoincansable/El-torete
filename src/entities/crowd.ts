@@ -42,20 +42,17 @@ export class CrowdSystem {
     const skin = new THREE.MeshStandardMaterial({
       color: 0xc88e6e,
       roughness: 0.95,
-      flatShading: true,
     });
     const clothes = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       roughness: 0.95,
-      flatShading: true,
     });
     const pants = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       roughness: 0.95,
-      flatShading: true,
     });
     this.torso = this.makeMesh(new THREE.BoxGeometry(0.43, 0.68, 0.29), clothes);
-    this.head = this.makeMesh(new THREE.DodecahedronGeometry(0.205, 0), skin);
+    this.head = this.makeMesh(new THREE.SphereGeometry(0.205, 10, 8), skin);
     this.leftArm = this.makeMesh(new THREE.BoxGeometry(0.13, 0.52, 0.15), clothes);
     this.rightArm = this.makeMesh(new THREE.BoxGeometry(0.13, 0.52, 0.15), clothes);
     this.leftLeg = this.makeMesh(new THREE.BoxGeometry(0.16, 0.58, 0.18), pants);

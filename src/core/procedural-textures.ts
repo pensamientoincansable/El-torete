@@ -313,3 +313,47 @@ export function makeVehicleShadowTexture(): THREE.CanvasTexture {
     context.fillRect(0, 0, width, height);
   });
 }
+
+/**
+ * Mapa de emisión de las fachadas: solo las ventanas con luz cálida interior aparecen.
+ * Usa la misma rejilla que `makeFacadeTexture` para que las luces caigan en los huecos.
+ */
+export function makeFacadeEmissiveTexture(
+  quality: TextureQuality,
+  variant: number,
+): THREE.CanvasTexture {
+  const size = quality === 'high' ? 512 : 192;
+  return canvasTexture(size, size, (context, width, height) => {
+    const random = randomGenerator(4321 + variant * 131);
+    context.fillStyle = '#000000';
+    context.fillRect(0, 0, width, height);
+    const columns = 4;
+    const rows = 5;
+    const marginX = width * 0.09;
+    const top = height * 0.1;
+    const floorHeight = (height * 0.74) / rows;
+    const columnWidth = (width - marginX * 2) / columns;
+    const windowWidth = columnWidth * 0.43;
+    const windowHeight = floorHeight * 0.5;
+    const blur = quality === 'high' && 'filter' in context;
+    if (blur) context.filter = `blur(${Math.max(1, width / 220).toFixed(1)}px)`;
+    for (let row = 0; row < rows; row += 1) {
+      for (let column = 0; column < columns; column += 1) {
+        const lit = random() > 0.46;
+        const warmth = random();
+        if (!lit) continue;
+        const x = marginX + column * columnWidth + (columnWidth - windowWidth) / 2;
+        const y = top + row * floorHeight + floorHeight * 0.18;
+        const glow = context.createLinearGradient(x, y, x, y + windowHeight);
+        glow.addColorStop(
+          0,
+          `rgba(255,${200 + Math.round(warmth * 30)},${120 + Math.round(warmth * 60)},1)`,
+        );
+        glow.addColorStop(1, 'rgba(255,140,60,0.85)');
+        context.fillStyle = glow;
+        context.fillRect(x, y, windowWidth, windowHeight);
+      }
+    }
+    if (blur) context.filter = 'none';
+  });
+}

@@ -1,7 +1,9 @@
 import * as THREE from 'three';
+import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { GraphicsSettings } from '../core/types';
 import {
   makeAsphaltTexture,
+  makeFacadeEmissiveTexture,
   makeFacadeTexture,
   makeGroundTexture,
   makeSidewalkTexture,
@@ -52,7 +54,7 @@ const CITY_LIMIT = 105;
 const POI_POSITIONS = WORLD_MARKERS.map(({ x, z }) => ({ x, z }));
 
 function standard(color: number, roughness = 0.92): THREE.MeshStandardMaterial {
-  return new THREE.MeshStandardMaterial({ color, roughness, flatShading: true });
+  return new THREE.MeshStandardMaterial({ color, roughness });
 }
 
 function basic(color: number, opacity = 1): THREE.MeshBasicMaterial {
@@ -82,6 +84,28 @@ function addBox(
   return mesh;
 }
 
+/** Copa de árbol con irregularidad orgánica: esfera icosaédrica con ruido radial estable. */
+function createOrganicCrownGeometry(): THREE.BufferGeometry {
+  const base = new THREE.IcosahedronGeometry(1, 3);
+  base.deleteAttribute('normal');
+  base.deleteAttribute('uv');
+  // Fusiona vértices duplicados para que las normales sean suaves y no facetadas.
+  const geometry = mergeVertices(base);
+  base.dispose();
+  const position = geometry.attributes.position as THREE.BufferAttribute;
+  const vertex = new THREE.Vector3();
+  for (let index = 0; index < position.count; index += 1) {
+    vertex.fromBufferAttribute(position, index);
+    const seed = Math.sin(vertex.x * 12.9898 + vertex.y * 78.233 + vertex.z * 37.719) * 43758.5453;
+    const noise = (seed - Math.floor(seed)) * 2 - 1;
+    const lobes = Math.sin(vertex.x * 5.1) * 0.5 + Math.cos(vertex.z * 4.3 + vertex.y * 2.2) * 0.5;
+    vertex.multiplyScalar(1 + noise * 0.1 + lobes * 0.07);
+    position.setXYZ(index, vertex.x, vertex.y, vertex.z);
+  }
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
 export class World {
   readonly scene = new THREE.Scene();
   readonly crowd: CrowdSystem;
@@ -106,6 +130,9 @@ export class World {
   private readonly nightFog = new THREE.Color(0x27263a);
   private buildingMaterials: THREE.MeshStandardMaterial[] = [];
   private lampMaterial: THREE.MeshStandardMaterial | null = null;
+  private readonly follow = new THREE.Vector3();
+  private nightness = 0;
+  private readonly sunOffset = new THREE.Vector3(-40, 62, 26);
 
   constructor(settings: GraphicsSettings) {
     this.settings = settings;
@@ -119,16 +146,19 @@ export class World {
     this.scene.environmentIntensity = 0.72;
     this.sun.position.set(-40, 62, 26);
     this.sun.castShadow = settings.shadows !== 'off';
-    this.sun.shadow.mapSize.set(
-      settings.shadows === 'pcf' ? 1024 : 512,
-      settings.shadows === 'pcf' ? 1024 : 512,
-    );
-    this.sun.shadow.camera.left = -88;
-    this.sun.shadow.camera.right = 88;
-    this.sun.shadow.camera.top = 88;
-    this.sun.shadow.camera.bottom = -88;
-    this.sun.shadow.bias = -0.0004;
+    this.applyShadowSettings(settings);
+    // Cámara de sombra de rango corto que sigue al jugador: sombras nítidas donde se mira.
+    this.sun.shadow.camera.left = -46;
+    this.sun.shadow.camera.right = 46;
+    this.sun.shadow.camera.top = 46;
+    this.sun.shadow.camera.bottom = -46;
+    this.sun.shadow.camera.near = 8;
+    this.sun.shadow.camera.far = 170;
+    this.sun.shadow.bias = -0.00035;
+    this.sun.shadow.normalBias = 0.035;
+    this.sun.shadow.radius = 2.5;
     this.scene.add(this.sun);
+    this.scene.add(this.sun.target);
 
     this.buildGroundAndRoads();
     this.buildCityBlocks();
@@ -173,10 +203,31 @@ export class World {
     this.crowd.setDensity(settings.pedestrianDensity);
     if (this.scene.fog instanceof THREE.Fog) this.scene.fog.far = settings.drawDistance;
     this.sun.castShadow = settings.shadows !== 'off';
-    this.sun.shadow.mapSize.set(
-      settings.shadows === 'pcf' ? 1024 : 512,
-      settings.shadows === 'pcf' ? 1024 : 512,
-    );
+    this.applyShadowSettings(settings);
+  }
+
+  private applyShadowSettings(settings: GraphicsSettings): void {
+    const size = settings.shadows === 'pcf' ? 2048 : settings.shadows === 'basic' ? 1024 : 512;
+    if (this.sun.shadow.map && this.sun.shadow.mapSize.x !== size) {
+      this.sun.shadow.map.dispose();
+      this.sun.shadow.map = null;
+    }
+    this.sun.shadow.mapSize.set(size, size);
+  }
+
+  /** Iluminación actual para la capa de post-proceso (dirección hacia el sol, color, noche). */
+  get atmosphere(): {
+    sunDirection: THREE.Vector3;
+    sunColor: THREE.Color;
+    fogColor: THREE.Color;
+    nightness: number;
+  } {
+    return {
+      sunDirection: this.sunOffset.clone(),
+      sunColor: this.sun.color,
+      fogColor: this.scene.fog instanceof THREE.Fog ? this.scene.fog.color : this.dayFog,
+      nightness: this.nightness,
+    };
   }
 
   add(object: THREE.Object3D): void {
@@ -190,6 +241,8 @@ export class World {
     options?: { colliderRadius?: number; onPedestrianKilled?: () => void },
   ): void {
     this.elapsed += delta;
+    this.follow.set(playerPosition.x, 0, playerPosition.z);
+    this.sun.target.position.copy(this.follow);
     this.traffic.update(delta, this.exhaust, playerPosition);
     this.crowd.update(
       delta,
@@ -303,6 +356,7 @@ export class World {
       const mapped = material as THREE.MeshStandardMaterial;
       if (mapped.map) textures.add(mapped.map);
       if (mapped.bumpMap) textures.add(mapped.bumpMap);
+      if (mapped.emissiveMap) textures.add(mapped.emissiveMap);
       material.dispose();
     });
     textures.forEach((texture) => texture.dispose());
@@ -489,7 +543,10 @@ export class World {
       const facade = makeFacadeTexture(this.settings.textureQuality, variant);
       return new THREE.MeshStandardMaterial({
         map: facade,
-        roughness: 0.94,
+        emissiveMap: makeFacadeEmissiveTexture(this.settings.textureQuality, variant),
+        emissive: 0xffb866,
+        emissiveIntensity: 0,
+        roughness: 0.9,
         metalness: 0.01,
       });
     });
@@ -743,8 +800,8 @@ export class World {
       treeSpots.length,
     );
     const crown = new THREE.InstancedMesh(
-      new THREE.DodecahedronGeometry(1, 1),
-      new THREE.MeshStandardMaterial({ roughness: 0.96, flatShading: true }),
+      createOrganicCrownGeometry(),
+      new THREE.MeshStandardMaterial({ roughness: 0.96 }),
       treeSpots.length,
     );
     const trunkObject = new THREE.Object3D();
@@ -931,6 +988,8 @@ export class World {
     this.buildingMaterials.forEach((buildingMaterial, variant) => {
       buildingMaterial.map?.dispose();
       buildingMaterial.map = makeFacadeTexture(quality, variant);
+      buildingMaterial.emissiveMap?.dispose();
+      buildingMaterial.emissiveMap = makeFacadeEmissiveTexture(quality, variant);
       buildingMaterial.needsUpdate = true;
     });
   }
@@ -979,9 +1038,19 @@ export class World {
     const light = Math.max(0.14, daylight * 1.2);
     this.sun.intensity = light;
     this.sun.color.set(daylight > 0.45 ? 0xffe0b0 : 0x909ac7);
-    this.sun.position.set(-40, 22 + daylight * 48, 30);
+    this.sunOffset.set(-40, 22 + daylight * 48, 30);
+    this.sun.position.set(
+      this.follow.x + this.sunOffset.x,
+      this.sunOffset.y,
+      this.follow.z + this.sunOffset.z,
+    );
     this.ambient.intensity = 0.3 + daylight * 0.82;
     this.scene.environmentIntensity = 0.28 + daylight * 0.5;
+    // Anochecer: las ventanas y farolas se encienden de forma gradual.
+    this.nightness = THREE.MathUtils.clamp(1 - daylight * 1.6, 0, 1);
+    for (const material of this.buildingMaterials) {
+      material.emissiveIntensity = this.nightness * 1.25 * (this.weather === 'rain' ? 1.15 : 1);
+    }
     if (this.lampMaterial) {
       this.lampMaterial.emissiveIntensity = THREE.MathUtils.clamp(1.15 - daylight * 1.7, 0, 1.15);
       this.lampMaterial.color.set(daylight < 0.3 ? 0xffd594 : 0xe6d4a7);
