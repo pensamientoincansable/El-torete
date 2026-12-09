@@ -33,8 +33,21 @@ export const ROUNDABOUTS: readonly RoundaboutDefinition[] = [
   { x: 72, z: 72, kind: 'garden' },
 ];
 
-export const SIGNAL_CYCLE = 24;
-export type SignalPhase = 'green' | 'yellow' | 'red';
+/** Cruces con semáforo: solo 4 de los 20 cruces posibles, en el anillo interior de la ciudad. */
+export const SIGNAL_INTERSECTIONS: ReadonlyArray<{ x: number; z: number }> = [
+  { x: -36, z: -36 },
+  { x: 36, z: -36 },
+  { x: -36, z: 36 },
+  { x: 36, z: 36 },
+];
+
+/** Regla de tiempos: 20 s en verde para un eje, 3 s en rojo de despeje, después el otro eje. */
+export const GREEN_SECONDS = 20;
+export const CLEAR_SECONDS = 3;
+/** Tiempo que espera un peatón junto al semáforo antes de que se ponga en rojo para cruzar. */
+export const PEDESTRIAN_WAIT_SECONDS = 3;
+
+export type SignalPhase = 'green' | 'red' | 'none';
 export type Axis = 'x' | 'z';
 
 export function isRoundabout(x: number, z: number): boolean {
@@ -44,25 +57,6 @@ export function isRoundabout(x: number, z: number): boolean {
 /** Indica si un punto cae dentro del radio de alguna rotonda (para evitar mobiliario y peatones). */
 export function nearRoundabout(x: number, z: number, radius: number = ROUNDABOUT_BLOCK): boolean {
   return ROUNDABOUTS.some((roundabout) => Math.hypot(x - roundabout.x, z - roundabout.z) < radius);
-}
-
-/**
- * Fase del semáforo para los vehículos que circulan en un eje.
- * Eje X (calles en sentido X): verde 0–9 s, ámbar 9–11 s, rojo el resto.
- * Eje Z: rojo 0–12 s, verde 12–21 s, ámbar 21–23 s, rojo 23–24 s.
- * El instante 11–12 s y 23–24 s son despejes con todo en rojo.
- */
-export function signalPhase(axis: Axis, time: number): SignalPhase {
-  const t = ((time % SIGNAL_CYCLE) + SIGNAL_CYCLE) % SIGNAL_CYCLE;
-  if (axis === 'x') {
-    if (t < 9) return 'green';
-    if (t < 11) return 'yellow';
-    return 'red';
-  }
-  if (t < 12) return 'red';
-  if (t < 21) return 'green';
-  if (t < 23) return 'yellow';
-  return 'red';
 }
 
 /** Coordenada del punto del carril a lo largo del eje (lane = lado derecho respecto al sentido). */

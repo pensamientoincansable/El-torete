@@ -1,35 +1,63 @@
 import * as THREE from 'three';
 import {
+  CLEAR_SECONDS,
+  GREEN_SECONDS,
+  LANE_OFFSET,
+  PEDESTRIAN_WAIT_SECONDS,
   ROAD_HALF,
-  ROAD_POSITIONS,
-  isRoundabout,
-  signalPhase,
+  STOP_LINE,
+  SIGNAL_INTERSECTIONS,
   type Axis,
   type SignalPhase,
 } from './city-layout';
 
-interface SignalHead {
-  axis: Axis;
-  /** Posición de la carcasa y dirección hacia la que mira la lente. */
-  center: THREE.Vector3;
-  normal: THREE.Vector3;
+/**
+ * Estados de un cruce: 20 s verde para un eje, 3 s de rojo de despeje y luego el otro eje.
+ * Si un peatón espera junto al paso de cebra durante 3 s con el eje en verde, el semáforo
+ * pasa a rojo durante 3 s para que pueda cruzar.
+ */
+type CrossState = 'X_GREEN' | 'X_CLEAR' | 'Z_GREEN' | 'Z_CLEAR';
+
+interface Controller {
+  x: number;
+  z: number;
+  state: CrossState;
+  timer: number;
+  /** Segundos que lleva un peatón esperando para cruzar cada eje (0 si nadie espera). */
+  waiting: Record<Axis, number>;
+  /** Marca por fotograma: hay peatones pidiendo cruzar este eje. */
+  requested: Record<Axis, boolean>;
 }
 
-const COLORS: Record<SignalPhase, THREE.Color> = {
-  red: new THREE.Color(1.0, 0.13, 0.1),
-  yellow: new THREE.Color(1.0, 0.5, 0.05),
+const DURATION: Record<CrossState, number> = {
+  X_GREEN: GREEN_SECONDS,
+  X_CLEAR: CLEAR_SECONDS,
+  Z_GREEN: GREEN_SECONDS,
+  Z_CLEAR: CLEAR_SECONDS,
+};
+const NEXT: Record<CrossState, CrossState> = {
+  X_GREEN: 'X_CLEAR',
+  X_CLEAR: 'Z_GREEN',
+  Z_GREEN: 'Z_CLEAR',
+  Z_CLEAR: 'X_GREEN',
+};
+
+const COLORS = {
+  red: new THREE.Color(1.0, 0.12, 0.08),
+  amber: new THREE.Color(1.0, 0.55, 0.08),
   green: new THREE.Color(0.2, 1.0, 0.42),
 };
-/** Orden de las lentes de arriba abajo: rojo, ámbar, verde. */
-const LENS_PHASE: SignalPhase[] = ['red', 'yellow', 'green'];
-const LENS_Y = [0.3, 0, -0.3];
-const DIM = new THREE.Color(0.06, 0.05, 0.05);
+/** Orden de izquierda a derecha sobre el carril: rojo, naranja, verde. */
+const LAMP_ORDER: Array<keyof typeof COLORS> = ['red', 'amber', 'green'];
+const LAMP_SPACING = 0.62;
+/** El ámbar no forma parte de la regla de tiempos (verde 20 s, rojo de despeje 3 s); su lente queda apagada. */
+const MAST_HEIGHT = 5.4;
+const HEAD_OFFSET = STOP_LINE + 2.2;
+const SIDEWALK_LATERAL = ROAD_HALF + 1.6;
+const DIM = new THREE.Color(0.05, 0.05, 0.05);
 const BLACK = new THREE.Color(0, 0, 0);
-const HEAD_Y = 3.7;
-const POLE_HEIGHT = 4.3;
-const GROUND_Y = 0.15;
 
-const coneVertex = /* glsl */ `
+const beamVertex = /* glsl */ `
   varying vec3 vColor;
   varying float vHeight;
   varying vec3 vNormalV;
@@ -50,8 +78,8 @@ const coneVertex = /* glsl */ `
   }
 `;
 
-/** Haz volumétrico: más denso junto a la lente, con borde suave (Fresnel) y desvanecido hacia el suelo. */
-const coneFragment = /* glsl */ `
+/** Haz volumétrico: más denso junto a la lente, con borde suave y desvanecido hacia el suelo. */
+const beamFragment = /* glsl */ `
   uniform float uIntensity;
   varying vec3 vColor;
   varying float vHeight;
@@ -89,109 +117,139 @@ function radialTexture(): THREE.DataTexture {
 }
 
 /**
- * Semáforos funcionales en los 20 cruces con semáforo (las rotondas ceden el paso).
- * Cada esquina tiene dos cabezas: una para el tráfico del eje X y otra para el eje Z.
- * Cada lente emite un haz volumétrico y un charco de luz en el suelo; solo la lente activa se enciende.
+ * Semáforos funcionales en los cruces de SIGNAL_INTERSECTIONS.
+ * Cada aproximación tiene un mástil en la acera derecha con un brazo sobre su carril y tres
+ * lentes en fila (rojo, naranja, verde). Las lentes iluminan hacia el vehículo que llega.
  */
 export class TrafficSignalSystem {
   readonly root = new THREE.Group();
-  private readonly heads: SignalHead[] = [];
+  private readonly controllers: Controller[] = [];
   private readonly lensMesh: THREE.InstancedMesh;
-  private readonly coneMesh: THREE.InstancedMesh;
+  private readonly beamMesh: THREE.InstancedMesh;
   private readonly poolMesh: THREE.InstancedMesh;
-  private readonly coneMaterial: THREE.ShaderMaterial;
+  private readonly beamMaterial: THREE.ShaderMaterial;
   private readonly poolTexture: THREE.DataTexture;
-  private readonly time = { value: 0 };
-  private phases: Record<Axis, SignalPhase> = { x: 'red', z: 'red' };
+  private readonly lensCount: number;
+  private nightness = 0;
   private appliedKey = '';
-  private readonly matrix = new THREE.Matrix4();
-  private readonly quaternion = new THREE.Quaternion();
-  private readonly scale = new THREE.Vector3();
-  private readonly position = new THREE.Vector3();
-  private readonly up = new THREE.Vector3(0, 1, 0);
-  private readonly down = new THREE.Vector3(0, -1, 0);
 
   constructor() {
-    const intersections: Array<{ x: number; z: number }> = [];
-    for (const x of ROAD_POSITIONS) {
-      for (const z of ROAD_POSITIONS) {
-        if (!isRoundabout(x, z)) intersections.push({ x, z });
-      }
+    for (const { x, z } of SIGNAL_INTERSECTIONS) {
+      this.controllers.push({
+        x,
+        z,
+        state: 'X_GREEN',
+        timer: 0,
+        waiting: { x: 0, z: 0 },
+        requested: { x: false, z: false },
+      });
     }
+    // Cuatro aproximaciones por cruce: eje, sentido de marcha.
+    const approaches = this.controllers.length * 4;
+    this.lensCount = approaches * LAMP_ORDER.length;
 
-    const cornerCount = intersections.length * 4;
-    const poles: THREE.Matrix4[] = [];
-    const housings: THREE.Matrix4[] = [];
-    const cornerMatrix = new THREE.Object3D();
+    const mastMatrices: THREE.Matrix4[] = [];
+    const armMatrices: THREE.Matrix4[] = [];
+    const housingMatrices: THREE.Matrix4[] = [];
+    const lensMatrices: THREE.Matrix4[] = [];
+    const beamPlacements: Array<{ lens: THREE.Vector3; normal: THREE.Vector3 }> = [];
+    const dummy = new THREE.Object3D();
 
-    for (const { x, z } of intersections) {
-      for (const sx of [-1, 1]) {
-        for (const sz of [-1, 1]) {
-          const corner = new THREE.Vector3(
-            x + sx * (ROAD_HALF + 1.45),
-            0,
-            z + sz * (ROAD_HALF + 1.45),
-          );
-          cornerMatrix.position.set(corner.x, POLE_HEIGHT / 2, corner.z);
-          cornerMatrix.rotation.set(0, 0, 0);
-          cornerMatrix.scale.set(1, 1, 1);
-          cornerMatrix.updateMatrix();
-          poles.push(cornerMatrix.matrix.clone());
-          // Cabeza X: mira hacia el cruce desde el lado sx. Cabeza Z: desde el lado sz.
-          const headSpecs: Array<{ axis: Axis; normal: THREE.Vector3 }> = [
-            { axis: 'x', normal: new THREE.Vector3(-sx, 0, 0) },
-            { axis: 'z', normal: new THREE.Vector3(0, 0, -sz) },
-          ];
-          for (const spec of headSpecs) {
-            const center = corner.clone().addScaledVector(spec.normal, 0.32).setY(HEAD_Y);
-            this.heads.push({ axis: spec.axis, center, normal: spec.normal });
-            cornerMatrix.position.copy(center);
-            cornerMatrix.rotation.set(0, Math.atan2(spec.normal.x, spec.normal.z), 0);
-            cornerMatrix.scale.set(1, 1, 1);
-            cornerMatrix.updateMatrix();
-            housings.push(cornerMatrix.matrix.clone());
-          }
+    for (const controller of this.controllers) {
+      for (const axis of ['x', 'z'] as const) {
+        for (const dir of [1, -1] as const) {
+          const approach = this.approach(controller, axis, dir);
+          // Mástil en la acera derecha del sentido de marcha.
+          dummy.position.copy(approach.at(HEAD_OFFSET, SIDEWALK_LATERAL));
+          dummy.position.y = MAST_HEIGHT / 2;
+          dummy.rotation.set(0, 0, 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          mastMatrices.push(dummy.matrix.clone());
+          // Brazo horizontal que cruza sobre el carril.
+          const armCenter = approach.at(HEAD_OFFSET, (SIDEWALK_LATERAL + LANE_OFFSET) / 2);
+          armCenter.y = MAST_HEIGHT;
+          dummy.position.copy(armCenter);
+          dummy.rotation.set(0, approach.laneYaw, 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          armMatrices.push(dummy.matrix.clone());
+          // Carcasa con tres lentes en fila, sobre el carril.
+          const housingCenter = approach.at(HEAD_OFFSET, LANE_OFFSET);
+          housingCenter.y = MAST_HEIGHT - 0.42;
+          dummy.position.copy(housingCenter);
+          dummy.rotation.set(0, approach.yaw, 0);
+          dummy.updateMatrix();
+          housingMatrices.push(dummy.matrix.clone());
+
+          LAMP_ORDER.forEach((_, k) => {
+            const lateral = LANE_OFFSET + (k - 1) * LAMP_SPACING;
+            // Las lentes miran al coche que llega: cara delantera de la carcasa, hacia el cruce opuesto.
+            const lens = approach.at(HEAD_OFFSET + 0.2, lateral);
+            lens.y = MAST_HEIGHT - 0.42;
+            dummy.position.copy(lens);
+            dummy.rotation.set(0, 0, 0);
+            dummy.scale.set(1, 1, 1);
+            dummy.updateMatrix();
+            lensMatrices.push(dummy.matrix.clone());
+            beamPlacements.push({ lens, normal: approach.normal.clone() });
+          });
         }
       }
     }
-    if (this.heads.length !== cornerCount * 2) throw new Error('Signal layout mismatch');
 
-    const poleMesh = new THREE.InstancedMesh(
-      new THREE.CylinderGeometry(0.075, 0.1, POLE_HEIGHT, 8),
-      new THREE.MeshStandardMaterial({ color: 0x3a4045, roughness: 0.55, metalness: 0.4 }),
-      poles.length,
+    const metal = new THREE.MeshStandardMaterial({
+      color: 0x33393e,
+      roughness: 0.55,
+      metalness: 0.4,
+    });
+    const housingMaterial = new THREE.MeshStandardMaterial({
+      color: 0x1b1f22,
+      roughness: 0.5,
+      metalness: 0.2,
+    });
+    this.root.add(
+      this.instanced(
+        new THREE.CylinderGeometry(0.1, 0.14, MAST_HEIGHT, 8),
+        metal,
+        mastMatrices,
+        true,
+      ),
     );
-    poles.forEach((matrix, index) => poleMesh.setMatrixAt(index, matrix));
-    poleMesh.castShadow = true;
-
-    const housingMesh = new THREE.InstancedMesh(
-      new THREE.BoxGeometry(0.36, 1.0, 0.3),
-      new THREE.MeshStandardMaterial({ color: 0x1b1f22, roughness: 0.5, metalness: 0.2 }),
-      housings.length,
+    this.root.add(
+      this.instanced(
+        new THREE.BoxGeometry(0.1, 0.1, SIDEWALK_LATERAL - LANE_OFFSET + 0.2),
+        metal,
+        armMatrices,
+        true,
+      ),
     );
-    housings.forEach((matrix, index) => housingMesh.setMatrixAt(index, matrix));
-    housingMesh.castShadow = true;
+    this.root.add(
+      this.instanced(new THREE.BoxGeometry(0.34, 0.9, 0.3), housingMaterial, housingMatrices, true),
+    );
 
-    // Lentes: tres por cabeza, en el frente de la carcasa.
-    const lensCount = this.heads.length * 3;
     this.lensMesh = new THREE.InstancedMesh(
-      new THREE.SphereGeometry(0.105, 12, 8),
+      new THREE.SphereGeometry(0.12, 12, 8),
       new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }),
-      lensCount,
+      this.lensCount,
     );
-    this.coneMaterial = new THREE.ShaderMaterial({
+    lensMatrices.forEach((matrix, index) => this.lensMesh.setMatrixAt(index, matrix));
+    this.lensMesh.frustumCulled = false;
+    this.root.add(this.lensMesh);
+
+    this.beamMaterial = new THREE.ShaderMaterial({
       uniforms: { uIntensity: { value: 0.9 } },
-      vertexShader: coneVertex,
-      fragmentShader: coneFragment,
+      vertexShader: beamVertex,
+      fragmentShader: beamFragment,
       transparent: true,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
       side: THREE.DoubleSide,
     });
-    this.coneMesh = new THREE.InstancedMesh(
+    this.beamMesh = new THREE.InstancedMesh(
       new THREE.CylinderGeometry(0.05, 1, 1, 16, 1, true),
-      this.coneMaterial,
-      lensCount,
+      this.beamMaterial,
+      this.lensCount,
     );
     this.poolTexture = radialTexture();
     this.poolMesh = new THREE.InstancedMesh(
@@ -202,58 +260,66 @@ export class TrafficSignalSystem {
         depthWrite: false,
         blending: THREE.AdditiveBlending,
       }),
-      lensCount,
+      this.lensCount,
     );
-    this.coneMesh.renderOrder = 3;
+    beamPlacements.forEach((placement, index) =>
+      this.placeBeam(index, placement.lens, placement.normal, dummy),
+    );
+    this.beamMesh.renderOrder = 3;
     this.poolMesh.renderOrder = 3;
+    this.root.add(this.beamMesh, this.poolMesh);
 
-    const lensMatrix = new THREE.Object3D();
-    this.heads.forEach((head, headIndex) => {
-      LENS_Y.forEach((offset, k) => {
-        const index = headIndex * 3 + k;
-        const lens = head.center
-          .clone()
-          .addScaledVector(head.normal, 0.17)
-          .add(new THREE.Vector3(0, offset, 0));
-        lensMatrix.position.copy(lens);
-        lensMatrix.rotation.set(0, 0, 0);
-        lensMatrix.scale.set(1, 1, 1);
-        lensMatrix.updateMatrix();
-        this.lensMesh.setMatrixAt(index, lensMatrix.matrix);
-        this.setBeam(index, lens, head.normal);
-        this.lensMesh.setColorAt(index, DIM);
-        this.coneMesh.setColorAt(index, BLACK);
-        this.poolMesh.setColorAt(index, BLACK);
-      });
-    });
-
-    for (const mesh of [this.lensMesh, this.coneMesh, this.poolMesh]) {
+    for (const mesh of [this.lensMesh, this.beamMesh, this.poolMesh]) {
       mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       if (mesh.instanceColor) mesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
-      mesh.frustumCulled = false;
     }
-    this.root.add(poleMesh, housingMesh, this.lensMesh, this.coneMesh, this.poolMesh);
-    this.apply(true);
+    this.applyColors(true);
   }
 
-  /** Fase actual del eje indicado: semáforo que afecta a los vehículos de ese eje. */
-  phase(axis: Axis): SignalPhase {
-    return this.phases[axis];
+  /** Fase que ve un vehículo que cruza (x, z) en el eje `axis`; 'none' si el cruce no tiene semáforo. */
+  phase(x: number, z: number, axis: Axis): SignalPhase {
+    const controller = this.controllerAt(x, z);
+    if (!controller) return 'none';
+    return controller.state === `${axis.toUpperCase()}_GREEN` ? 'green' : 'red';
   }
 
-  /** Actualiza fases y colores; solo reescribe instancias cuando cambia alguna fase. */
-  update(time: number, nightness: number): void {
-    this.time.value = time;
-    this.coneMaterial.uniforms.uIntensity.value = 0.75 + nightness * 0.9;
-    this.phases = { x: signalPhase('x', time), z: signalPhase('z', time) };
-    this.apply(false);
+  /** Un peatón espera para cruzar la calle del eje `axis` en el cruce (x, z). */
+  requestCrossing(x: number, z: number, axis: Axis): void {
+    const controller = this.controllerAt(x, z);
+    if (controller) controller.requested[axis] = true;
+  }
+
+  /** Avanza los relojes de los cruces; se llama una vez por fotograma. */
+  update(delta: number, nightness: number): void {
+    this.nightness = nightness;
+    for (const controller of this.controllers) {
+      controller.timer += delta;
+      for (const axis of ['x', 'z'] as const) {
+        if (controller.requested[axis]) controller.waiting[axis] += delta;
+        else controller.waiting[axis] = 0;
+        controller.requested[axis] = false;
+      }
+      const greenAxis: Axis | null =
+        controller.state === 'X_GREEN' ? 'x' : controller.state === 'Z_GREEN' ? 'z' : null;
+      // Peatón esperando con el eje en verde: a los 3 s el semáforo pasa a rojo durante 3 s.
+      if (greenAxis && controller.waiting[greenAxis] >= PEDESTRIAN_WAIT_SECONDS) {
+        controller.state = greenAxis === 'x' ? 'X_CLEAR' : 'Z_CLEAR';
+        controller.timer = 0;
+        controller.waiting[greenAxis] = 0;
+      }
+      if (controller.timer >= DURATION[controller.state]) {
+        controller.timer -= DURATION[controller.state];
+        controller.state = NEXT[controller.state];
+      }
+    }
+    this.applyColors(false);
   }
 
   dispose(): void {
     this.poolTexture.dispose();
-    this.coneMaterial.dispose();
+    this.beamMaterial.dispose();
     this.root.traverse((object) => {
-      if (object instanceof THREE.InstancedMesh) {
+      if (object instanceof THREE.InstancedMesh || object instanceof THREE.Mesh) {
         object.geometry.dispose();
         const material = object.material as THREE.Material;
         material.dispose();
@@ -261,43 +327,110 @@ export class TrafficSignalSystem {
     });
   }
 
-  private setBeam(index: number, lens: THREE.Vector3, normal: THREE.Vector3): void {
-    // El haz baja desde la lente hacia el cruce y cae sobre el asfalto.
-    const direction = normal.clone().multiplyScalar(0.55).add(this.down).normalize();
-    const length = (lens.y - GROUND_Y) / -direction.y;
-    const radius = 0.2 * length + 0.2;
-    this.quaternion.setFromUnitVectors(this.up, direction.clone().negate());
-    this.position.copy(lens).addScaledVector(direction, length / 2);
-    this.scale.set(radius, length, radius);
-    this.matrix.compose(this.position, this.quaternion, this.scale);
-    this.coneMesh.setMatrixAt(index, this.matrix);
-
-    const ground = lens.clone().addScaledVector(direction, length);
-    const poolRadius = radius * 1.35 + 0.6;
-    this.quaternion.setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
-    this.position.set(ground.x, GROUND_Y + 0.02, ground.z);
-    this.scale.set(poolRadius * 2, poolRadius * 2, 1);
-    this.matrix.compose(this.position, this.quaternion, this.scale);
-    this.poolMesh.setMatrixAt(index, this.matrix);
+  private controllerAt(x: number, z: number): Controller | undefined {
+    return this.controllers.find((controller) => controller.x === x && controller.z === z);
   }
 
-  private apply(force: boolean): void {
-    const key = `${this.phases.x}|${this.phases.z}`;
+  /** Sistema de coordenadas de una aproximación: `at(s, lateral, up)` con s hacia el cruce. */
+  private approach(
+    controller: Controller,
+    axis: Axis,
+    dir: 1 | -1,
+  ): {
+    at: (s: number, lateral: number) => THREE.Vector3;
+    normal: THREE.Vector3;
+    yaw: number;
+    laneYaw: number;
+  } {
+    // El vehículo viaja en `dir` por el eje; su carril derecho está en +lateral.
+    // s es la distancia al centro del cruce en sentido de marcha (negativa antes del cruce).
+    const sign = dir;
+    if (axis === 'x') {
+      return {
+        at: (s, lateral) =>
+          new THREE.Vector3(controller.x - sign * s, 0, controller.z + sign * lateral),
+        normal: new THREE.Vector3(sign, 0, 0),
+        yaw: sign > 0 ? Math.PI / 2 : -Math.PI / 2,
+        laneYaw: 0,
+      };
+    }
+    return {
+      at: (s, lateral) =>
+        new THREE.Vector3(controller.x - sign * lateral, 0, controller.z - sign * s),
+      normal: new THREE.Vector3(0, 0, sign),
+      yaw: sign > 0 ? 0 : Math.PI,
+      laneYaw: Math.PI / 2,
+    };
+  }
+
+  private placeBeam(
+    index: number,
+    lens: THREE.Vector3,
+    normal: THREE.Vector3,
+    dummy: THREE.Object3D,
+  ): void {
+    // El haz sale de la lente hacia el coche que llega (sentido contrario a la marcha) y cae al carril.
+    const direction = normal
+      .clone()
+      .negate()
+      .multiplyScalar(0.7)
+      .add(new THREE.Vector3(0, -1, 0))
+      .normalize();
+    const length = lens.y / -direction.y;
+    const radius = 0.12 * length + 0.12;
+    const ground = lens.clone().addScaledVector(direction, length);
+    dummy.position.copy(lens).addScaledVector(direction, length / 2);
+    dummy.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), direction.clone().negate());
+    dummy.scale.set(radius, length, radius);
+    dummy.updateMatrix();
+    this.beamMesh.setMatrixAt(index, dummy.matrix);
+
+    const poolRadius = radius * 1.2 + 0.4;
+    dummy.position.set(ground.x, 0.09, ground.z);
+    dummy.quaternion.setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
+    dummy.scale.set(poolRadius * 2, poolRadius * 2, 1);
+    dummy.updateMatrix();
+    this.poolMesh.setMatrixAt(index, dummy.matrix);
+  }
+
+  private applyColors(force: boolean): void {
+    const key = this.controllers.map((controller) => controller.state).join('|');
     if (!force && key === this.appliedKey) return;
     this.appliedKey = key;
-    this.heads.forEach((head, headIndex) => {
-      const phase = this.phases[head.axis];
-      LENS_PHASE.forEach((lensPhase, k) => {
-        const index = headIndex * 3 + k;
-        const lit = lensPhase === phase;
-        const color = COLORS[lensPhase];
-        this.lensMesh.setColorAt(index, lit ? color.clone().multiplyScalar(2.6) : DIM);
-        this.coneMesh.setColorAt(index, lit ? color : BLACK);
-        this.poolMesh.setColorAt(index, lit ? color : BLACK);
-      });
-    });
-    for (const mesh of [this.lensMesh, this.coneMesh, this.poolMesh]) {
+    this.beamMaterial.uniforms.uIntensity.value = 0.7 + this.nightness * 0.9;
+    // Mismo orden que la construcción: controlador → eje → sentido → lentes.
+    let index = 0;
+    for (const controller of this.controllers) {
+      for (const axis of ['x', 'z'] as const) {
+        for (let direction = 0; direction < 2; direction += 1) {
+          const phase = this.phase(controller.x, controller.z, axis);
+          for (const lamp of LAMP_ORDER) {
+            const lit =
+              (lamp === 'red' && phase === 'red') || (lamp === 'green' && phase === 'green');
+            const color = COLORS[lamp];
+            this.lensMesh.setColorAt(index, lit ? color.clone().multiplyScalar(2.6) : DIM);
+            this.beamMesh.setColorAt(index, lit ? color : BLACK);
+            this.poolMesh.setColorAt(index, lit ? color : BLACK);
+            index += 1;
+          }
+        }
+      }
+    }
+    for (const mesh of [this.lensMesh, this.beamMesh, this.poolMesh]) {
       if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     }
+  }
+
+  private instanced(
+    geometry: THREE.BufferGeometry,
+    material: THREE.Material,
+    matrices: THREE.Matrix4[],
+    cast: boolean,
+  ): THREE.InstancedMesh {
+    const mesh = new THREE.InstancedMesh(geometry, material, matrices.length);
+    matrices.forEach((matrix, index) => mesh.setMatrixAt(index, matrix));
+    mesh.castShadow = cast;
+    mesh.receiveShadow = true;
+    return mesh;
   }
 }
