@@ -10,7 +10,7 @@ export interface HumanoidRig {
 }
 
 function material(color: number, roughness = 0.92): THREE.MeshStandardMaterial {
-  return new THREE.MeshStandardMaterial({ color, roughness, flatShading: true });
+  return new THREE.MeshStandardMaterial({ color, roughness });
 }
 
 function box(
@@ -29,7 +29,7 @@ function box(
 
 function limb(color: number, length: number, radius: number): THREE.Mesh {
   const mesh = new THREE.Mesh(
-    new THREE.CylinderGeometry(radius * 0.82, radius, length, 7),
+    new THREE.CylinderGeometry(radius * 0.82, radius, length, 12),
     material(color),
   );
   mesh.position.y = -length / 2;
@@ -64,7 +64,7 @@ export function createHumanoid(
   const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.12, 0.19, 8), material(skin));
   neck.position.y = 0.48;
   torso.add(neck);
-  const head = new THREE.Mesh(new THREE.DodecahedronGeometry(0.255, 1), material(skin));
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.255, 18, 14), material(skin));
   head.position.y = 0.73;
   head.scale.set(0.92, 1.08, 0.91);
   head.castShadow = true;
@@ -79,7 +79,7 @@ export function createHumanoid(
   for (let i = 0; i < 11; i += 1) {
     const angle = i * 2.4;
     const curl = new THREE.Mesh(
-      new THREE.SphereGeometry(0.065 + (i % 3) * 0.008, 6, 5),
+      new THREE.SphereGeometry(0.065 + (i % 3) * 0.008, 8, 6),
       material(options.hair ?? 0x302832),
     );
     curl.position.set(Math.cos(angle) * 0.17, 0.91 + (i % 3) * 0.022, Math.sin(angle) * 0.16);

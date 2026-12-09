@@ -1,9 +1,9 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { VehicleDefinition } from '../data/vehicles';
 import type { HumanoidRig } from './humanoid';
 import { buildVehicle, type WheelRig } from './vehicle-model';
 import type { ExhaustEmitterState, ExhaustSmokeSystem } from './exhaust-smoke';
+import { instantiateVehicleModel, loadVehicleTemplate } from './vehicle-model-cache';
 
 const WORLD_UP = new THREE.Vector3(0, 1, 0);
 
@@ -37,6 +37,9 @@ export class VehicleEntity {
   private firstPerson = false;
   private lastThrottle = 0;
   private readonly exhaust: ExhaustEmitterState = { accumulator: 0 };
+  private glbModel: THREE.Group | null = null;
+  private glbPaintable: THREE.MeshStandardMaterial[] = [];
+  private disposed = false;
 
   constructor(definition: VehicleDefinition, position = definition.spawn) {
     this.definition = definition;
@@ -70,57 +73,29 @@ export class VehicleEntity {
       if (object instanceof THREE.Mesh) object.frustumCulled = true;
     });
 
-    if (
-      definition.modelUrl &&
-      typeof window !== 'undefined' &&
-      typeof window.location?.origin === 'string'
-    ) {
-      const loader = new GLTFLoader();
-      const base = (import.meta as { env?: { BASE_URL?: string } }).env?.BASE_URL ?? '/';
-      const url = `${base}${definition.modelUrl}`;
-      loader.load(
-        url,
-        (gltf) => {
-          const model = gltf.scene;
-          // El GLB viene modelado con el morro hacia +Z, pero la física y los modelos
-          // procedurales avanzan hacia -Z: sin este giro el coche "acelera" marcha atrás.
-          model.rotation.y = Math.PI;
-          const box = new THREE.Box3().setFromObject(model);
-          const size = new THREE.Vector3();
-          box.getSize(size);
-          const maxHoriz = Math.max(size.x, size.z, 0.001);
-          const scale = definition.length / maxHoriz;
-          model.scale.setScalar(scale);
-
-          // Recompute bounds after scaling to center X/Z and rest on Y=0
-          const scaledBox = new THREE.Box3().setFromObject(model);
-          const center = new THREE.Vector3();
-          scaledBox.getCenter(center);
-          model.position.set(-center.x, -scaledBox.min.y, -center.z);
-          model.traverse((child) => {
-            if (child instanceof THREE.Mesh) {
-              child.castShadow = true;
-              child.receiveShadow = true;
-              child.frustumCulled = true;
-            }
-          });
-
-          // Replace procedural visual with the loaded GLB model
-          this.visual.clear();
-          this.visual.add(model);
-
-          // Fit driver rig cleanly into the driver's seat facing forward (+Z)
+    if (definition.modelUrl && typeof window !== 'undefined') {
+      loadVehicleTemplate(definition.modelUrl)
+        .then((template) => {
+          if (this.disposed) return;
+          const instance = instantiateVehicleModel(template, definition);
+          // El modelo se cuelga de la raíz (no del LOD procedural): sobrevive a los cambios de nivel.
+          this.glbModel = instance.model;
+          this.glbPaintable = instance.paintable;
+          this.root.add(instance.model);
+          if (definition.id !== 'personal-car') this.applyPaint(this.paint);
+          this.visual.visible = false;
           if (this.driverRig) {
+            this.driverRig.root.removeFromParent();
+            this.root.add(this.driverRig.root);
             this.driverRig.root.position.set(-0.34, 0.42, 0.05);
             this.driverRig.root.rotation.set(0, 0, 0);
             this.driverRig.root.scale.setScalar(0.88);
           }
-        },
-        undefined,
-        () => {
-          // Keep procedural fallback if GLB fails to load
-        },
-      );
+          this.applyPerspectiveVisibility();
+        })
+        .catch(() => {
+          // Sin modelo, el coche conserva el modelo procedural de respaldo.
+        });
     }
   }
 
@@ -156,7 +131,8 @@ export class VehicleEntity {
   }
 
   private applyPerspectiveVisibility(): void {
-    this.visual.visible = !this.firstPerson;
+    this.visual.visible = !this.firstPerson && !this.glbModel;
+    if (this.glbModel) this.glbModel.visible = !this.firstPerson;
     this.cockpit.visible = this.firstPerson;
     if (this.driverRig) this.driverRig.root.visible = this.driverActive && !this.firstPerson;
   }
@@ -292,7 +268,14 @@ export class VehicleEntity {
           material.color.setHex(color);
       }
     });
+    this.applyPaint(color);
     this.paint = color;
+  }
+
+  /** Repinta el modelo GLB (la carrocería de la atlas se tiñe con el color del coche). */
+  private applyPaint(color: number): void {
+    if (this.definition.id === 'personal-car') return;
+    for (const material of this.glbPaintable) material.color.setHex(color);
   }
 
   takeDamage(time: number, amount: number): boolean {
@@ -311,6 +294,7 @@ export class VehicleEntity {
   }
 
   dispose(): void {
+    this.disposed = true;
     const geometries = new Set<THREE.BufferGeometry>();
     const materials = new Set<THREE.Material>();
     this.root.traverse((object) => {

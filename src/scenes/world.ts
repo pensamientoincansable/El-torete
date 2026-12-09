@@ -13,6 +13,19 @@ import { CrowdSystem } from '../entities/crowd';
 import { PolicePursuitSystem } from '../entities/police-pursuit';
 import { createHumanoid } from '../entities/humanoid';
 import { TrafficSystem } from '../entities/traffic';
+import { TrafficSignalSystem } from './traffic-signals';
+import { buildRoundabouts } from './roundabouts';
+import { buildBuildingDetails, type BuildingDetails } from './facades';
+import { createOrganicCrownGeometry } from './world-geometry';
+import {
+  CROSSWALK_OFFSET,
+  ROAD_POSITIONS,
+  ROUNDABOUT_BLOCK,
+  ROUNDABOUTS,
+  RING,
+  isRoundabout,
+  nearRoundabout,
+} from './city-layout';
 import { ExhaustSmokeSystem, type ExhaustEmitterState } from '../entities/exhaust-smoke';
 import { createTrafficCar } from '../entities/vehicle';
 
@@ -47,12 +60,11 @@ interface RainData {
   elapsed: number;
 }
 
-const ROAD_POSITIONS = [-72, -36, 0, 36, 72];
 const CITY_LIMIT = 105;
 const POI_POSITIONS = WORLD_MARKERS.map(({ x, z }) => ({ x, z }));
 
 function standard(color: number, roughness = 0.92): THREE.MeshStandardMaterial {
-  return new THREE.MeshStandardMaterial({ color, roughness, flatShading: true });
+  return new THREE.MeshStandardMaterial({ color, roughness });
 }
 
 function basic(color: number, opacity = 1): THREE.MeshBasicMaterial {
@@ -82,10 +94,13 @@ function addBox(
   return mesh;
 }
 
+/** Copa de árbol con irregularidad orgánica: esfera icosaédrica con ruido radial estable. */
 export class World {
   readonly scene = new THREE.Scene();
   readonly crowd: CrowdSystem;
   readonly traffic: TrafficSystem;
+  private readonly signals = new TrafficSignalSystem();
+  private facadeDetails: BuildingDetails | null = null;
   readonly exhaust = new ExhaustSmokeSystem();
   private readonly pursuit: PolicePursuitSystem;
   private readonly buildingBounds: BuildingRecord[] = [];
@@ -106,6 +121,9 @@ export class World {
   private readonly nightFog = new THREE.Color(0x27263a);
   private buildingMaterials: THREE.MeshStandardMaterial[] = [];
   private lampMaterial: THREE.MeshStandardMaterial | null = null;
+  private readonly follow = new THREE.Vector3();
+  private nightness = 0;
+  private readonly sunOffset = new THREE.Vector3(-40, 62, 26);
 
   constructor(settings: GraphicsSettings) {
     this.settings = settings;
@@ -119,16 +137,19 @@ export class World {
     this.scene.environmentIntensity = 0.72;
     this.sun.position.set(-40, 62, 26);
     this.sun.castShadow = settings.shadows !== 'off';
-    this.sun.shadow.mapSize.set(
-      settings.shadows === 'pcf' ? 1024 : 512,
-      settings.shadows === 'pcf' ? 1024 : 512,
-    );
-    this.sun.shadow.camera.left = -88;
-    this.sun.shadow.camera.right = 88;
-    this.sun.shadow.camera.top = 88;
-    this.sun.shadow.camera.bottom = -88;
-    this.sun.shadow.bias = -0.0004;
+    this.applyShadowSettings(settings);
+    // Cámara de sombra de rango corto que sigue al jugador: sombras nítidas donde se mira.
+    this.sun.shadow.camera.left = -46;
+    this.sun.shadow.camera.right = 46;
+    this.sun.shadow.camera.top = 46;
+    this.sun.shadow.camera.bottom = -46;
+    this.sun.shadow.camera.near = 8;
+    this.sun.shadow.camera.far = 170;
+    this.sun.shadow.bias = -0.00035;
+    this.sun.shadow.normalBias = 0.035;
+    this.sun.shadow.radius = 2.5;
     this.scene.add(this.sun);
+    this.scene.add(this.sun.target);
 
     this.buildGroundAndRoads();
     this.buildCityBlocks();
@@ -137,12 +158,13 @@ export class World {
     this.buildStreetFurniture();
     this.buildMarkers();
 
-    this.traffic = new TrafficSystem();
+    this.scene.add(this.signals.root);
+    this.traffic = new TrafficSystem(this.signals);
     this.scene.add(this.traffic.root);
     this.scene.add(this.exhaust.points);
     this.pursuit = new PolicePursuitSystem();
     this.scene.add(this.pursuit.root);
-    this.crowd = new CrowdSystem();
+    this.crowd = new CrowdSystem(this.signals);
     this.scene.add(this.crowd.root);
     this.setSettings(settings);
     this.rain = this.createRain();
@@ -173,10 +195,31 @@ export class World {
     this.crowd.setDensity(settings.pedestrianDensity);
     if (this.scene.fog instanceof THREE.Fog) this.scene.fog.far = settings.drawDistance;
     this.sun.castShadow = settings.shadows !== 'off';
-    this.sun.shadow.mapSize.set(
-      settings.shadows === 'pcf' ? 1024 : 512,
-      settings.shadows === 'pcf' ? 1024 : 512,
-    );
+    this.applyShadowSettings(settings);
+  }
+
+  private applyShadowSettings(settings: GraphicsSettings): void {
+    const size = settings.shadows === 'pcf' ? 2048 : settings.shadows === 'basic' ? 1024 : 512;
+    if (this.sun.shadow.map && this.sun.shadow.mapSize.x !== size) {
+      this.sun.shadow.map.dispose();
+      this.sun.shadow.map = null;
+    }
+    this.sun.shadow.mapSize.set(size, size);
+  }
+
+  /** Iluminación actual para la capa de post-proceso (dirección hacia el sol, color, noche). */
+  get atmosphere(): {
+    sunDirection: THREE.Vector3;
+    sunColor: THREE.Color;
+    fogColor: THREE.Color;
+    nightness: number;
+  } {
+    return {
+      sunDirection: this.sunOffset.clone(),
+      sunColor: this.sun.color,
+      fogColor: this.scene.fog instanceof THREE.Fog ? this.scene.fog.color : this.dayFog,
+      nightness: this.nightness,
+    };
   }
 
   add(object: THREE.Object3D): void {
@@ -190,11 +233,13 @@ export class World {
     options?: { colliderRadius?: number; onPedestrianKilled?: () => void },
   ): void {
     this.elapsed += delta;
+    this.follow.set(playerPosition.x, 0, playerPosition.z);
+    this.sun.target.position.copy(this.follow);
     this.traffic.update(delta, this.exhaust, playerPosition);
     this.crowd.update(
       delta,
       { x: playerPosition.x, z: playerPosition.z, radius: options?.colliderRadius },
-      (x, z) => this.canMoveTo(x, z, 0.3),
+      (x, z) => this.canWalkTo(x, z),
       options?.onPedestrianKilled,
     );
     this.updateClockAndLighting();
@@ -231,8 +276,17 @@ export class World {
     return nearest;
   }
 
+  /** Los peatones no pisan el anillo ni los bordillos de las rotondas. */
+  canWalkTo(x: number, z: number): boolean {
+    return this.canMoveTo(x, z, 0.3) && !nearRoundabout(x, z, ROUNDABOUT_BLOCK);
+  }
+
   canMoveTo(x: number, z: number, radius = 0.52): boolean {
     if (Math.abs(x) > CITY_LIMIT || z > CITY_LIMIT || z < -100) return false;
+    // La isla central es sólida; el anillo sigue siendo calzada para el jugador.
+    for (const roundabout of ROUNDABOUTS) {
+      if (Math.hypot(x - roundabout.x, z - roundabout.z) < RING.inner + radius) return false;
+    }
     for (const building of this.buildingBounds) {
       const nearestX = Math.max(
         building.x - building.width / 2,
@@ -303,6 +357,7 @@ export class World {
       const mapped = material as THREE.MeshStandardMaterial;
       if (mapped.map) textures.add(mapped.map);
       if (mapped.bumpMap) textures.add(mapped.bumpMap);
+      if (mapped.emissiveMap) textures.add(mapped.emissiveMap);
       material.dispose();
     });
     textures.forEach((texture) => texture.dispose());
@@ -383,19 +438,17 @@ export class World {
     dashMesh.frustumCulled = true;
     this.worldRoot.add(dashMesh);
 
-    const crosswalkTransforms: Array<{ x: number; z: number; yaw: number }> = [];
+    // Pasos de cebra en los 20 cruces con semáforo: bandas sobre cada calle, en el carril de los peatones.
+    const crosswalkBars: Array<{ x: number; z: number; yaw: number }> = [];
     for (const x of ROAD_POSITIONS) {
       for (const z of ROAD_POSITIONS) {
+        if (isRoundabout(x, z)) continue;
         for (const side of [-1, 1]) {
-          for (let stripe = -3; stripe <= 3; stripe += 1) {
-            crosswalkTransforms.push({
-              x: x + side * 6.2 + stripe * 0.48,
-              z,
-              yaw: 0,
-            });
-            crosswalkTransforms.push({
-              x,
-              z: z + side * 6.2 + stripe * 0.48,
+          for (let k = -7; k <= 7; k += 1) {
+            crosswalkBars.push({ x: x + side * CROSSWALK_OFFSET, z: z + k * 0.6, yaw: 0 });
+            crosswalkBars.push({
+              x: x + k * 0.6,
+              z: z + side * CROSSWALK_OFFSET,
               yaw: Math.PI / 2,
             });
           }
@@ -405,9 +458,9 @@ export class World {
     const crosswalks = new THREE.InstancedMesh(
       new THREE.BoxGeometry(2.9, 0.025, 0.28),
       standard(0xd7d3bd),
-      crosswalkTransforms.length,
+      crosswalkBars.length,
     );
-    crosswalkTransforms.forEach((entry, index) => {
+    crosswalkBars.forEach((entry, index) => {
       dashObject.position.set(entry.x, 0.062, entry.z);
       dashObject.rotation.y = entry.yaw;
       dashObject.updateMatrix();
@@ -415,40 +468,16 @@ export class World {
     });
     crosswalks.receiveShadow = true;
     this.worldRoot.add(crosswalks);
+    this.worldRoot.add(crosswalks);
 
-    // La plaza conserva el punto de encuentro, pero con pavimento y fuente más cuidados.
-    addBox(this.worldRoot, [19, 0.13, 19], standard(0xc5b493), [0, 0.055, 0]);
-    for (let line = -8; line <= 8; line += 2) {
-      addBox(this.worldRoot, [0.035, 0.015, 18.4], standard(0xaa9a7d), [line, 0.13, 0]);
-      addBox(this.worldRoot, [18.4, 0.015, 0.035], standard(0xaa9a7d), [0, 0.13, line]);
-    }
-    const fountain = new THREE.Mesh(
-      new THREE.CylinderGeometry(1.25, 1.6, 0.52, 12),
-      standard(0x77716c),
-    );
-    fountain.position.set(2.5, 0.36, -2.4);
-    fountain.castShadow = true;
-    this.worldRoot.add(fountain);
-    const fountainRim = new THREE.Mesh(
-      new THREE.TorusGeometry(1.28, 0.12, 6, 18),
-      standard(0x969087),
-    );
-    fountainRim.rotation.x = Math.PI / 2;
-    fountainRim.position.set(2.5, 0.64, -2.4);
-    this.worldRoot.add(fountainRim);
-    const water = new THREE.Mesh(
-      new THREE.CylinderGeometry(1.08, 1.08, 0.07, 18),
-      new THREE.MeshPhysicalMaterial({
-        color: 0x438d94,
-        roughness: 0.16,
-        metalness: 0.12,
-        clearcoat: 0.8,
-        transparent: true,
-        opacity: 0.88,
-      }),
-    );
-    water.position.set(2.5, 0.63, -2.4);
-    this.worldRoot.add(water);
+    buildRoundabouts(this.worldRoot, {
+      asphalt: roadZMaterial,
+      curb: standard(0x9d947f),
+      grass: standard(0x5b7b48, 0.95),
+      stone: standard(0xa8a195),
+      trunk: standard(0x5a4a3a),
+      foliage: new THREE.MeshStandardMaterial({ color: 0x3f6b3a, roughness: 0.96 }),
+    });
 
     addBox(this.worldRoot, [13, 0.06, 40], roadXMaterial, [0, 0.02, -89]);
     for (let x = -5; x <= 5; x += 2) {
@@ -489,7 +518,9 @@ export class World {
       const facade = makeFacadeTexture(this.settings.textureQuality, variant);
       return new THREE.MeshStandardMaterial({
         map: facade,
-        roughness: 0.94,
+        emissive: 0xffb866,
+        emissiveIntensity: 0,
+        roughness: 0.9,
         metalness: 0.01,
       });
     });
@@ -521,84 +552,10 @@ export class World {
       this.worldRoot.add(buildings);
     }
 
-    const windows: Array<{ x: number; y: number; z: number; yaw: number }> = [];
-    const balconies: Array<{ x: number; y: number; z: number; yaw: number }> = [];
-    for (const [buildingIndex, building] of records.entries()) {
-      for (let y = 2.2; y < building.height - 0.8; y += 2.25) {
-        for (let x = -building.width / 2 + 1.4; x < building.width / 2 - 0.8; x += 2.7) {
-          windows.push({
-            x: building.x + x,
-            y,
-            z: building.z - building.depth / 2 - 0.055,
-            yaw: Math.PI,
-          });
-          windows.push({
-            x: building.x + x,
-            y,
-            z: building.z + building.depth / 2 + 0.055,
-            yaw: 0,
-          });
-          if ((buildingIndex + Math.round(y)) % 7 === 0) {
-            balconies.push({
-              x: building.x + x,
-              y: y - 0.62,
-              z: building.z - building.depth / 2 - 0.35,
-              yaw: 0,
-            });
-          }
-        }
-        for (let z = -building.depth / 2 + 1.5; z < building.depth / 2 - 0.8; z += 2.8) {
-          windows.push({
-            x: building.x - building.width / 2 - 0.055,
-            y,
-            z: building.z + z,
-            yaw: -Math.PI / 2,
-          });
-          windows.push({
-            x: building.x + building.width / 2 + 0.055,
-            y,
-            z: building.z + z,
-            yaw: Math.PI / 2,
-          });
-        }
-      }
-    }
-    const glassMaterial = new THREE.MeshStandardMaterial({
-      color: 0x29434e,
-      roughness: 0.32,
-      metalness: 0.28,
-    });
-    const windowMesh = new THREE.InstancedMesh(
-      new THREE.BoxGeometry(0.9, 0.98, 0.075),
-      glassMaterial,
-      windows.length,
+    this.facadeDetails = buildBuildingDetails(
+      this.worldRoot,
+      records.map((record) => ({ ...record, mode: 'full' as const })),
     );
-    windows.forEach((window, index) => {
-      object.position.set(window.x, window.y, window.z);
-      object.rotation.set(0, window.yaw, 0);
-      object.scale.set(1, 1, 1);
-      object.updateMatrix();
-      windowMesh.setMatrixAt(index, object.matrix);
-    });
-    windowMesh.frustumCulled = true;
-    this.worldRoot.add(windowMesh);
-
-    if (balconies.length) {
-      const balconyMesh = new THREE.InstancedMesh(
-        new THREE.BoxGeometry(1.5, 0.11, 0.75),
-        standard(0x55544f),
-        balconies.length,
-      );
-      balconies.forEach((balcony, index) => {
-        object.position.set(balcony.x, balcony.y, balcony.z);
-        object.rotation.set(0, balcony.yaw, 0);
-        object.updateMatrix();
-        balconyMesh.setMatrixAt(index, object.matrix);
-      });
-      balconyMesh.castShadow = true;
-      balconyMesh.receiveShadow = true;
-      this.worldRoot.add(balconyMesh);
-    }
 
     const rooftop = new THREE.Group();
     for (const [index, building] of records.entries()) {
@@ -727,6 +684,7 @@ export class World {
         const x = index * 24;
         for (const side of [-1, 1]) {
           const z = road + side * 8.3;
+          if (nearRoundabout(x, z, 11)) continue;
           if (Math.hypot(x + 29, z + 20) < 12 || Math.hypot(x + 34, z + 39) < 10) continue;
           treeSpots.push({
             x,
@@ -743,8 +701,8 @@ export class World {
       treeSpots.length,
     );
     const crown = new THREE.InstancedMesh(
-      new THREE.DodecahedronGeometry(1, 1),
-      new THREE.MeshStandardMaterial({ roughness: 0.96, flatShading: true }),
+      createOrganicCrownGeometry(),
+      new THREE.MeshStandardMaterial({ roughness: 0.96 }),
       treeSpots.length,
     );
     const trunkObject = new THREE.Object3D();
@@ -770,7 +728,7 @@ export class World {
     const lampSpots: Array<{ x: number; z: number; yaw: number }> = [];
     for (const road of ROAD_POSITIONS) {
       for (let position = -84; position <= 84; position += 28) {
-        if (Math.hypot(position, road) < 13) continue;
+        if (Math.hypot(position, road) < 13 || nearRoundabout(position, road, 12)) continue;
         lampSpots.push({ x: position, z: road - 6.15, yaw: 0 });
         lampSpots.push({ x: road + 6.15, z: position, yaw: Math.PI / 2 });
       }
@@ -979,9 +937,18 @@ export class World {
     const light = Math.max(0.14, daylight * 1.2);
     this.sun.intensity = light;
     this.sun.color.set(daylight > 0.45 ? 0xffe0b0 : 0x909ac7);
-    this.sun.position.set(-40, 22 + daylight * 48, 30);
+    this.sunOffset.set(-40, 22 + daylight * 48, 30);
+    this.sun.position.set(
+      this.follow.x + this.sunOffset.x,
+      this.sunOffset.y,
+      this.follow.z + this.sunOffset.z,
+    );
     this.ambient.intensity = 0.3 + daylight * 0.82;
     this.scene.environmentIntensity = 0.28 + daylight * 0.5;
+    // Anochecer: las ventanas y farolas se encienden de forma gradual.
+    this.nightness = THREE.MathUtils.clamp(1 - daylight * 1.6, 0, 1);
+    this.facadeDetails?.update(this.nightness * (this.weather === 'rain' ? 1.15 : 1));
+    this.signals.update(this.elapsed, this.nightness);
     if (this.lampMaterial) {
       this.lampMaterial.emissiveIntensity = THREE.MathUtils.clamp(1.15 - daylight * 1.7, 0, 1.15);
       this.lampMaterial.color.set(daylight < 0.3 ? 0xffd594 : 0xe6d4a7);
