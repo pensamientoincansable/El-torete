@@ -242,7 +242,7 @@ export class World {
       (x, z) => this.canWalkTo(x, z),
       options?.onPedestrianKilled,
     );
-    this.updateClockAndLighting();
+    this.updateClockAndLighting(delta);
     this.traffic.setDensity(this.settings.trafficDensity * (this.isNight ? 0.45 : 1));
     this.updateMarkers();
     this.updateRain(delta, playerPosition);
@@ -928,7 +928,7 @@ export class World {
     (this.rain.points.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
   }
 
-  private updateClockAndLighting(): void {
+  private updateClockAndLighting(delta: number): void {
     const totalSeconds = (16 * 3600 + this.elapsed * 60) % 86400;
     this.clockLabel.hours = Math.floor(totalSeconds / 3600);
     this.clockLabel.minutes = Math.floor((totalSeconds % 3600) / 60);
@@ -948,7 +948,7 @@ export class World {
     // Anochecer: las ventanas y farolas se encienden de forma gradual.
     this.nightness = THREE.MathUtils.clamp(1 - daylight * 1.6, 0, 1);
     this.facadeDetails?.update(this.nightness * (this.weather === 'rain' ? 1.15 : 1));
-    this.signals.update(this.elapsed, this.nightness);
+    this.signals.update(delta, this.nightness);
     if (this.lampMaterial) {
       this.lampMaterial.emissiveIntensity = THREE.MathUtils.clamp(1.15 - daylight * 1.7, 0, 1.15);
       this.lampMaterial.color.set(daylight < 0.3 ? 0xffd594 : 0xe6d4a7);
