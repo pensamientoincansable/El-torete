@@ -9,14 +9,18 @@ import type { VehicleDefinition } from '../data/vehicles';
  */
 const templates = new Map<string, Promise<THREE.Group>>();
 
+/** Solo se tiñen materiales de carrocería; cromos, cristales, interiores y luces conservan su color. */
+const BODY_PAINT =
+  /^(?!.*(trim|plastic|glass|verre|lamp|chrome|rim|tire|tyre|pneu|wheel|interior|cuire|engine|badge|mirror|wood|leather|tapis|compteur)).*(main|primary|body|carro|carpaint|paint)/i;
+
 function assetUrl(path: string): string {
   const base = (import.meta as { env?: { BASE_URL?: string } }).env?.BASE_URL ?? '/';
   return `${base}${path}`;
 }
 
 /** Normaliza el modelo a longitud unitaria, apoyado en Y=0 y centrado en X/Z. */
-function normalizeTemplate(model: THREE.Group): THREE.Group {
-  model.rotation.y = Math.PI;
+function normalizeTemplate(model: THREE.Group, yaw: number): THREE.Group {
+  model.rotation.y = yaw;
   const box = new THREE.Box3().setFromObject(model);
   const size = new THREE.Vector3();
   box.getSize(size);
@@ -38,20 +42,21 @@ function normalizeTemplate(model: THREE.Group): THREE.Group {
   return wrapper;
 }
 
-export function loadVehicleTemplate(url: string): Promise<THREE.Group> {
-  let pending = templates.get(url);
+export function loadVehicleTemplate(url: string, yaw = Math.PI): Promise<THREE.Group> {
+  const key = `${url}#${yaw}`;
+  let pending = templates.get(key);
   if (!pending) {
     pending = new Promise<THREE.Group>((resolve, reject) => {
       new GLTFLoader().load(
         assetUrl(url),
-        (gltf) => resolve(normalizeTemplate(gltf.scene)),
+        (gltf) => resolve(normalizeTemplate(gltf.scene, yaw)),
         undefined,
         (error) => reject(error),
       );
     });
     // Un fallo no se cachea: el siguiente coche volverá a intentarlo.
-    pending.catch(() => templates.delete(url));
-    templates.set(url, pending);
+    pending.catch(() => templates.delete(key));
+    templates.set(key, pending);
   }
   return pending;
 }
@@ -77,7 +82,7 @@ export function instantiateVehicleModel(
       const copy = material.clone();
       if (copy instanceof THREE.MeshStandardMaterial) {
         copy.envMapIntensity = 1.1;
-        paintable.push(copy);
+        if (BODY_PAINT.test(copy.name)) paintable.push(copy);
       }
       return copy;
     });

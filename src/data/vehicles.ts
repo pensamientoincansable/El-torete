@@ -14,6 +14,11 @@ export interface VehicleDefinition {
     'sedan' | 'coupe' | 'offroad' | 'sport' | 'super' | 'motorcycle' | 'van' | 'pickup' | 'utility';
   spawn: { x: number; z: number; yaw: number };
   modelUrl?: string;
+  /**
+   * Rotación Y del GLB que deja la parte delantera mirando a -Z (sentido de marcha del juego).
+   * Por defecto π: los modelos con el frente en +Z. Shelby y Vespa tienen el frente en +X.
+   */
+  modelYaw?: number;
 }
 
 export const VEHICLES: VehicleDefinition[] = [
@@ -47,7 +52,8 @@ export const VEHICLES: VehicleDefinition[] = [
     acceleration: 9,
     bodyStyle: 'sedan',
     spawn: { x: -13, z: 3, yaw: Math.PI / 2 },
-    modelUrl: 'models/personal-car.glb',
+    modelUrl: 'models/1992_volkswagen_golf_gti_mk2.glb',
+    modelYaw: Math.PI,
   },
   {
     id: 'rayo-gt',
@@ -63,7 +69,8 @@ export const VEHICLES: VehicleDefinition[] = [
     acceleration: 11,
     bodyStyle: 'coupe',
     spawn: { x: 16, z: 10, yaw: -Math.PI / 2 },
-    modelUrl: 'models/personal-car.glb',
+    modelUrl: 'models/1972_nissan_fairlady_240zg_s30.glb',
+    modelYaw: Math.PI,
   },
   {
     id: 'mastin-4x4',
@@ -95,7 +102,8 @@ export const VEHICLES: VehicleDefinition[] = [
     acceleration: 13,
     bodyStyle: 'sport',
     spawn: { x: 48, z: -4, yaw: -Math.PI / 2 },
-    modelUrl: 'models/personal-car.glb',
+    modelUrl: 'models/hotrod_texture_baked.glb',
+    modelYaw: -Math.PI / 2,
   },
   {
     id: 'fenix-2000',
@@ -111,7 +119,8 @@ export const VEHICLES: VehicleDefinition[] = [
     acceleration: 15,
     bodyStyle: 'super',
     spawn: { x: 72, z: 39, yaw: Math.PI },
-    modelUrl: 'models/personal-car.glb',
+    modelUrl: 'models/shelby_cobra__www.vecarz.com.glb',
+    modelYaw: Math.PI / 2,
   },
   {
     id: 'avispa-125',
@@ -127,6 +136,8 @@ export const VEHICLES: VehicleDefinition[] = [
     acceleration: 14,
     bodyStyle: 'motorcycle',
     spawn: { x: -1, z: -15, yaw: Math.PI },
+    modelUrl: 'models/vespa.glb',
+    modelYaw: Math.PI / 2,
   },
   {
     id: 'cartero',

@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import process from 'node:process';
 import { Buffer } from 'node:buffer';
@@ -201,6 +203,9 @@ car.dispose();
 const world = new World({ ...DEFAULT_SETTINGS, trafficDensity: 0, pedestrianDensity: 0 });
 assert.ok(world.canMoveTo(-34, -39, 0.38), 'the new story spawn is not inside a building');
 for (const definition of VEHICLES) {
+  if (definition.modelUrl) {
+    assert.ok(existsSync(join('public', definition.modelUrl)), `${definition.id} model file is missing`);
+  }
   assert.ok(
     world.canMoveTo(definition.spawn.x, definition.spawn.z, 1),
     `${definition.id} spawn is blocked`,
