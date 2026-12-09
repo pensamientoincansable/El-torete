@@ -1206,8 +1206,60 @@ export class GameScene {
           });
         },
       },
+      {
+        label: this.i18n.t('service.changeCar'),
+        action: () => this.openCarSwap(vehicle),
+      },
       { label: this.i18n.t('service.exitVehicle'), action: () => this.exitVehicle() },
     ]);
+  }
+
+  /** Coches robados que ya están en el garaje y se pueden sacar desde el taller. */
+  private openCarSwap(current: VehicleEntity): void {
+    const others = this.vehicles.filter(
+      (other) =>
+        other !== current &&
+        this.save.vehicleStatus[other.definition.id] === 'stolen' &&
+        this.save.garage.some((entry) => entry.vehicleId === other.definition.id),
+    );
+    if (others.length === 0) {
+      this.hud.showToast(this.i18n.t('service.noOtherCar'));
+      return;
+    }
+    this.hud.showChoices(this.i18n.t('service.changeCar'), this.i18n.t('service.pickCar'), [
+      ...others.map((other) => ({
+        label: this.i18n.t(other.definition.nameKey),
+        action: () => this.swapVehicle(current, other),
+      })),
+      { label: this.i18n.t('service.back'), action: () => this.openVehicleService('workshop') },
+    ]);
+  }
+
+  /** El coche actual queda aparcado a un lado del taller y el elegido ocupa su sitio. */
+  private swapVehicle(current: VehicleEntity, next: VehicleEntity): void {
+    if (Math.abs(current.speed) > 1) {
+      this.hud.showToast(this.i18n.t('service.stop'));
+      return;
+    }
+    this.syncGarageCondition();
+    const x = current.position.x;
+    const z = current.position.z;
+    const yaw = current.yaw;
+    // Lado derecho del coche respecto a su sentido de marcha (forward = (-sin yaw, -cos yaw)).
+    const parkX = x + Math.cos(yaw) * 3.4;
+    const parkZ = z - Math.sin(yaw) * 3.4;
+    current.setDriverActive(false);
+    current.speed = 0;
+    current.position.set(parkX, 0, parkZ);
+    current.setYaw(yaw);
+    this.save.vehiclePositions[current.definition.id] = { x: parkX, z: parkZ, yaw };
+    this.activeVehicle = null;
+    next.position.set(x, 0, z);
+    next.setYaw(yaw);
+    next.speed = 0;
+    delete this.save.vehiclePositions[next.definition.id];
+    this.enterStolenVehicle(next);
+    this.hud.showToast(this.i18n.t('service.swapped'));
   }
 
   private openRobbery(id: 'bank' | 'jewelry'): void {
