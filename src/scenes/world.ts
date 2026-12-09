@@ -28,6 +28,7 @@ import {
 } from './city-layout';
 import { ExhaustSmokeSystem, type ExhaustEmitterState } from '../entities/exhaust-smoke';
 import { createTrafficCar } from '../entities/vehicle';
+import { DriftTrack, buildDriftTrack, buildEastFence } from './drift-track';
 
 interface BuildingRecord {
   x: number;
@@ -61,6 +62,8 @@ interface RainData {
 }
 
 const CITY_LIMIT = 105;
+/** Borde este de la ciudad: más allá solo se puede circular por el circuito de derrape. */
+const CITY_EAST_EDGE = 84;
 const POI_POSITIONS = WORLD_MARKERS.map(({ x, z }) => ({ x, z }));
 
 function standard(color: number, roughness = 0.92): THREE.MeshStandardMaterial {
@@ -100,6 +103,7 @@ export class World {
   readonly crowd: CrowdSystem;
   readonly traffic: TrafficSystem;
   private readonly signals = new TrafficSignalSystem();
+  readonly driftTrack = new DriftTrack();
   private facadeDetails: BuildingDetails | null = null;
   readonly exhaust = new ExhaustSmokeSystem();
   private readonly pursuit: PolicePursuitSystem;
@@ -242,7 +246,7 @@ export class World {
       (x, z) => this.canWalkTo(x, z),
       options?.onPedestrianKilled,
     );
-    this.updateClockAndLighting();
+    this.updateClockAndLighting(delta);
     this.traffic.setDensity(this.settings.trafficDensity * (this.isNight ? 0.45 : 1));
     this.updateMarkers();
     this.updateRain(delta, playerPosition);
@@ -282,7 +286,9 @@ export class World {
   }
 
   canMoveTo(x: number, z: number, radius = 0.52): boolean {
-    if (Math.abs(x) > CITY_LIMIT || z > CITY_LIMIT || z < -100) return false;
+    if (x < -CITY_LIMIT || z > CITY_LIMIT || z < -100) return false;
+    // Al este de la ciudad solo hay calzada del circuito de derrape.
+    if (x > CITY_EAST_EDGE && !this.driftTrack.contains(x, z, radius)) return false;
     // La isla central es sólida; el anillo sigue siendo calzada para el jugador.
     for (const roundabout of ROUNDABOUTS) {
       if (Math.hypot(x - roundabout.x, z - roundabout.z) < RING.inner + radius) return false;
@@ -374,6 +380,14 @@ export class World {
     ground.position.set(0, -0.08, 0);
     ground.receiveShadow = true;
     this.worldRoot.add(ground);
+    // Ampliación del terreno hacia el este para el circuito de derrape (x 116 a 160).
+    const eastGround = new THREE.Mesh(new THREE.PlaneGeometry(44, 232), groundMaterial);
+    eastGround.rotation.x = -Math.PI / 2;
+    eastGround.position.set(138, -0.08, 0);
+    eastGround.receiveShadow = true;
+    this.worldRoot.add(eastGround);
+    this.worldRoot.add(buildDriftTrack(this.driftTrack));
+    this.worldRoot.add(buildEastFence(CITY_EAST_EDGE));
 
     const roadXMaterial = standard(0xffffff);
     roadXMaterial.map = makeAsphaltTexture(this.settings.textureQuality, true);
@@ -928,7 +942,7 @@ export class World {
     (this.rain.points.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
   }
 
-  private updateClockAndLighting(): void {
+  private updateClockAndLighting(delta: number): void {
     const totalSeconds = (16 * 3600 + this.elapsed * 60) % 86400;
     this.clockLabel.hours = Math.floor(totalSeconds / 3600);
     this.clockLabel.minutes = Math.floor((totalSeconds % 3600) / 60);
@@ -948,7 +962,7 @@ export class World {
     // Anochecer: las ventanas y farolas se encienden de forma gradual.
     this.nightness = THREE.MathUtils.clamp(1 - daylight * 1.6, 0, 1);
     this.facadeDetails?.update(this.nightness * (this.weather === 'rain' ? 1.15 : 1));
-    this.signals.update(this.elapsed, this.nightness);
+    this.signals.update(delta, this.nightness);
     if (this.lampMaterial) {
       this.lampMaterial.emissiveIntensity = THREE.MathUtils.clamp(1.15 - daylight * 1.7, 0, 1.15);
       this.lampMaterial.color.set(daylight < 0.3 ? 0xffd594 : 0xe6d4a7);
