@@ -1005,6 +1005,12 @@ export class GameScene {
       return;
     }
     vehicle.setDriverActive(false);
+    if (vehicle.definition.drift) {
+      const spawn = vehicle.definition.spawn;
+      vehicle.position.set(spawn.x, 0, spawn.z);
+      vehicle.setYaw(spawn.yaw);
+      delete this.save.vehiclePositions[vehicle.definition.id];
+    }
     this.activeVehicle = null;
     this.cameraYaw = vehicle.yaw;
     this.lastManualCameraAt = -10;
@@ -1493,7 +1499,10 @@ export class GameScene {
         vehicle.setPaint(details.paint);
         vehicle.tuned = details.tuned;
       }
-      const storedPosition = this.save.vehiclePositions?.[definition.id];
+      // El coche de derrape siempre vuelve al inicio del circuito cuando no lo conduce nadie.
+      const storedPosition = definition.drift
+        ? undefined
+        : this.save.vehiclePositions?.[definition.id];
       if (storedPosition && status !== 'sold') {
         vehicle.position.set(storedPosition.x, 0, storedPosition.z);
         vehicle.setYaw(storedPosition.yaw);

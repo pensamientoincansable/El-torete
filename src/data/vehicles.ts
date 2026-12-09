@@ -19,6 +19,11 @@ export interface VehicleDefinition {
    * Por defecto π: los modelos con el frente en +Z. Shelby y Vespa tienen el frente en +X.
    */
   modelYaw?: number;
+  /**
+   * Coche de derrape: el sentido de marcha sigue al morro con retardo (menos agarre)
+   * y el freno de mano frena menos. Sin este campo el coche no desliza.
+   */
+  drift?: { grip: number; handbrakeDecel: number };
 }
 
 export const VEHICLES: VehicleDefinition[] = [
@@ -68,7 +73,8 @@ export const VEHICLES: VehicleDefinition[] = [
     maxSpeed: 24,
     acceleration: 11,
     bodyStyle: 'coupe',
-    spawn: { x: 16, z: 10, yaw: -Math.PI / 2 },
+    spawn: { x: 88, z: -72, yaw: -Math.PI / 2 },
+    drift: { grip: 4.2, handbrakeDecel: 2.6 },
     modelUrl: 'models/1972_nissan_fairlady_240zg_s30.glb',
     modelYaw: Math.PI,
   },

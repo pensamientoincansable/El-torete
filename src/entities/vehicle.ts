@@ -28,6 +28,8 @@ export class VehicleEntity {
   tuned = false;
   paint: number;
   private steering = 0;
+  /** Sentido real del movimiento; en coches de derrape puede ir por detrás del morro. */
+  private travelYaw = 0;
   private bodyRoll = 0;
   private bodyPitch = 0;
   private elapsed = 0;
@@ -113,6 +115,7 @@ export class VehicleEntity {
 
   setYaw(yaw: number): void {
     this.root.rotation.y = yaw;
+    this.travelYaw = yaw;
   }
 
   setDriverActive(active: boolean): void {
@@ -185,7 +188,8 @@ export class VehicleEntity {
       this.speed = Math.sign(this.speed) * Math.max(0, next);
     }
     if (handbrake) {
-      const next = Math.abs(this.speed) - 6.4 * delta;
+      const decel = this.definition.drift?.handbrakeDecel ?? 6.4;
+      const next = Math.abs(this.speed) - decel * delta;
       this.speed = Math.sign(this.speed) * Math.max(0, next);
     }
     this.speed = THREE.MathUtils.clamp(this.speed, -maximum * 0.38, maximum);
@@ -200,8 +204,17 @@ export class VehicleEntity {
         (this.speed / wheelBase) * Math.tan(steerAngle) * (handbrake ? 1.12 : 1) * delta;
     }
 
-    const forwardX = -Math.sin(this.root.rotation.y);
-    const forwardZ = -Math.cos(this.root.rotation.y);
+    const drift = this.definition.drift;
+    if (!drift) {
+      this.travelYaw = this.root.rotation.y;
+    } else {
+      // El sentido de marcha sigue al morro con retardo: a más agarre, menos deslizamiento.
+      const grip = handbrake ? drift.grip * 0.35 : drift.grip;
+      const lag = wrapAngle(this.root.rotation.y - this.travelYaw);
+      this.travelYaw = wrapAngle(this.travelYaw + lag * Math.min(1, grip * delta));
+    }
+    const forwardX = -Math.sin(this.travelYaw);
+    const forwardZ = -Math.cos(this.travelYaw);
     const beforeX = this.root.position.x;
     const beforeZ = this.root.position.z;
     const nextX = this.root.position.x + forwardX * this.speed * delta;
@@ -310,4 +323,8 @@ export class VehicleEntity {
 
 export function createTrafficCar(definition: VehicleDefinition): THREE.Group {
   return buildVehicle(definition, false).group;
+}
+
+function wrapAngle(angle: number): number {
+  return Math.atan2(Math.sin(angle), Math.cos(angle));
 }
