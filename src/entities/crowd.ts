@@ -1,5 +1,10 @@
 import * as THREE from 'three';
 import { soundFX } from '../core/sound';
+import { CROSSWALK_OFFSET, ROAD_POSITIONS, isRoundabout } from '../scenes/city-layout';
+import type { TrafficSignalSystem } from '../scenes/traffic-signals';
+
+/** Distancia a la que el peatón empieza a esperar antes de la banda de cebra. */
+const WAIT_DISTANCE = 2.6;
 
 interface PedestrianAgent {
   x: number;
@@ -38,7 +43,7 @@ export class CrowdSystem {
   private readonly axisY = new THREE.Vector3(0, 1, 0);
   private readonly axisX = new THREE.Vector3(1, 0, 0);
 
-  constructor() {
+  constructor(private readonly signals: TrafficSignalSystem) {
     const skin = new THREE.MeshStandardMaterial({
       color: 0xc88e6e,
       roughness: 0.95,
@@ -132,6 +137,8 @@ export class CrowdSystem {
       }
       const nextX = agent.x + (agent.axis === 'x' ? agent.direction * agent.speed * delta : 0);
       const nextZ = agent.z + (agent.axis === 'z' ? agent.direction * agent.speed * delta : 0);
+      // Semáforo: el peatón espera en la acera si la calle que va a cruzar tiene tráfico en movimiento.
+      if (this.mustWaitAtSignal(agent)) continue;
       if (Math.abs(nextX) > 84 || Math.abs(nextZ) > 84 || !canMoveTo(nextX, nextZ)) {
         agent.direction = agent.direction === 1 ? -1 : 1;
       } else {
@@ -140,6 +147,30 @@ export class CrowdSystem {
       }
     }
     this.updateMatrices();
+  }
+
+  /**
+   * Un peatón que camina por una acera cruza la calle transversal en el siguiente cruce.
+   * Solo puede cruzar cuando el semáforo de los vehículos de esa calle está en rojo.
+   * Las rotondas no tienen paso de cebra, así que nunca son cruces con espera.
+   */
+  private mustWaitAtSignal(agent: PedestrianAgent): boolean {
+    const alongTrack = agent.axis === 'z' ? agent.z : agent.x;
+    const side = agent.axis === 'z' ? agent.x : agent.z;
+    const road = ROAD_POSITIONS.reduce((best, line) =>
+      Math.abs(line - side) < Math.abs(best - side) ? line : best,
+    );
+    // Solo caminan por las aceras de la calle (a CROSSWALK_OFFSET del eje).
+    if (Math.abs(Math.abs(side - road) - CROSSWALK_OFFSET) > 0.6) return false;
+    for (const crossing of ROAD_POSITIONS) {
+      if (agent.axis === 'z' ? isRoundabout(road, crossing) : isRoundabout(crossing, road))
+        continue;
+      const distance = (crossing - alongTrack) * agent.direction;
+      if (distance <= 0 || distance > WAIT_DISTANCE) continue;
+      const crossedAxis = agent.axis === 'z' ? 'x' : 'z';
+      if (this.signals.phase(crossedAxis) !== 'red') return true;
+    }
+    return false;
   }
 
   private initializeAgents(): void {
