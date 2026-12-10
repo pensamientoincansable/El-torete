@@ -1,0 +1,114 @@
+/**
+ * Reparto de la vegetación sobre el plano de la ciudad (lógica pura, sin Three.js).
+ *
+ * Reglas de colocación:
+ *  - Cada copia va en la acera, a `TREE_CURB_OFFSET` del eje de la calle (la calzada es ±4,75
+ *    y la acera va de 4,95 a 7,65). Se exige además que el tronco y el hueco mínimo de la copa
+ *    queden fuera de la calzada, así que ningún árbol invade la carretera.
+ *  - Se descartan cruces, rotondas, puntos de servicio, el circuito de derrape, las parcelas
+ *    con edificio y las copias demasiado juntas entre sí.
+ *  - Fuera del casco urbano se plantan manchas de arbolado en las franjas exteriores, también
+ *    fuera de cualquier calzada.
+ */
+
+import { ROAD_HALF, ROAD_POSITIONS, ROUNDABOUT_BLOCK, nearRoundabout } from './city-layout';
+import { SERVICE_POINTS } from './city-plan';
+import { TREE_MIN_GAP, type TreeSpot } from './trees';
+
+/** Distancia del eje de la calle a la fila de árboles de la acera (calzada: ±4,75). */
+export const TREE_CURB_OFFSET = 6.25;
+/** Separación entre árboles consecutivos de la misma acera (m). */
+const TREE_SPACING = 13.5;
+/** Holgura mínima entre el tronco y el borde de la calzada (m). */
+const ROAD_MARGIN = 0.7;
+/** Colores de copa: verdes de barrio con alguna copia más dorada. */
+const TREE_TINTS = [0xffffff, 0xf2f7e8, 0xe6f0c8, 0xffe9c4, 0xdfe9d2] as const;
+/** Alturas de calle (el modelo mide 27,46 m): de 5,5 a 7,7 m. */
+const TREE_SCALES = [0.2, 0.235, 0.26, 0.28] as const;
+/** Límite del mapa (idéntico al de `World.canMoveTo`). */
+const CITY_LIMIT = 105;
+/** Borde este de la ciudad: a partir de aquí solo está el circuito de derrape. */
+const CITY_EAST_EDGE = 84;
+/** Fila exterior de árboles (paralela a las calles de los extremos). */
+const OUTER_ROW = 99;
+
+export interface TreeRegion {
+  /** Rectángulos sólidos donde no se puede plantar (edificios, vallas, negocios). */
+  blocked: ReadonlyArray<{ x: number; z: number; width: number; depth: number }>;
+  /** El circuito de derrape y su grava. */
+  driftContains(x: number, z: number, radius: number): boolean;
+}
+
+function insideRect(
+  x: number,
+  z: number,
+  radius: number,
+  rect: { x: number; z: number; width: number; depth: number },
+): boolean {
+  const nearestX = Math.max(rect.x - rect.width / 2, Math.min(x, rect.x + rect.width / 2));
+  const nearestZ = Math.max(rect.z - rect.depth / 2, Math.min(z, rect.z + rect.depth / 2));
+  return Math.hypot(x - nearestX, z - nearestZ) < radius;
+}
+
+function insideRoad(x: number, z: number, margin: number): boolean {
+  return (
+    ROAD_POSITIONS.some((road) => Math.abs(x - road) < ROAD_HALF + margin) ||
+    ROAD_POSITIONS.some((road) => Math.abs(z - road) < ROAD_HALF + margin)
+  );
+}
+
+/**
+ * Calcula todas las posiciones de árbol. La escala y la variedad salen de la semilla, de modo
+ * que el reparto es determinista (la misma ciudad en cada partida).
+ */
+export function planTreeSpots(region: TreeRegion): TreeSpot[] {
+  const spots: TreeSpot[] = [];
+  const serviceSpots = Object.values(SERVICE_POINTS);
+  let seed = 1;
+
+  const tryAdd = (x: number, z: number): void => {
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+    const noise = (seed % 1000) / 1000;
+    if (Math.abs(x) > CITY_LIMIT - 4 || Math.abs(z) > CITY_LIMIT - 2) return;
+    if (x > CITY_EAST_EDGE - 4) return;
+    if (nearRoundabout(x, z, ROUNDABOUT_BLOCK + 2.5)) return;
+    if (serviceSpots.some((spot) => Math.hypot(x - spot.x, z - spot.z) < 3.8)) return;
+    if (region.driftContains(x, z, 1.5)) return;
+
+    const scale = TREE_SCALES[Math.floor(noise * TREE_SCALES.length) % TREE_SCALES.length];
+    const spot: TreeSpot = {
+      x,
+      z,
+      scale,
+      yaw: noise * Math.PI * 2,
+      tint: TREE_TINTS[Math.floor((seed >> 3) % TREE_TINTS.length)],
+      seed: (seed >> 5) % 997 / 997,
+    };
+
+    // El tronco debe quedar fuera de la calzada; la copa sí puede volar sobre el asfalto.
+    if (insideRoad(x, z, ROAD_MARGIN)) return;
+    // Y no pueden tocar fachadas ni mobiliario sólido.
+    if (region.blocked.some((rect) => insideRect(x, z, 0.85, rect))) return;
+    if (spots.some((other) => Math.hypot(other.x - x, other.z - z) < TREE_MIN_GAP)) return;
+    spots.push(spot);
+  };
+
+  // Filas de árboles en las dos aceras de cada calle.
+  for (const road of ROAD_POSITIONS) {
+    for (let along = -OUTER_ROW; along <= OUTER_ROW; along += TREE_SPACING) {
+      for (const side of [-1, 1]) {
+        const offset = road + side * TREE_CURB_OFFSET;
+        tryAdd(along, offset);
+        tryAdd(offset, along);
+      }
+    }
+  }
+
+  // Manchas de arbolado en las franjas exteriores (norte y sur), fuera de la red de calles.
+  for (let along = -90; along <= 78; along += 11) {
+    tryAdd(along, -OUTER_ROW + 3);
+    tryAdd(along + 4.5, OUTER_ROW - 3);
+  }
+
+  return spots;
+}

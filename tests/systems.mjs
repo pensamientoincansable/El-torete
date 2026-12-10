@@ -7,6 +7,16 @@ import console from 'node:console';
 import { setTimeout } from 'node:timers';
 import { build } from 'esbuild';
 
+// Node no trae `ProgressEvent`; three lo usa al informar del progreso de una descarga.
+globalThis.ProgressEvent ??= class ProgressEvent {
+  constructor(type, init = {}) {
+    this.type = type;
+    this.lengthComputable = Boolean(init.lengthComputable);
+    this.loaded = init.loaded ?? 0;
+    this.total = init.total ?? 0;
+  }
+};
+
 const result = await build({
   stdin: {
     contents: `export { SaveManager, SaveStorageError } from './src/core/save.ts';
@@ -21,7 +31,10 @@ const result = await build({
       export { VEHICLES } from './src/data/vehicles.ts';
       export { ReputationSystem } from './src/systems/reputation.ts';
       export { EconomySystem } from './src/systems/economy.ts';
-      export { MissionSystem } from './src/systems/mission-system.ts';`,
+      export { MissionSystem } from './src/systems/mission-system.ts';
+      export { planTreeSpots } from './src/scenes/tree-plan.ts';
+      export { SKY_DAY_ORDER } from './src/scenes/sky-dome.ts';
+      export { ROAD_HALF, ROAD_POSITIONS, ROUNDABOUTS } from './src/scenes/city-layout.ts';`,
     resolveDir: process.cwd(),
     loader: 'ts',
   },
@@ -29,6 +42,8 @@ const result = await build({
   platform: 'node',
   format: 'esm',
   write: false,
+  // Los assets de Vite (`?url`) se resuelven como texto para poder probar en Node.
+  loader: { '.glb': 'dataurl' },
 });
 const {
   SaveManager,
@@ -46,6 +61,11 @@ const {
   ReputationSystem,
   EconomySystem,
   MissionSystem,
+  planTreeSpots,
+  SKY_DAY_ORDER,
+  ROAD_HALF,
+  ROAD_POSITIONS,
+  ROUNDABOUTS,
 } = await import(
   `data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString('base64')}`
 );
@@ -329,6 +349,48 @@ scene.crateHeld = false;
 scene.crate = { position: { distanceTo: () => 100 } };
 scene.interact();
 assert.equal(dialogTitle, 'npc.bank');
+
+// --- árboles instanciados: fuera de las carreteras y sin invadir parcelas ----------------
+const treeSpots = planTreeSpots({
+  blocked: [],
+  driftContains: () => false,
+});
+assert.ok(treeSpots.length > 40, `se esperan muchos árboles, hay ${treeSpots.length}`);
+for (const spot of treeSpots) {
+  assert.ok(
+    ROAD_POSITIONS.every((road) => Math.abs(spot.x - road) >= ROAD_HALF),
+    `árbol sobre la calzada en x=${spot.x}, z=${spot.z}`,
+  );
+  assert.ok(
+    ROAD_POSITIONS.every((road) => Math.abs(spot.z - road) >= ROAD_HALF),
+    `árbol sobre la calzada en x=${spot.x}, z=${spot.z}`,
+  );
+  for (const roundabout of ROUNDABOUTS) {
+    assert.ok(
+      Math.hypot(spot.x - roundabout.x, spot.z - roundabout.z) > 8.2,
+      'árbol dentro de una rotonda',
+    );
+  }
+  assert.ok(spot.scale > 0.15 && spot.scale < 0.4, 'escala de árbol fuera de rango');
+}
+// Las copias no se solapan entre sí.
+for (let i = 0; i < treeSpots.length; i += 1) {
+  for (let j = i + 1; j < treeSpots.length; j += 1) {
+    const distance = Math.hypot(
+      treeSpots[i].x - treeSpots[j].x,
+      treeSpots[i].z - treeSpots[j].z,
+    );
+    assert.ok(distance >= 2.6, `dos árboles a ${distance.toFixed(2)} m`);
+  }
+}
+
+// --- ciclo del cielo: las 25 panorámicas se usan una sola vez --------------------------
+assert.equal(SKY_DAY_ORDER.length, 25);
+assert.deepEqual(
+  [...SKY_DAY_ORDER].sort((a, b) => a - b),
+  Array.from({ length: 25 }, (_, index) => index + 1),
+  'el orden del cielo debe recorrer las 25 imágenes sin repetir',
+);
 
 world.dispose();
 driver.dispose();

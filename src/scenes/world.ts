@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { logger } from '../core/logger';
 import type { GraphicsSettings } from '../core/types';
 import {
   makeAsphaltTexture,
@@ -15,7 +16,6 @@ import { TrafficSystem } from '../entities/traffic';
 import { TrafficSignalSystem } from './traffic-signals';
 import { buildRoundabouts } from './roundabouts';
 import { buildBuildingDetails, type BuildingDetails } from './facades';
-import { createOrganicCrownGeometry } from './world-geometry';
 import {
   CROSSWALK_OFFSET,
   ROAD_POSITIONS,
@@ -31,12 +31,18 @@ import { DriftTrack, buildDriftTrack, buildEastFence } from './drift-track';
 import {
   BUILD_LINE,
   SERVICE_POINTS,
-  SIDEWALK_CENTER,
   fillerBuildings,
   type BuildingRecord,
 } from './city-plan';
 import { buildBusinesses, type SolidBox } from './city-businesses';
 import { SkyDome } from './sky-dome';
+import { planTreeSpots } from './tree-plan';
+import {
+  loadTreeTemplate,
+  plantTrees,
+  treeTrunkRadius,
+  type PlantedTrees,
+} from './trees';
 
 /** Velocidad del reloj: 1 = tiempo real; 360 = 1 minuto real son 6 horas de juego. */
 export const TIME_SCALE_MIN = 1;
@@ -44,6 +50,7 @@ export const TIME_SCALE_MAX = 360;
 export const TIME_SCALE_DEFAULT = 60;
 /** Hora de inicio de cada partida. */
 const START_HOUR = 16;
+
 
 interface MarkerVisual {
   definition: WorldMarkerDefinition;
@@ -127,6 +134,8 @@ export class World {
   private settings: GraphicsSettings;
   private activeMarker = 'mechanic';
   private readonly sky = new SkyDome();
+  private plantedTrees: PlantedTrees | null = null;
+  private treesDisposed = false;
   private gameSeconds = START_HOUR * 3600;
   private timeScale = TIME_SCALE_DEFAULT;
   private readonly dayFog = new THREE.Color(0xb6c3b3);
@@ -134,6 +143,8 @@ export class World {
   private buildingMaterials: THREE.MeshStandardMaterial[] = [];
   private lampMaterial: THREE.MeshStandardMaterial | null = null;
   private readonly follow = new THREE.Vector3();
+  /** Posición de la cámara del juego, actualizada desde la escena (para la cúpula del cielo). */
+  private readonly viewPosition = new THREE.Vector3();
   private nightness = 0;
   private readonly sunOffset = new THREE.Vector3(-40, 62, 26);
 
@@ -168,6 +179,7 @@ export class World {
     this.buildCityBlocks();
     this.buildLandmarks();
     this.buildVegetation();
+    void this.loadTrees();
     this.buildStreetFurniture();
     this.buildMarkers();
 
@@ -180,6 +192,7 @@ export class World {
     this.crowd = new CrowdSystem(this.signals);
     this.scene.add(this.crowd.root);
     this.setSettings(settings);
+    this.sky.preload(START_HOUR);
     this.rain = this.createRain();
     this.scene.add(this.rain.points);
     this.createPoliceCars();
@@ -244,6 +257,11 @@ export class World {
     };
   }
 
+  /** La escena informa de la posición de la cámara para centrar la cúpula del cielo. */
+  setViewPosition(position: THREE.Vector3): void {
+    this.viewPosition.copy(position);
+  }
+
   add(object: THREE.Object3D): void {
     this.scene.add(object);
   }
@@ -265,6 +283,7 @@ export class World {
       options?.onPedestrianKilled,
     );
     this.updateClockAndLighting(delta);
+    this.plantedTrees?.update(playerPosition);
     this.traffic.setDensity(this.settings.trafficDensity * (this.isNight ? 0.45 : 1));
     this.updateMarkers();
     this.updateRain(delta, playerPosition);
@@ -372,7 +391,10 @@ export class World {
   }
 
   dispose(): void {
+    this.treesDisposed = true;
     this.sky.dispose();
+    this.plantedTrees?.dispose();
+    this.plantedTrees = null;
     const geometries = new Set<THREE.BufferGeometry>();
     const materials = new Set<THREE.Material>();
     this.scene.traverse((object) => {
@@ -598,60 +620,36 @@ export class World {
     this.solidBounds.push(...businesses.solids);
   }
 
-  private buildVegetation(): void {
-    const treeSpots: Array<{ x: number; z: number; scale: number; tint: number }> = [];
-    const serviceSpots = Object.values(SERVICE_POINTS);
-    const nearService = (x: number, z: number): boolean =>
-      serviceSpots.some((spot) => Math.hypot(x - spot.x, z - spot.z) < 3);
-    const crossesRoad = (value: number): boolean =>
-      ROAD_POSITIONS.some((road) => Math.abs(value - road) < BUILD_LINE + 0.5);
-    const addSpot = (x: number, z: number, index: number): void => {
-      if (crossesRoad(x) || crossesRoad(z)) return;
-      if (nearRoundabout(x, z, 11) || nearService(x, z)) return;
-      treeSpots.push({
-        x,
-        z,
-        scale: 0.75 + ((index + 5) % 4) * 0.12,
-        tint: 0x4a7454 + ((index + 3) % 3) * 0x080800,
+  /**
+   * Carga el modelo de árbol y planta las copias instanciadas. Si el GLB no se puede cargar
+   * (por ejemplo, sin red), la ciudad sigue funcionando sin vegetación.
+   */
+  private async loadTrees(): Promise<void> {
+    try {
+      const template = await loadTreeTemplate();
+      if (this.treesDisposed) return;
+      const spots = planTreeSpots({
+        blocked: [...this.buildingBounds, ...this.solidBounds],
+        driftContains: (x, z, radius) => this.driftTrack.contains(x, z, radius),
       });
-    };
-    for (const road of ROAD_POSITIONS) {
-      for (let index = -3; index <= 3; index += 1) {
-        const along = index * 24;
-        for (const side of [-1, 1]) {
-          // Aceras de las calles horizontales (eje Z fijo) y verticales (eje X fijo).
-          addSpot(along, road + side * SIDEWALK_CENTER, index);
-          addSpot(road + side * SIDEWALK_CENTER, along, index);
-        }
+      this.treeBounds.length = 0;
+      for (const spot of spots) {
+        this.treeBounds.push({
+          x: spot.x,
+          z: spot.z,
+          radius: treeTrunkRadius(spot, template),
+        });
       }
+      this.plantedTrees = plantTrees(this.worldRoot, template, spots);
+      this.plantedTrees.update(this.follow);
+    } catch (error) {
+      logger.warn('No se pudieron cargar los árboles; se continúa sin vegetación.', error);
     }
-    const trunk = new THREE.InstancedMesh(
-      new THREE.CylinderGeometry(0.18, 0.24, 1.55, 6),
-      standard(0x68503a),
-      treeSpots.length,
-    );
-    const crown = new THREE.InstancedMesh(
-      createOrganicCrownGeometry(),
-      new THREE.MeshStandardMaterial({ roughness: 0.96 }),
-      treeSpots.length,
-    );
-    const trunkObject = new THREE.Object3D();
-    const crownObject = new THREE.Object3D();
-    treeSpots.forEach((spot, index) => {
-      this.treeBounds.push({ x: spot.x, z: spot.z, radius: 0.34 * spot.scale });
-      trunkObject.position.set(spot.x, 0.78 * spot.scale, spot.z);
-      trunkObject.scale.set(spot.scale, spot.scale, spot.scale);
-      trunkObject.updateMatrix();
-      trunk.setMatrixAt(index, trunkObject.matrix);
-      crownObject.position.set(spot.x, 2.25 * spot.scale, spot.z);
-      crownObject.scale.set(1.35 * spot.scale, 1.55 * spot.scale, 1.35 * spot.scale);
-      crownObject.updateMatrix();
-      crown.setMatrixAt(index, crownObject.matrix);
-      crown.setColorAt(index, new THREE.Color(spot.tint));
-    });
-    trunk.frustumCulled = true;
-    crown.frustumCulled = true;
-    this.worldRoot.add(trunk, crown);
+  }
+
+  private buildVegetation(): void {
+    // La malla se crea a partir del GLB en cuanto llega (ver loadTrees); aquí solo se
+    // reservan los huecos de las aceras que no pueden ocupar otros elementos.
   }
 
   private buildStreetFurniture(): void {
@@ -808,8 +806,11 @@ export class World {
       this.lampMaterial.emissiveIntensity = THREE.MathUtils.clamp(1.15 - daylight * 1.7, 0, 1.15);
       this.lampMaterial.color.set(daylight < 0.3 ? 0xffd594 : 0xe6d4a7);
     }
-    // Cielo de 360º: 25 panorámicas repartidas en el día; de noche se atenúan.
-    this.sky.update(totalSeconds / 3600, 0.35 + daylight * 0.65, this.follow);
+    // Cielo de 360º: 25 panorámicas repartidas en el día. El brillo solo baja hasta el 68 %
+    // (las imágenes 11–15 ya son nocturnas), así que el fondo nunca se ve negro.
+    // La cúpula sigue a la cámara (no al jugador): así el horizonte siempre queda a la vista
+    // aunque la cámara esté elevada en vista de coche.
+    this.sky.update(totalSeconds / 3600, 0.68 + daylight * 0.32, this.viewPosition);
     if (this.scene.fog instanceof THREE.Fog) {
       this.scene.fog.color.copy(this.nightFog).lerp(this.dayFog, daylight);
       this.scene.fog.far = this.settings.drawDistance;
