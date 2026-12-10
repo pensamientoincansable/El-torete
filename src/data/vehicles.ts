@@ -24,11 +24,8 @@ export interface VehicleDefinition {
    * y el freno de mano frena menos. Sin este campo el coche no desliza.
    */
   drift?: { grip: number; handbrakeDecel: number };
-  /**
-   * Sentido en que el conductor estira los brazos hacia el volante: -1 por defecto (hacia el frente
-   * del modelo estándar). El Tormenta XR no tiene techo y necesita el sentido contrario.
-   */
-  driverArmReach?: 1 | -1;
+  /** Coche sin techo: el conductor puede sobresalir de la carrocería. */
+  driverOpen?: boolean;
 }
 
 export const VEHICLES: VehicleDefinition[] = [
@@ -115,7 +112,7 @@ export const VEHICLES: VehicleDefinition[] = [
     spawn: { x: 48, z: -4, yaw: -Math.PI / 2 },
     modelUrl: 'models/hotrod_texture_baked.glb',
     modelYaw: -Math.PI / 2,
-    driverArmReach: 1,
+    driverOpen: true,
   },
   {
     id: 'fenix-2000',
@@ -133,6 +130,7 @@ export const VEHICLES: VehicleDefinition[] = [
     spawn: { x: 72, z: 39, yaw: Math.PI },
     modelUrl: 'models/shelby_cobra__www.vecarz.com.glb',
     modelYaw: Math.PI / 2,
+    driverOpen: true,
   },
   {
     id: 'avispa-125',

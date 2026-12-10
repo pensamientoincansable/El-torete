@@ -92,6 +92,7 @@ export class VehicleEntity {
             this.driverRig.root.position.set(-0.34, 0.42, 0.05);
             this.driverRig.root.rotation.set(0, 0, 0);
             this.driverRig.root.scale.setScalar(0.88);
+            this.seatDriver();
           }
           this.applyPerspectiveVisibility();
         })
@@ -99,6 +100,20 @@ export class VehicleEntity {
           // Sin modelo, el coche conserva el modelo procedural de respaldo.
         });
     }
+  }
+
+  /**
+   * En coches con techo el conductor se sienta dentro: la cabeza no sobresale del techo.
+   * Solo baja al conductor; los coches sin techo y las motos lo dejan como está.
+   */
+  private seatDriver(): void {
+    if (!this.driverRig || !this.glbModel) return;
+    if (this.definition.driverOpen || this.definition.bodyStyle === 'motorcycle') return;
+    this.root.updateMatrixWorld(true);
+    const roofY = new THREE.Box3().setFromObject(this.glbModel).max.y;
+    const headY = new THREE.Box3().setFromObject(this.driverRig.root).max.y;
+    const clearance = 0.12;
+    this.driverRig.root.position.y += Math.min(0, roofY - clearance - headY);
   }
 
   get position(): THREE.Vector3 {
@@ -144,9 +159,9 @@ export class VehicleEntity {
     if (!this.driverRig) return;
     this.driverPhase += delta;
     const breathe = Math.sin(this.driverPhase * 4) * 0.018;
-    const reach = (this.definition.driverArmReach ?? -1) * 1.08;
-    this.driverRig.leftArm.rotation.x = reach + breathe;
-    this.driverRig.rightArm.rotation.x = reach + breathe;
+    // Brazos estirados hacia el frente, hacia el volante.
+    this.driverRig.leftArm.rotation.x = -1.08 + breathe;
+    this.driverRig.rightArm.rotation.x = -1.08 + breathe;
     this.driverRig.leftArm.rotation.z = 0.34 + steering * 0.16;
     this.driverRig.rightArm.rotation.z = -0.34 + steering * 0.16;
     this.driverRig.leftLeg.rotation.x = 0.28;
