@@ -303,5 +303,12 @@
   "service.exitVehicle": "Bajar del vehículo",
   "service.sell": "Vender el vehículo",
   "service.scrapyardInfo": "Julián: «¿Quieres vender el coche o bajar?»",
-  "service.noExit": "No hay espacio para salir por ningún lado."
+  "service.noExit": "No hay espacio para salir por ningún lado.",
+  "game.fullscreen": "Pantalla completa",
+  "game.exitFullscreen": "Salir de pantalla completa",
+  "game.timeSpeed": "Velocidad del tiempo",
+  "game.timeRealtime": "Tiempo real",
+  "game.timeSpeedValue": "1 min real = {hours} h de juego",
+  "game.timeSpeedHint": "Acelera el día y la noche mientras estás en pausa; el reloj sigue esta velocidad al reanudar.",
+  "game.fullscreenUnavailable": "Pantalla completa no disponible en este navegador."
 }

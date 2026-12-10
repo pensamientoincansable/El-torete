@@ -41,6 +41,7 @@ export interface HudFrame {
 
 export interface GameHudCallbacks {
   onPause: () => void;
+  onFullscreen: () => void;
   onToggleCamera: () => void;
   onHotwireAttempt: () => void;
   onHotwireCancel: () => void;
@@ -63,7 +64,17 @@ interface FloatingStick {
   originY: number;
 }
 
+/** Deslizador logarítmico: posición 0..1000 ↔ velocidad 1..360 (tiempo real a 6 h por minuto). */
+function timeScaleToSlider(scale: number): number {
+  return Math.round((1000 * Math.log(Math.max(1, scale))) / Math.log(360));
+}
+
+function sliderToTimeScale(position: number): number {
+  return Math.pow(360, position / 1000);
+}
+
 export class GameHud {
+  private syncFullscreen: () => void = () => undefined;
   readonly root: HTMLElement;
   readonly input: InputManager;
   private readonly i18n: I18n;
@@ -132,6 +143,7 @@ export class GameHud {
             <div class="hud-wallet"><span>${i18n.t('game.cash')}</span><b><span data-money>0</span> <small>${i18n.t('game.currency')}</small></b></div>
             <div class="hud-heat"><span>${i18n.t('game.police')}</span><b data-stars>☆☆☆☆☆</b></div>
             <button class="icon-button hud-camera" type="button" data-camera aria-pressed="false" aria-label="${i18n.t('game.cameraToggle')}" title="${i18n.t('game.cameraToggle')}"><b data-camera-label>3ª</b></button>
+            <button class="icon-button hud-fullscreen" type="button" data-fullscreen aria-pressed="false" aria-label="${i18n.t('game.fullscreen')}" title="${i18n.t('game.fullscreen')}">⛶</button>
             <button class="icon-button hud-pause" type="button" data-pause aria-label="${i18n.t('game.pause')}">Ⅱ</button>
           </div>
         </header>
@@ -403,7 +415,7 @@ export class GameHud {
     if (target) target.style.left = `${this.hotwireTarget * 100}%`;
   }
 
-  showPause(): void {
+  showPause(timeScale = 60, onTimeScale?: (scale: number) => void): void {
     this.modal = 'pause';
     const modalRoot = this.root.querySelector<HTMLElement>('[data-modal-root]');
     if (!modalRoot) return;
@@ -411,9 +423,18 @@ export class GameHud {
       <section class="dialog-shade dialog-shade--pause" role="dialog" aria-modal="true" aria-labelledby="pause-title">
         <div class="pause-card"><div class="pause-card__header"><span class="eyebrow">BB / 1985</span><span class="pause-card__pause">Ⅱ</span></div>
           <h2 id="pause-title">${this.i18n.t('game.pauseTitle')}</h2><p>${this.i18n.t('game.resumeHint')}</p>
+          <label class="pause-time"><span>${this.i18n.t('game.timeSpeed')}</span><input type="range" min="0" max="1000" step="1" value="${timeScaleToSlider(timeScale)}" data-time-speed aria-label="${this.i18n.t('game.timeSpeed')}"/><output data-time-speed-label>${this.timeSpeedLabel(timeScale)}</output></label>
+          <p class="pause-time__hint">${this.i18n.t('game.timeSpeedHint')}</p>
           <div class="pause-actions"><button class="button button--primary" type="button" data-resume>${this.i18n.t('game.resume')}</button><button class="button button--ghost" type="button" data-save>${this.i18n.t('game.save')}</button><button class="button button--ghost" type="button" data-slots>${this.i18n.t('slots.title')}</button><button class="button button--ghost" type="button" data-settings>${this.i18n.t('game.settings')}</button><button class="button button--ghost" type="button" data-menu>${this.i18n.t('game.returnMenu')}</button></div>
           <div class="pause-card__foot">${this.i18n.t('game.pause')}</div></div>
       </section>`;
+    const slider = modalRoot.querySelector<HTMLInputElement>('[data-time-speed]');
+    const output = modalRoot.querySelector<HTMLElement>('[data-time-speed-label]');
+    slider?.addEventListener('input', () => {
+      const scale = sliderToTimeScale(Number(slider.value));
+      if (output) output.textContent = this.timeSpeedLabel(scale);
+      onTimeScale?.(scale);
+    });
     modalRoot.querySelector('[data-resume]')?.addEventListener('click', this.callbacks.onResume);
     modalRoot.querySelector('[data-save]')?.addEventListener('click', this.callbacks.onSave);
     modalRoot.querySelector('[data-slots]')?.addEventListener('click', this.callbacks.onSlots);
@@ -421,6 +442,13 @@ export class GameHud {
       .querySelector('[data-settings]')
       ?.addEventListener('click', this.callbacks.onSettings);
     modalRoot.querySelector('[data-menu]')?.addEventListener('click', this.callbacks.onMainMenu);
+  }
+
+  private timeSpeedLabel(scale: number): string {
+    if (scale <= 1.01) return this.i18n.t('game.timeRealtime');
+    // Horas de juego que pasan en un minuto real.
+    const hours = scale / 60;
+    return this.i18n.t('game.timeSpeedValue', { hours: hours.toFixed(hours < 10 ? 2 : 1) });
   }
 
   showFinish(): void {
@@ -481,6 +509,7 @@ export class GameHud {
   }
 
   dispose(): void {
+    document.removeEventListener('fullscreenchange', this.syncFullscreen);
     window.clearTimeout(this.toastTimer);
     window.removeEventListener('pointerdown', this.onStickStart);
     window.removeEventListener('pointermove', this.onStickMove);
@@ -492,6 +521,17 @@ export class GameHud {
 
   private bindControls(): void {
     this.root.querySelector('[data-pause]')?.addEventListener('click', this.callbacks.onPause);
+    const fullscreen = this.root.querySelector<HTMLButtonElement>('[data-fullscreen]');
+    fullscreen?.addEventListener('click', this.callbacks.onFullscreen);
+    this.syncFullscreen = (): void => {
+      const active = Boolean(document.fullscreenElement);
+      fullscreen?.setAttribute('aria-pressed', String(active));
+      fullscreen?.setAttribute(
+        'aria-label',
+        this.i18n.t(active ? 'game.exitFullscreen' : 'game.fullscreen'),
+      );
+    };
+    document.addEventListener('fullscreenchange', this.syncFullscreen);
     this.root
       .querySelector('[data-camera]')
       ?.addEventListener('click', this.callbacks.onToggleCamera);

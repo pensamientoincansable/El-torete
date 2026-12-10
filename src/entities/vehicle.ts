@@ -159,9 +159,9 @@ export class VehicleEntity {
     if (!this.driverRig) return;
     this.driverPhase += delta;
     const breathe = Math.sin(this.driverPhase * 4) * 0.018;
-    // Brazos estirados hacia el frente, hacia el volante.
-    this.driverRig.leftArm.rotation.x = -1.08 + breathe;
-    this.driverRig.rightArm.rotation.x = -1.08 + breathe;
+    // Brazos estirados hacia el frente (-Z, donde miran los ojos del conductor), hacia el volante.
+    this.driverRig.leftArm.rotation.x = 1.08 + breathe;
+    this.driverRig.rightArm.rotation.x = 1.08 + breathe;
     this.driverRig.leftArm.rotation.z = 0.34 + steering * 0.16;
     this.driverRig.rightArm.rotation.z = -0.34 + steering * 0.16;
     this.driverRig.leftLeg.rotation.x = 0.28;

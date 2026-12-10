@@ -11,6 +11,7 @@ import {
 import type { CameraMode, GameSave, GraphicsSettings, KeyBindings } from '../core/types';
 import { saveManager } from '../core/save';
 import { CHAPTERS, WORLD_MARKERS, type WorldMarkerDefinition } from '../data/missions';
+import { TIME_SCALE_DEFAULT, TIME_SCALE_MAX, TIME_SCALE_MIN } from './world';
 import { MARKET_ITEMS } from '../data/items';
 import { VEHICLES, vehicleValue } from '../data/vehicles';
 import { PlayerEntity } from '../entities/player';
@@ -42,6 +43,35 @@ function lerpAngle(from: number, to: number, amount: number): number {
 }
 
 const CAMERA_MODE_KEY = 'bb85.cameraMode';
+const TIME_SCALE_KEY = 'bb85.timeScale';
+/** Límites del control de cámara en tercera persona: elevación (rad) y zoom (multiplicador). */
+const ORBIT_PITCH_MIN = 0.1;
+const ORBIT_PITCH_MAX = 1.25;
+const ZOOM_MIN = 0.45;
+const ZOOM_MAX = 2.6;
+/** Teclas de cámara: flechas para girar y elevar, +/- para acercar y alejar. */
+const CAMERA_KEYS = new Set([
+  'ArrowLeft',
+  'ArrowRight',
+  'ArrowUp',
+  'ArrowDown',
+  'Equal',
+  'NumpadAdd',
+  'Minus',
+  'NumpadSubtract',
+]);
+
+function readTimeScale(): number {
+  try {
+    const stored = Number(localStorage.getItem(TIME_SCALE_KEY));
+    if (Number.isFinite(stored) && stored >= TIME_SCALE_MIN && stored <= TIME_SCALE_MAX) {
+      return stored;
+    }
+  } catch {
+    // Almacenamiento bloqueado: se usa el valor por defecto.
+  }
+  return TIME_SCALE_DEFAULT;
+}
 
 function readCameraMode(): CameraMode {
   try {
@@ -99,6 +129,13 @@ export class GameScene {
   private cameraYaw = 0;
   private cameraPitch = 0;
   private cameraMode: CameraMode = readCameraMode();
+  /** Elevación de la cámara en tercera persona (rad) y zoom sobre la distancia base. */
+  private orbitPitch = 0.48;
+  private zoom = 1;
+  private dragging = false;
+  private dragDistance = 0;
+  private readonly heldCameraKeys = new Set<string>();
+  private timeScale = readTimeScale();
   private controlledMotion = 0;
   private lastManualCameraAt = -10;
   private readonly cameraTarget = new THREE.Vector3();
@@ -115,17 +152,108 @@ export class GameScene {
 
   private readonly onMouseMove = (event: MouseEvent): void => {
     if (document.pointerLockElement === this.renderer.domElement) {
-      this.cameraYaw -= event.movementX * 0.0024;
-      if (this.cameraMode === 'first') {
-        this.cameraPitch = THREE.MathUtils.clamp(
-          this.cameraPitch - event.movementY * 0.0021,
-          -0.82,
-          0.82,
-        );
-      }
-      this.lastManualCameraAt = this.elapsed;
+      this.orbitCamera(-event.movementX * 0.0024, event.movementY * 0.0021);
+    } else if (this.dragging) {
+      this.dragDistance += Math.abs(event.movementX) + Math.abs(event.movementY);
+      this.orbitCamera(-event.movementX * 0.0042, event.movementY * 0.0034);
     }
   };
+
+  /**
+   * Gira la cámara. En primera persona el pitch controla la mirada; en tercera persona
+   * controla la elevación desde la que se ve al personaje. Cualquier giro manual suspende
+   * el seguimiento automático durante un momento.
+   */
+  private orbitCamera(yawDelta: number, pitchDelta: number): void {
+    this.cameraYaw += yawDelta;
+    if (this.cameraMode === 'first') {
+      this.cameraPitch = THREE.MathUtils.clamp(this.cameraPitch - pitchDelta, -0.82, 0.82);
+    } else {
+      this.orbitPitch = THREE.MathUtils.clamp(
+        this.orbitPitch + pitchDelta,
+        ORBIT_PITCH_MIN,
+        ORBIT_PITCH_MAX,
+      );
+    }
+    this.lastManualCameraAt = this.elapsed;
+  }
+
+  private readonly onCanvasPointerDown = (event: PointerEvent): void => {
+    if (event.pointerType === 'touch') return;
+    this.dragging = true;
+    this.dragDistance = 0;
+  };
+
+  private readonly onPointerRelease = (): void => {
+    this.dragging = false;
+    this.heldCameraKeys.clear();
+  };
+
+  private async toggleFullscreen(): Promise<void> {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await document.documentElement.requestFullscreen();
+    } catch {
+      this.hud.showToast(this.i18n.t('game.fullscreenUnavailable'));
+    }
+  }
+
+  private readonly onCanvasWheel = (event: WheelEvent): void => {
+    if (this.hud.activeModal !== 'none') return;
+    event.preventDefault();
+    this.zoom = THREE.MathUtils.clamp(
+      this.zoom * Math.exp(event.deltaY * 0.0011),
+      ZOOM_MIN,
+      ZOOM_MAX,
+    );
+  };
+
+  private readonly onCameraKeysDown = (event: KeyboardEvent): void => {
+    if (!CAMERA_KEYS.has(event.code) || this.hud.activeModal !== 'none') return;
+    const target = event.target;
+    if (
+      target instanceof HTMLElement &&
+      (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))
+    ) {
+      return;
+    }
+    if (Object.values(this.input.getBindings()).includes(event.code)) return;
+    event.preventDefault();
+    this.heldCameraKeys.add(event.code);
+  };
+
+  private readonly onCameraKeysUp = (event: KeyboardEvent): void => {
+    this.heldCameraKeys.delete(event.code);
+  };
+
+  /** Teclas de cámara mantenidas: flechas para girar/elevar y +/- para el zoom. */
+  private applyKeyboardCamera(delta: number): void {
+    if (!this.heldCameraKeys.size) return;
+    const held = (code: string): number => (this.heldCameraKeys.has(code) ? 1 : 0);
+    const yaw = (held('ArrowLeft') - held('ArrowRight')) * 2.2 * delta;
+    const pitch = (held('ArrowDown') - held('ArrowUp')) * 1.2 * delta;
+    if (yaw || pitch) this.orbitCamera(yaw, pitch);
+    const zoomIn = held('Equal') + held('NumpadAdd');
+    const zoomOut = held('Minus') + held('NumpadSubtract');
+    if (zoomIn || zoomOut) {
+      this.zoom = THREE.MathUtils.clamp(
+        this.zoom * Math.exp((zoomOut - zoomIn) * 0.9 * delta),
+        ZOOM_MIN,
+        ZOOM_MAX,
+      );
+    }
+  }
+
+  /** Ajusta la velocidad del reloj (lo llama el deslizador de la pausa). */
+  private setTimeScale(scale: number): void {
+    this.timeScale = THREE.MathUtils.clamp(scale, TIME_SCALE_MIN, TIME_SCALE_MAX);
+    this.world.setTimeScale(this.timeScale);
+    try {
+      localStorage.setItem(TIME_SCALE_KEY, String(this.timeScale));
+    } catch {
+      // Sin almacenamiento, el ajuste dura solo esta sesión.
+    }
+  }
 
   private readonly onVisibilityChange = (): void => {
     if (document.hidden && this.hud.activeModal === 'none') this.pauseGame();
@@ -210,6 +338,7 @@ export class GameScene {
       onSlots: () => void this.openSlots(),
       onSettings: () => this.openSettings(),
       onMainMenu: () => this.returnToMenu(),
+      onFullscreen: () => void this.toggleFullscreen(),
     });
     this.hud.setEffect(settings.postEffect);
     this.hud.setCameraMode(this.cameraMode);
@@ -225,6 +354,13 @@ export class GameScene {
     window.addEventListener('beforeunload', this.onBeforeUnload);
     this.renderer.domElement.addEventListener('webglcontextlost', this.onContextLost);
     window.addEventListener('keydown', this.onCameraKeyDown);
+    window.addEventListener('keydown', this.onCameraKeysDown);
+    window.addEventListener('keyup', this.onCameraKeysUp);
+    window.addEventListener('blur', this.onPointerRelease);
+    window.addEventListener('pointerup', this.onPointerRelease);
+    this.renderer.domElement.addEventListener('pointerdown', this.onCanvasPointerDown);
+    this.renderer.domElement.addEventListener('wheel', this.onCanvasWheel, { passive: false });
+    this.world.setTimeScale(this.timeScale);
 
     this.lastFrameTime = performance.now();
     this.lastRenderTime = this.lastFrameTime;
@@ -297,6 +433,12 @@ export class GameScene {
     window.removeEventListener('resize', this.onResize);
     window.removeEventListener('beforeunload', this.onBeforeUnload);
     window.removeEventListener('keydown', this.onCameraKeyDown);
+    window.removeEventListener('keydown', this.onCameraKeysDown);
+    window.removeEventListener('keyup', this.onCameraKeysUp);
+    window.removeEventListener('blur', this.onPointerRelease);
+    window.removeEventListener('pointerup', this.onPointerRelease);
+    this.renderer.domElement.removeEventListener('pointerdown', this.onCanvasPointerDown);
+    this.renderer.domElement.removeEventListener('wheel', this.onCanvasWheel);
     document.removeEventListener('mousemove', this.onMouseMove);
     document.removeEventListener('pointerlockchange', this.onPointerLockChange);
     document.removeEventListener('visibilitychange', this.onVisibilityChange);
@@ -460,6 +602,7 @@ export class GameScene {
     if (this.activeVehicle) this.syncGarageCondition();
     this.save.playTimeSeconds += delta;
     this.applyLookStick(delta);
+    this.applyKeyboardCamera(delta);
     this.updateCamera(delta);
   }
 
@@ -469,15 +612,7 @@ export class GameScene {
     const yawAxis = shapeAxis(look.x, 0.09, 1.45);
     const pitchAxis = shapeAxis(look.y, 0.09, 1.45);
     if (yawAxis === 0 && pitchAxis === 0) return;
-    this.cameraYaw -= yawAxis * 3.1 * delta;
-    if (this.cameraMode === 'first') {
-      this.cameraPitch = THREE.MathUtils.clamp(
-        this.cameraPitch - pitchAxis * 2.1 * delta,
-        -0.82,
-        0.82,
-      );
-    }
-    this.lastManualCameraAt = this.elapsed;
+    this.orbitCamera(-yawAxis * 3.1 * delta, pitchAxis * 2.1 * delta);
   }
 
   private updateCamera(delta: number, snap = false): void {
@@ -507,8 +642,9 @@ export class GameScene {
       const forwardZ = -Math.cos(this.cameraYaw);
       const actorForwardX = -Math.sin(actorYaw);
       const actorForwardZ = -Math.cos(actorYaw);
-      const distance = driving ? 8.4 + this.controlledMotion * 2.1 : 6.2;
-      const height = driving ? 4.4 + this.controlledMotion * 0.55 : 3.25;
+      const distance = (driving ? 8.4 + this.controlledMotion * 2.1 : 6.2) * this.zoom;
+      const height =
+        distance * Math.tan(this.orbitPitch) + (driving ? this.controlledMotion * 0.4 : 0);
       const lead = driving ? this.controlledMotion * 4.2 : this.controlledMotion * 0.55;
       this.cameraTarget.set(
         target.x + actorForwardX * lead,
@@ -1394,7 +1530,7 @@ export class GameScene {
   private pauseGame(): void {
     if (this.hud.activeModal !== 'none') return;
     this.input.clear();
-    this.hud.showPause();
+    this.hud.showPause(this.timeScale, (scale) => this.setTimeScale(scale));
   }
 
   private resumeGame(): void {
@@ -1610,6 +1746,8 @@ export class GameScene {
 
   private readonly requestPointerLock = (): void => {
     if (matchMedia('(pointer: coarse)').matches) return;
+    // Si el usuario ha arrastrado para girar, no se captura el puntero al soltar.
+    if (this.dragDistance > 6) return;
     if (document.pointerLockElement !== this.renderer.domElement) {
       void this.renderer.domElement.requestPointerLock();
     }
