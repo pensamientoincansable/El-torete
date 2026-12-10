@@ -144,8 +144,9 @@ export class VehicleEntity {
     if (!this.driverRig) return;
     this.driverPhase += delta;
     const breathe = Math.sin(this.driverPhase * 4) * 0.018;
-    this.driverRig.leftArm.rotation.x = -1.08 + breathe;
-    this.driverRig.rightArm.rotation.x = -1.08 + breathe;
+    const reach = (this.definition.driverArmReach ?? -1) * 1.08;
+    this.driverRig.leftArm.rotation.x = reach + breathe;
+    this.driverRig.rightArm.rotation.x = reach + breathe;
     this.driverRig.leftArm.rotation.z = 0.34 + steering * 0.16;
     this.driverRig.rightArm.rotation.z = -0.34 + steering * 0.16;
     this.driverRig.leftLeg.rotation.x = 0.28;
