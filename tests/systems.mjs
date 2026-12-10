@@ -15,6 +15,7 @@ const result = await build({
       export { GameScene } from './src/scenes/game-scene.ts';
       export { World } from './src/scenes/world.ts';
       export { WORLD_MARKERS } from './src/data/missions.ts';
+      export { SERVICE_POINTS } from './src/scenes/city-plan.ts';
       export { PlayerEntity } from './src/entities/player.ts';
       export { VehicleEntity } from './src/entities/vehicle.ts';
       export { VEHICLES } from './src/data/vehicles.ts';
@@ -36,6 +37,7 @@ const {
   GameScene,
   World,
   WORLD_MARKERS,
+  SERVICE_POINTS,
   DEFAULT_SETTINGS,
   createNewSave,
   PlayerEntity,
@@ -204,7 +206,10 @@ const world = new World({ ...DEFAULT_SETTINGS, trafficDensity: 0, pedestrianDens
 assert.ok(world.canMoveTo(-34, -39, 0.38), 'the new story spawn is not inside a building');
 for (const definition of VEHICLES) {
   if (definition.modelUrl) {
-    assert.ok(existsSync(join('public', definition.modelUrl)), `${definition.id} model file is missing`);
+    assert.ok(
+      existsSync(join('public', definition.modelUrl)),
+      `${definition.id} model file is missing`,
+    );
   }
   assert.ok(
     world.canMoveTo(definition.spawn.x, definition.spawn.z, 1),
@@ -259,9 +264,13 @@ for (const marker of WORLD_MARKERS) {
 
 // Prueba de interacción sin WebGL: servicios, salida alternativa y proximidad a un coche.
 const scene = Object.create(GameScene.prototype);
-const driver = new PlayerEntity({ x: 0, z: 0, yaw: 0 });
+// Escena junto a la gasolinera (punto de servicio real), con el coche a 3 m del jugador.
+const fuelStop = SERVICE_POINTS.fuel;
+const driver = new PlayerEntity({ x: fuelStop.x, z: fuelStop.z, yaw: 0 });
 const testCar = new VehicleEntity(VEHICLES[0]);
-testCar.position.set(36, 0, 4);
+testCar.position.set(fuelStop.x - 3, 0, fuelStop.z - 3);
+// Lado derecho del coche bloqueado; la salida debe hacerse por el izquierdo.
+const openMaxX = fuelStop.x - 2;
 testCar.setYaw(0);
 let choices = [];
 let dialogTitle = '';
@@ -292,7 +301,7 @@ scene.world = {
       distance: Math.hypot(marker.x - position.x, marker.z - position.z),
     })).sort((a, b) => a.distance - b.distance)[0],
   // El lado derecho está bloqueado; debe probarse el izquierdo.
-  canMoveTo: (x) => x <= 36,
+  canMoveTo: (x) => x <= openMaxX,
   vehicleCollision: () => false,
 };
 scene.interact();
@@ -300,10 +309,10 @@ assert.equal(dialogTitle, 'npc.fuel');
 assert.ok(choices.some((choice) => choice.label === 'service.exitVehicle'));
 choices.find((choice) => choice.label === 'service.exitVehicle').action();
 assert.equal(scene.activeVehicle, null);
-assert.ok(driver.position.x < 36, 'can leave through the unblocked side');
+assert.ok(driver.position.x < openMaxX, 'can leave through the unblocked side');
 assert.ok(saves > 0);
 
-testCar.position.set(37, 0, -27);
+testCar.position.set(SERVICE_POINTS.scrapyard.x - 3, 0, SERVICE_POINTS.scrapyard.z);
 scene.activeVehicle = testCar;
 scene.interact();
 assert.equal(dialogTitle, 'npc.scrapyard');
@@ -314,8 +323,8 @@ assert.ok(
 
 // Un coche cercano no debe ocultar la interacción del banco si estamos sobre el marcador.
 scene.activeVehicle = null;
-driver.position.set(4, 0, 36);
-testCar.position.set(4, 0, 39);
+driver.position.set(SERVICE_POINTS.bank.x, 0, SERVICE_POINTS.bank.z);
+testCar.position.set(SERVICE_POINTS.bank.x, 0, SERVICE_POINTS.bank.z + 3);
 scene.crateHeld = false;
 scene.crate = { position: { distanceTo: () => 100 } };
 scene.interact();

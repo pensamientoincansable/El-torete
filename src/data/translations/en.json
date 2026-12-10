@@ -303,5 +303,12 @@
   "service.exitVehicle": "Exit vehicle",
   "service.sell": "Sell vehicle",
   "service.scrapyardInfo": "Julián: “Do you want to sell the car or get out?”",
-  "service.noExit": "There is no room to exit on any side."
+  "service.noExit": "There is no room to exit on any side.",
+  "game.fullscreen": "Full screen",
+  "game.exitFullscreen": "Exit full screen",
+  "game.timeSpeed": "Time speed",
+  "game.timeRealtime": "Real time",
+  "game.timeSpeedValue": "1 real min = {hours} game h",
+  "game.timeSpeedHint": "Speeds up day and night while paused; the clock keeps this speed when you resume.",
+  "game.fullscreenUnavailable": "Full screen is not available in this browser."
 }
