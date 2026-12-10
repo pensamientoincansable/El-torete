@@ -609,6 +609,27 @@ export class World {
     addBox(eastWorkshop, [1.6, 2.1, 0.08], 0xe0b153, [31.8, 1.2, 27]);
     this.addSign('RECAMBIOS · PINTURA', 38, 5.5, 26.88, 5.8, 0.95, Math.PI, '#efd18a', '#514d49');
 
+    // Fábrica: nave industrial grande en la franja norte, con cubierta en dientes de sierra, chimenea y muelle.
+    const factoryX = -6;
+    const factoryZ = -92;
+    const factory = this.addLandmarkBuilding(factoryX, 34, factoryZ, 16, 12, 0x7b776d);
+    for (let tooth = 0; tooth < 5; tooth += 1) {
+      addBox(factory, [5.8, 1.6, 15.2], 0x5a6064, [factoryX - 13.6 + tooth * 6.8, 12.6, factoryZ]);
+    }
+    addBox(factory, [1.8, 22, 1.8], 0x4e4b48, [factoryX + 13, 11, factoryZ - 4]);
+    addBox(factory, [7, 1.1, 4], 0x3c4448, [factoryX - 9, 0.55, factoryZ + 10]);
+    this.addSign(
+      'FUNDICIONES LUNA',
+      factoryX,
+      9.2,
+      factoryZ + 8.07,
+      16,
+      1.8,
+      0,
+      '#f2dfb0',
+      '#5b4b3f',
+    );
+
     // Mercado abierto con toldo, cajones y fruta geométrica.
     const stall = new THREE.Group();
     addBox(stall, [4.2, 0.2, 1.55], 0x654739, [-29, 1.03, -20]);
