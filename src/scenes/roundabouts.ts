@@ -7,13 +7,28 @@ export interface RoundaboutMaterials {
   curb: THREE.Material;
   grass: THREE.Material;
   stone: THREE.Material;
-  trunk: THREE.Material;
+  /** Setos y macizos de la isla (la vegetación alta la planta `trees.ts` desde el GLB). */
   foliage: THREE.Material;
 }
 
+/** Materiales compartidos por las cinco rotondas: se crean una vez y no se duplican. */
+export function roundaboutMaterials(base: {
+  asphalt: THREE.Material;
+  stone: THREE.Material;
+}): RoundaboutMaterials {
+  return {
+    asphalt: base.asphalt,
+    curb: base.stone,
+    grass: new THREE.MeshStandardMaterial({ color: 0x5b7b48, roughness: 0.95 }),
+    stone: base.stone,
+    foliage: new THREE.MeshStandardMaterial({ color: 0x3f6b3a, roughness: 0.96 }),
+  };
+}
+
 /**
- * Construye las cinco rotondas. El anillo queda por encima del asfalto de las calles;
- * la isla central lleva fuente (centro) o jardinera con árbol (esquinas).
+ * Construye las cinco rotondas. El anillo queda por encima del asfalto de las calles; la isla
+ * central lleva fuente (centro) o parterre ajardinado (esquinas). El árbol de las ajardinadas
+ * ya no es un polígono: `trees.ts` planta ahí el modelo GLB con sus niveles de detalle.
  */
 export function buildRoundabouts(root: THREE.Group, materials: RoundaboutMaterials): THREE.Group[] {
   const groups: THREE.Group[] = [];
@@ -86,7 +101,7 @@ function buildRoundabout(
   if (definition.kind === 'fountain') {
     buildFountain(group, materials);
   } else {
-    buildPlanter(group, materials);
+    buildParterre(group, materials);
   }
   return group;
 }
@@ -136,27 +151,32 @@ function buildFountain(group: THREE.Group, materials: RoundaboutMaterials): void
   group.add(jet);
 }
 
-function buildPlanter(group: THREE.Group, materials: RoundaboutMaterials): void {
-  const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.3, 2.2, 10), materials.trunk);
-  trunk.position.y = 1.2;
-  trunk.castShadow = true;
-  group.add(trunk);
-  const crown = new THREE.Mesh(createOrganicCrownGeometry(), materials.foliage);
-  crown.scale.set(2.3, 2.5, 2.3);
-  crown.position.y = 3.4;
-  crown.castShadow = true;
-  crown.receiveShadow = true;
-  group.add(crown);
-  // Arbustos bajos alrededor del tronco.
-  const shrubs = new THREE.InstancedMesh(createOrganicCrownGeometry(), materials.foliage, 10);
+function buildParterre(group: THREE.Group, materials: RoundaboutMaterials): void {
+  // Alcorque de tierra y macizo de setos bajos alrededor del árbol central. Los setos son una
+  // sola malla instanciada (11 copias) y la copa no llega a la calzada.
+  const bed = new THREE.Mesh(
+    new THREE.CylinderGeometry(2.05, 2.15, 0.12, 28),
+    new THREE.MeshStandardMaterial({ color: 0x4a3b2d, roughness: 1 }),
+  );
+  bed.position.y = 0.15;
+  bed.receiveShadow = true;
+  group.add(bed);
+
+  const shrubs = new THREE.InstancedMesh(createOrganicCrownGeometry(), materials.foliage, 11);
   const dummy = new THREE.Object3D();
-  for (let index = 0; index < 10; index += 1) {
-    const angle = (index / 10) * Math.PI * 2;
-    dummy.position.set(Math.cos(angle) * 2.4, 0.35, Math.sin(angle) * 2.4);
-    dummy.scale.setScalar(0.55 + (index % 3) * 0.1);
+  for (let index = 0; index < 11; index += 1) {
+    // Anillo de setos con una copia extra descentrada: el conjunto no se ve clonado.
+    const angle = (index / 11) * Math.PI * 2;
+    const radius = index === 10 ? 1.15 : 2.55;
+    dummy.position.set(Math.cos(angle) * radius, 0.34, Math.sin(angle) * radius);
+    dummy.scale.set(0.6 + (index % 3) * 0.08, 0.42 + (index % 2) * 0.06, 0.6 + (index % 3) * 0.08);
+    dummy.rotation.set(0, angle * 1.7, 0);
     dummy.updateMatrix();
     shrubs.setMatrixAt(index, dummy.matrix);
   }
+  shrubs.instanceMatrix.needsUpdate = true;
   shrubs.castShadow = true;
+  shrubs.receiveShadow = true;
+  shrubs.frustumCulled = true;
   group.add(shrubs);
 }
