@@ -410,6 +410,10 @@ export class GameScene {
   }
 
   private renderFrame(): void {
+    // La cúpula del cielo se centra en la cámara en los dos caminos de render (con y sin
+    // post-proceso): si no, al alejarse del origen la cámara sale de la esfera y el fondo
+    // se vería negro.
+    this.world.setViewPosition(this.camera.position);
     if (!this.post) {
       this.renderer.render(this.world.scene, this.camera);
       return;
