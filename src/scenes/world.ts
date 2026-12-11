@@ -31,6 +31,7 @@ import { DriftTrack, buildDriftTrack, buildEastFence } from './drift-track';
 import { BUILD_LINE, SERVICE_POINTS, fillerBuildings, type BuildingRecord } from './city-plan';
 import { buildBusinesses, type SolidBox } from './city-businesses';
 import { SkyDome } from './sky-dome';
+import { SkyEnvironment } from './sky-environment';
 import { planTreeSpots } from './tree-plan';
 import { loadTreeTemplate, plantTrees, treeTrunkRadius, type PlantedTrees } from './trees';
 
@@ -123,6 +124,12 @@ export class World {
   private settings: GraphicsSettings;
   private activeMarker = 'mechanic';
   private readonly sky = new SkyDome();
+  /**
+   * Entorno IBL del cielo. Se crea en `attachRenderer` (necesita el contexto WebGL) y hasta
+   * que llega la primera cubemap la escena usa el entorno de estudio de reserva.
+   */
+  private skyEnvironment: SkyEnvironment | null = null;
+  private environmentApplied = false;
   private plantedTrees: PlantedTrees | null = null;
   private treesDisposed = false;
   private gameSeconds = START_HOUR * 3600;
@@ -249,6 +256,15 @@ export class World {
   /** La escena informa de la posición de la cámara para centrar la cúpula del cielo. */
   setViewPosition(position: THREE.Vector3): void {
     this.viewPosition.copy(position);
+  }
+
+  /**
+   * Enlaza el renderer para construir el IBL del cielo (las cubemaps se suben a GPU y se
+   * prefiltrtan). Se llama una sola vez desde `GameScene`, que es quien tiene el contexto.
+   */
+  attachRenderer(renderer: THREE.WebGLRenderer): void {
+    if (this.skyEnvironment) return;
+    this.skyEnvironment = new SkyEnvironment(renderer);
   }
 
   add(object: THREE.Object3D): void {
@@ -382,6 +398,8 @@ export class World {
   dispose(): void {
     this.treesDisposed = true;
     this.sky.dispose();
+    this.skyEnvironment?.dispose();
+    this.skyEnvironment = null;
     this.plantedTrees?.dispose();
     this.plantedTrees = null;
     const geometries = new Set<THREE.BufferGeometry>();
@@ -787,6 +805,17 @@ export class World {
     );
     this.ambient.intensity = 0.3 + daylight * 0.82;
     this.scene.environmentIntensity = 0.28 + daylight * 0.5;
+    // IBL: en cuanto hay cubemap de la hora, el entorno del cielo sustituye al de estudio.
+    // Se pide el de la panorámica que se está viendo para que reflejos y fondo coincidan.
+    const env = this.skyEnvironment;
+    if (env) {
+      env.setFrame(this.sky.currentFrame);
+      const texture = env.texture;
+      if (texture && (!this.environmentApplied || this.scene.environment !== texture)) {
+        this.scene.environment = texture;
+        this.environmentApplied = true;
+      }
+    }
     // Anochecer: las ventanas y farolas se encienden de forma gradual.
     this.nightness = THREE.MathUtils.clamp(1 - daylight * 1.6, 0, 1);
     this.facadeDetails?.update(this.nightness * (this.weather === 'rain' ? 1.15 : 1));

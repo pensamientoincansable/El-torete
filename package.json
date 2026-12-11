@@ -11,7 +11,7 @@
     "format": "prettier --write \"src/**/*.{ts,json,css}\" \"*.{ts,js,json,md}\" \"index.html\" \".github/workflows/*.yml\"",
     "format:check": "prettier --check \"src/**/*.{ts,json,css}\" \"*.{ts,js,json,md}\" \"index.html\" \".github/workflows/*.yml\"",
     "typecheck": "tsc -b --pretty",
-    "test": "node tests/systems.mjs"
+    "test": "node tests/systems.mjs && node tests/tree-glb.mjs"
   },
   "dependencies": {
     "three": "^0.171.0"

@@ -257,6 +257,9 @@ for label, mesh in levels:
     nrm_quantized = [max(0, min(255, round((n + 1.0) * 127.5))) for n in mesh['normals']]
     nrm_bytes = struct.pack('<%dB' % len(nrm_quantized), *nrm_quantized)
     uv_bytes = struct.pack('<%df' % len(mesh['uvs']), *mesh['uvs'])
+    # El accessor declara 5123 (uint16) o 5125 (uint32) según el número de vértices, así que
+    # los índices DEBEN empaquetarse con el mismo ancho. Si no, el GPU lee los uint32 como
+    # uint16 y salen triángulos basura (hojas estiradas en radios, media malla degenerada).
     idx_component = 5123 if len(mesh['positions']) // 3 <= 65535 else 5125
     idx_fmt = '<%dH' if idx_component == 5123 else '<%dI'
     idx_bytes = struct.pack(idx_fmt % len(mesh['indices']), *mesh['indices'])
@@ -270,7 +273,8 @@ for label, mesh in levels:
     uv_acc = add_accessor(uv_view, 5126, len(mesh['uvs'])//2, 'VEC2')
     prims = []
     for p in mesh['primitives']:
-        part = struct.pack('<%dI' % p['count'], *mesh['indices'][p['start']:p['start'] + p['count']])
+        # Mismo ancho que declara el accessor de esta primitiva (ver comentario de arriba).
+        part = struct.pack(idx_fmt % p['count'], *mesh['indices'][p['start']:p['start'] + p['count']])
         part_view = add_view(part, 34963)
         prims.append({
             'attributes': {'POSITION': pos_acc, 'NORMAL': nrm_acc, 'TEXCOORD_0': uv_acc},

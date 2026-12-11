@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const indexPath = resolve('dist/index.html');
@@ -27,10 +27,38 @@ for (const [label, match] of [
   }
 }
 
+// El cielo necesita las 25 panorámicas y las 25 cubemaps emitidas con hash. Si alguna no
+// llega al bundle, la cúpula se queda con el degradado de reserva (un color plano) y el IBL
+// sin cubemap: es el fallo que se colaba cuando el registro se resolvía con `import.meta.glob`.
+const assets = readdirSync(resolve('dist/assets'));
+for (const [label, pattern, expected] of [
+  ['panorámicas del cielo', /^Panorama_Sky_(\d+)-.*\.png$/, 25],
+  ['cubemaps del cielo', /^Cubemap_Sky_(\d+)-.*\.png$/, 25],
+]) {
+  const frames = new Set(
+    assets.map((name) => pattern.exec(name)?.[1]).filter((frame) => frame !== undefined),
+  );
+  if (frames.size !== expected) {
+    problems.push(`${label}: hay ${frames.size} en dist/assets, se esperaban ${expected}.`);
+  }
+}
+
+const skyChunk = assets.find((name) => name.startsWith('game-scene-') && name.endsWith('.js'));
+if (skyChunk) {
+  const code = readFileSync(resolve('dist/assets', skyChunk), 'utf8');
+  if (code.includes('import.meta.glob')) {
+    problems.push(`${skyChunk} conserva import.meta.glob (el cielo quedaría sin texturas).`);
+  }
+  if (!code.includes('Panorama_Sky_24')) {
+    problems.push(`${skyChunk} no incluye las URLs de las panorámicas del cielo.`);
+  }
+} else {
+  problems.push('no se encontró el chunk del juego (game-scene-*.js) en dist/assets.');
+}
+
 if (problems.length > 0) {
   console.error('Build verification failed:');
   for (const problem of problems) console.error(` - ${problem}`);
   process.exit(1);
 }
-
 console.log('Build verification passed: dist/index.html references compiled assets only.');
