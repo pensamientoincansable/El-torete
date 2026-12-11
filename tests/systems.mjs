@@ -33,7 +33,16 @@ const result = await build({
       export { EconomySystem } from './src/systems/economy.ts';
       export { MissionSystem } from './src/systems/mission-system.ts';
       export { planTreeSpots } from './src/scenes/tree-plan.ts';
-      export { SKY_DAY_ORDER } from './src/scenes/sky-dome.ts';
+      export { SKY_DAY_ORDER, skyFrameUrls } from './src/scenes/sky-dome.ts';
+      export { PANORAMA_URLS, CUBEMAP_URLS } from './src/scenes/sky-frames.ts';
+      export {
+        CUBE_FACE_ORDER,
+        CUBE_FACE_RECTS,
+        CUBE_FACE_SIZE,
+        faceRect,
+        validateAtlas,
+      } from './src/scenes/cubemap-faces.ts';
+      export { buildFaceCanvas } from './src/scenes/sky-environment.ts';
       export { ROAD_HALF, ROAD_POSITIONS, ROUNDABOUTS } from './src/scenes/city-layout.ts';`,
     resolveDir: process.cwd(),
     loader: 'ts',
@@ -42,8 +51,9 @@ const result = await build({
   platform: 'node',
   format: 'esm',
   write: false,
-  // Los assets de Vite (`?url`) se resuelven como texto para poder probar en Node.
-  loader: { '.glb': 'dataurl' },
+  // Los assets de Vite (`?url`) se resuelven como data URLs para poder probar en Node:
+  // así `sky-frames.ts` y `trees.ts` reciben cadenas reales en vez de romper el bundle.
+  loader: { '.glb': 'dataurl', '.png': 'dataurl' },
 });
 const {
   SaveManager,
@@ -63,6 +73,15 @@ const {
   MissionSystem,
   planTreeSpots,
   SKY_DAY_ORDER,
+  skyFrameUrls,
+  PANORAMA_URLS,
+  CUBEMAP_URLS,
+  CUBE_FACE_ORDER,
+  CUBE_FACE_RECTS,
+  CUBE_FACE_SIZE,
+  faceRect,
+  validateAtlas,
+  buildFaceCanvas,
   ROAD_HALF,
   ROAD_POSITIONS,
   ROUNDABOUTS,
@@ -392,9 +411,179 @@ assert.deepEqual(
   'el orden del cielo debe recorrer las 25 imágenes sin repetir',
 );
 
+
+// --- registro de texturas del cielo: 25 URLs reales, sin depender de import.meta.glob ----
+// (Con `import.meta.glob` + guarda `typeof`, el registro quedaba vacío en el navegador y el
+// cielo solo pintaba el degradado de reserva: un color plano que cambiaba con la hora.)
+assert.equal(skyFrameUrls().length, 25, 'la cúpula debe tener las 25 panorámicas');
+assert.equal(PANORAMA_URLS.length, 25, 'faltan panorámicas en el registro');
+assert.equal(CUBEMAP_URLS.length, 25, 'faltan cubemaps en el registro');
+for (const [index, url] of skyFrameUrls().entries()) {
+  assert.equal(typeof url, 'string', `la panorámica ${index + 1} no es una URL`);
+  assert.ok(url.length > 0, `la panorámica ${index + 1} está vacía`);
+  // En Node los assets llegan como data URL; en la build, como /assets/Panorama_Sky_NN-*.png.
+  assert.ok(
+    url.startsWith('data:') || url.includes('Panorama_Sky_'),
+    `la panorámica ${index + 1} no apunta a su asset`,
+  );
+  for (const frame of SKY_DAY_ORDER) {
+    assert.ok(typeof PANORAMA_URLS[frame - 1] === 'string');
+  }
+}
+for (const [index, url] of CUBEMAP_URLS.entries()) {
+  assert.ok(
+    url.startsWith('data:') || url.includes('Cubemap_Sky_'),
+    `la cubemap ${index + 1} no apunta a su asset`,
+  );
+}
+
+// --- atlas de cubemap: 6 caras de 512 px en un atlas 4x3, sin solapes --------------------
+assert.equal(CUBE_FACE_ORDER.length, 6, 'un cubo tiene seis caras');
+assert.equal(new Set(CUBE_FACE_ORDER.map((face) => faceRect(face).x + ':' + faceRect(face).y)).size, 6);
+for (const face of CUBE_FACE_ORDER) {
+  const rect = faceRect(face);
+  assert.equal(rect.width, CUBE_FACE_SIZE);
+  assert.equal(rect.height, CUBE_FACE_SIZE);
+}
+assert.deepEqual(validateAtlas(2048, 1536), [], 'el atlas real debe ser 2048x1536');
+assert.ok(validateAtlas(2048, 1024).length > 0, 'un atlas mal dimensionado debe avisar');
+// Las caras laterales van en la fila central y el cenit/nadir en la columna central.
+assert.deepEqual(CUBE_FACE_RECTS.pz, { column: 1, row: 1 });
+assert.deepEqual(CUBE_FACE_RECTS.nz, { column: 3, row: 1 });
+assert.equal(CUBE_FACE_RECTS.py.row, 0);
+assert.equal(CUBE_FACE_RECTS.ny.row, 2);
+
+// --- composición 3x2 de las caras: usa canvas 2D real (Node no lo trae) ------------------
+{
+  const calls = [];
+  class FakeContext {
+    set imageSmoothingEnabled(_) {}
+    set imageSmoothingQuality(_) {}
+    save() {}
+    restore() {}
+    translate() {}
+    rotate(angle) {
+      calls.push(['rotate', angle]);
+    }
+    scale(x, y) {
+      calls.push(['scale', x, y]);
+    }
+    drawImage(_image, sx, sy, sw, sh) {
+      calls.push(['draw', sx, sy, sw, sh]);
+    }
+  }
+  globalThis.OffscreenCanvas = class OffscreenCanvas {
+    constructor(width, height) {
+      this.width = width;
+      this.height = height;
+    }
+    getContext() {
+      return new FakeContext();
+    }
+  };
+  const composed = buildFaceCanvas({ width: 2048, height: 1536 });
+  assert.equal(composed.width, CUBE_FACE_SIZE * 3);
+  assert.equal(composed.height, CUBE_FACE_SIZE * 2);
+  const draws = calls.filter((call) => call[0] === 'draw');
+  assert.equal(draws.length, 6, 'se deben recortar las seis caras');
+  const sources = new Set(draws.map((call) => `${call[1]}:${call[2]}`));
+  assert.equal(sources.size, 6, 'cada cara sale de una tesela distinta');
+  // Giro de +90 grados medido contra la panorámica equivalente.
+  assert.ok(calls.some((call) => call[0] === 'rotate' && Math.abs(call[1] - Math.PI / 2) < 1e-9));
+  delete globalThis.OffscreenCanvas;
+}
+
 world.dispose();
 driver.dispose();
 testCar.dispose();
 console.log(
   'Systems: save recovery, ordering, migration, economy, missions, fuel, map and interactions OK',
 );
+
+// --- IBL del cielo: aplica la cubemap de la hora, no reintenta fallos y libera memoria -----
+{
+  const { SkyEnvironment } = await import(
+    'data:text/javascript;base64,' +
+      Buffer.from(
+        (
+          await build({
+            stdin: {
+              contents: `export { SkyEnvironment } from './src/scenes/sky-environment.ts';`,
+              resolveDir: process.cwd(),
+              loader: 'ts',
+            },
+            bundle: true,
+            platform: 'node',
+            format: 'esm',
+            write: false,
+            loader: { '.png': 'dataurl' },
+          })
+        ).outputFiles[0].text,
+      ).toString('base64')
+  );
+
+  let rendered = 0;
+  const disposed = [];
+  globalThis.OffscreenCanvas = class OffscreenCanvas {
+    constructor(width, height) {
+      this.width = width;
+      this.height = height;
+    }
+    getContext() {
+      return {
+        set imageSmoothingEnabled(_) {},
+        set imageSmoothingQuality(_) {},
+        save() {},
+        restore() {},
+        translate() {},
+        rotate() {},
+        scale() {},
+        drawImage() {
+          rendered += 1;
+        },
+      };
+    }
+  };
+  // PMREM falso: no hay WebGL en Node, pero la lógica de carga es la misma.
+  const createPmrem = () => ({
+    compileCubemapShader() {},
+    fromCubemap(texture) {
+      texture.dispose();
+      return { texture: {}, dispose: () => disposed.push('target') };
+    },
+    dispose() {},
+  });
+
+  let decodes = 0;
+  const broken = new Set([2]);
+  const decode = async (url) => {
+    decodes += 1;
+    const frame = Number(/(\d+)\.png/.exec(url)?.[1] ?? 1);
+    if (broken.has(frame)) throw new Error('cubemap rota a propósito');
+    return { width: 2048, height: 1536 };
+  };
+
+  const env = new SkyEnvironment({}, { decode, createPmrem, urlFor: (frame) => `cubemap-${frame}.png` });
+  assert.equal(env.texture, null, 'sin datos aún no hay textura de entorno');
+  env.setFrame(4);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.ok(env.texture, 'la cubemap de la hora debe aplicarse');
+  assert.equal(env.frame, 4, 'el entorno debe recordar qué cubemap aplicó');
+  // 6 recortes del atlas al lienzo compuesto + 6 recortes de cada celda a su cara.
+  assert.equal(rendered, 12, 'se recortan las seis caras del atlas por cubemap');
+
+  // Una cubemap rota no rompe nada y no se reintenta en cada fotograma.
+  env.setFrame(2);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const afterFail = decodes;
+  env.setFrame(2);
+  env.setFrame(2);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(decodes, afterFail, 'una cubemap fallida no debe reintentarse en bucle');
+  assert.equal(env.frame, 4, 'sigue aplicado el entorno anterior');
+
+  env.dispose();
+  assert.equal(env.texture, null, 'al liberar, el entorno deja de existir');
+  assert.ok(disposed.length > 0, 'al liberar se destruyen los mapas prefiltrtados');
+  delete globalThis.OffscreenCanvas;
+}

@@ -14,25 +14,21 @@
  * Para que el fondo nunca se vea negro: mientras una imagen carga se dibuja un degradado
  * procedural con los colores del horizonte y el cenit de esa hora, y `uBrightness` solo
  * modula ligeramente las imágenes (la 11–15 ya son de noche).
+ *
+ * Las URLs salen de `sky-frames.ts`, que las importa una a una (nada de `import.meta.glob`).
+ * Las `Cubemap_Sky_NN` de la misma carpeta no se dibujan aquí: alimentan el entorno IBL
+ * (`sky-environment.ts`), así que los reflejos y la luz ambiente vienen del mismo cielo.
  */
 
 import * as THREE from 'three';
+import { PANORAMA_URLS } from './sky-frames';
 
-/** URLs de las panorámicas ordenadas por número (01 → 25). */
-export function skyFrameUrls(): Array<() => Promise<string>> {
-  // Vite resuelve import.meta.glob en el bundle; fuera de Vite (pruebas en Node) no hay cielo.
-  const frameLoaders: Record<string, () => Promise<string>> =
-    typeof import.meta.glob === 'function'
-      ? import.meta.glob<string>('../assets/background/Panorama_Sky_*.png', {
-          query: '?url',
-          import: 'default',
-        })
-      : {};
-  return Object.entries(frameLoaders)
-    .map(([path, load]) => ({ number: Number(/Panorama_Sky_(\d+)/.exec(path)?.[1] ?? 0), load }))
-    .filter((entry) => entry.number > 0)
-    .sort((a, b) => a.number - b.number)
-    .map((entry) => entry.load);
+/**
+ * Las 25 panorámicas equirectangulares indexadas por número de archivo. Se leen de
+ * `sky-frames.ts` (imports explícitos de Vite): cada entrada es la URL final del asset.
+ */
+export function skyFrameUrls(): readonly string[] {
+  return PANORAMA_URLS;
 }
 
 /**
@@ -253,6 +249,15 @@ export class SkyDome {
   private readonly order: readonly number[] = skyDayOrder(this.loaders.length);
 
   /**
+   * Número de panorámica (1..25) que se está viendo ahora mismo: la de la ranura A, porque es
+   * la que manda cuando el fundido acaba de empezar. El entorno IBL se sincroniza con este
+   * valor para que los reflejos y el fondo cuenten la misma hora.
+   */
+  get currentFrame(): number {
+    return this.order[this.wantedA] ?? this.order[0] ?? 1;
+  }
+
+  /**
    * Coloca el cielo para una hora del día (0 a 24). `brightness` modula la exposición del
    * cielo (0.5–1) sin llegar nunca al negro. La cúpula sigue a la cámara.
    */
@@ -313,14 +318,12 @@ export class SkyDome {
     if (pending) return pending;
     // `slotIndex` es la posición dentro del ciclo; el número de archivo sale del orden del día.
     const frame = this.order[slotIndex] ?? this.order[0];
-    const loadUrl = this.loaders[frame - 1];
-    const promise = loadUrl()
-      .then((url) => this.loader.loadAsync(url))
-      .then((texture) => {
-        configureSkyTexture(texture);
-        this.remember(slotIndex, texture);
-        return texture;
-      });
+    const url = this.loaders[frame - 1];
+    const promise = this.loader.loadAsync(url).then((texture) => {
+      configureSkyTexture(texture);
+      this.remember(slotIndex, texture);
+      return texture;
+    });
     this.pending.set(slotIndex, promise);
     promise.catch(() => this.pending.delete(slotIndex));
     return promise;

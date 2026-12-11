@@ -310,6 +310,8 @@ export class GameScene {
 
     this.world = new World(settings);
     this.world.scene.environment = this.environmentTarget.texture;
+    // El IBL del cielo sustituye al entorno de estudio en cuanto llega la primera cubemap.
+    this.world.attachRenderer(this.renderer);
     this.camera = new THREE.PerspectiveCamera(
       59,
       window.innerWidth / window.innerHeight,
