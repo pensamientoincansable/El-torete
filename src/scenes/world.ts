@@ -28,21 +28,11 @@ import {
 import { ExhaustSmokeSystem, type ExhaustEmitterState } from '../entities/exhaust-smoke';
 import { createTrafficCar } from '../entities/vehicle';
 import { DriftTrack, buildDriftTrack, buildEastFence } from './drift-track';
-import {
-  BUILD_LINE,
-  SERVICE_POINTS,
-  fillerBuildings,
-  type BuildingRecord,
-} from './city-plan';
+import { BUILD_LINE, SERVICE_POINTS, fillerBuildings, type BuildingRecord } from './city-plan';
 import { buildBusinesses, type SolidBox } from './city-businesses';
 import { SkyDome } from './sky-dome';
 import { planTreeSpots } from './tree-plan';
-import {
-  loadTreeTemplate,
-  plantTrees,
-  treeTrunkRadius,
-  type PlantedTrees,
-} from './trees';
+import { loadTreeTemplate, plantTrees, treeTrunkRadius, type PlantedTrees } from './trees';
 
 /** Velocidad del reloj: 1 = tiempo real; 360 = 1 minuto real son 6 horas de juego. */
 export const TIME_SCALE_MIN = 1;
@@ -50,7 +40,6 @@ export const TIME_SCALE_MAX = 360;
 export const TIME_SCALE_DEFAULT = 60;
 /** Hora de inicio de cada partida. */
 const START_HOUR = 16;
-
 
 interface MarkerVisual {
   definition: WorldMarkerDefinition;

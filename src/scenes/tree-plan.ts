@@ -82,7 +82,7 @@ export function planTreeSpots(region: TreeRegion): TreeSpot[] {
       scale,
       yaw: noise * Math.PI * 2,
       tint: TREE_TINTS[Math.floor((seed >> 3) % TREE_TINTS.length)],
-      seed: (seed >> 5) % 997 / 997,
+      seed: ((seed >> 5) % 997) / 997,
     };
 
     // El tronco debe quedar fuera de la calzada; la copa sí puede volar sobre el asfalto.

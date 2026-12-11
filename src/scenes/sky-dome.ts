@@ -49,25 +49,27 @@ export const SKY_DAY_ORDER: readonly number[] = [
   11, // 04:00 noche azul violácea con luna
   18, // 05:00 horizonte pálido previo al alba
   22, // 06:00 resplandor rojo del amanecer
-  8,  // 07:00 nubes rosadas con sol bajo
+  8, // 07:00 nubes rosadas con sol bajo
   17, // 08:00 rosa y lila del alba
-  3,  // 09:00 sol dorado entre nubes
+  3, // 09:00 sol dorado entre nubes
   21, // 10:00 naranjas de mañana
-  2,  // 11:00 sol brillante tras las nubes
-  4,  // 12:00 mediodía azul
-  5,  // 13:00 azul brillante
-  6,  // 14:00 azul intenso con nubes altas
+  2, // 11:00 sol brillante tras las nubes
+  4, // 12:00 mediodía azul
+  5, // 13:00 azul brillante
+  6, // 14:00 azul intenso con nubes altas
   24, // 15:00 bruma dorada de la tarde
-  9,  // 16:00 banda dorada del sol bajo
+  9, // 16:00 banda dorada del sol bajo
   23, // 17:00 nubes rosadas
   20, // 18:00 bruma pálida y gris
   13, // 19:00 ocaso sepia
   19, // 20:00 nubes rojas del ocaso
-  1,  // 21:00 nubes oscuras con luz rosada
-  7,  // 22:00 cirros violetas
+  1, // 21:00 nubes oscuras con luz rosada
+  7, // 22:00 cirros violetas
   16, // 23:00 azul de noche con luna
   25, // 23:50 nubes gris azuladas, funden con la medianoche
-];/** Textura del cielo como color (sRGB), repetible en longitud y sin mipmaps (es un fondo). */
+];
+
+/** Textura del cielo como color (sRGB), repetible en longitud y sin mipmaps (es un fondo). */
 function configureSkyTexture(texture: THREE.Texture): THREE.Texture {
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.wrapS = THREE.RepeatWrapping;
