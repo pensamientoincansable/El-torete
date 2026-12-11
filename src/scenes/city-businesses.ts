@@ -431,18 +431,26 @@ function buildStall(
     box(parent, [0.12, 2.6, 0.12], 0x574941, [stallX + 0.1, 1.3, lot.z + dz]);
   }
   const fruitColors = [0xc94641, 0xd6a441, 0x6c8d54, 0xd0c58f];
+  const fruitGeo = new THREE.IcosahedronGeometry(0.2, 1);
+  const fruitMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.7 });
+  const fruits = new THREE.InstancedMesh(fruitGeo, fruitMat, 8);
+  const fruitDummy = new THREE.Object3D();
   for (let item = 0; item < 8; item += 1) {
-    const fruit = new THREE.Mesh(
-      new THREE.IcosahedronGeometry(0.2, 0),
-      new THREE.MeshStandardMaterial({ color: fruitColors[item % 4] }),
-    );
-    fruit.position.set(
+    fruitDummy.position.set(
       stallX - 1.5 + (item % 2) * 0.7,
       1.1,
       lot.z - 1.6 + Math.floor(item / 2) * 1.1,
     );
-    parent.add(fruit);
+    fruitDummy.scale.setScalar(0.85 + (item % 3) * 0.12);
+    fruitDummy.updateMatrix();
+    fruits.setMatrixAt(item, fruitDummy.matrix);
+    fruits.setColorAt(item, new THREE.Color(fruitColors[item % 4]));
   }
+  fruits.instanceMatrix.needsUpdate = true;
+  if (fruits.instanceColor) fruits.instanceColor.needsUpdate = true;
+  fruits.castShadow = true;
+  fruits.frustumCulled = true;
+  parent.add(fruits);
   // Rótulo en el faldón del toldo, de cara a la acera.
   planeAt(parent, {
     x: stallX + 0.4,

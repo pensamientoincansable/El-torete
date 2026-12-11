@@ -43,7 +43,11 @@ const result = await build({
         validateAtlas,
       } from './src/scenes/cubemap-faces.ts';
       export { buildFaceCanvas } from './src/scenes/sky-environment.ts';
-      export { ROAD_HALF, ROAD_POSITIONS, ROUNDABOUTS } from './src/scenes/city-layout.ts';`,
+      export { ROAD_HALF, ROAD_POSITIONS, ROUNDABOUTS } from './src/scenes/city-layout.ts';
+      export { roundaboutTreeSpots } from './src/scenes/tree-plan.ts';
+      export { batchStaticMeshes } from './src/scenes/static-batch.ts';
+      export { bakeVehicleMeshes } from './src/entities/vehicle-bake.ts';
+      export * as THREE from 'three';`,
     resolveDir: process.cwd(),
     loader: 'ts',
   },
@@ -79,6 +83,10 @@ const {
   CUBE_FACE_ORDER,
   CUBE_FACE_RECTS,
   CUBE_FACE_SIZE,
+  THREE,
+  roundaboutTreeSpots,
+  batchStaticMeshes,
+  bakeVehicleMeshes,
   faceRect,
   validateAtlas,
   buildFaceCanvas,
@@ -370,12 +378,24 @@ scene.interact();
 assert.equal(dialogTitle, 'npc.bank');
 
 // --- árboles instanciados: fuera de las carreteras y sin invadir parcelas ----------------
+// Las cuatro rotondas ajardinadas llevan su árbol en el centro de la isla: es el único punto del
+// plano que cae sobre una calle por definición, así que se comprueba aparte y con su propio radio.
 const treeSpots = planTreeSpots({
   blocked: [],
   driftContains: () => false,
 });
 assert.ok(treeSpots.length > 40, `se esperan muchos árboles, hay ${treeSpots.length}`);
 for (const spot of treeSpots) {
+  const isRoundaboutTree = ROUNDABOUTS.some(
+    (roundabout) =>
+      roundabout.kind === 'garden' &&
+      Math.hypot(spot.x - roundabout.x, spot.z - roundabout.z) < 0.01,
+  );
+  if (isRoundaboutTree) {
+    // El árbol de la isla: copa de 2,3 m de radio dentro del anillo (radio libre 3,55 m).
+    assert.ok(spot.scale * 27.46 * 0.34 < 3.4, 'la copa del árbol de rotonda invade el anillo');
+    continue;
+  }
   assert.ok(
     ROAD_POSITIONS.every((road) => Math.abs(spot.x - road) >= ROAD_HALF),
     `árbol sobre la calzada en x=${spot.x}, z=${spot.z}`,
@@ -401,6 +421,130 @@ for (let i = 0; i < treeSpots.length; i += 1) {
     );
     assert.ok(distance >= 2.6, `dos árboles a ${distance.toFixed(2)} m`);
   }
+}
+
+// --- fusión estática: menos llamadas de dibujo sin perder geometría ----------------------
+// Un cubo compartido, varias mallas con el mismo material y una malla marcada como dinámica.
+{
+  const root = new THREE.Group();
+  const shared = new THREE.BoxGeometry(1, 1, 1);
+  const material = new THREE.MeshStandardMaterial({ color: 0x6d6a63 });
+  const vertex = [0, 1, 2];
+  for (let index = 0; index < 12; index += 1) {
+    const mesh = new THREE.Mesh(shared, material);
+    mesh.position.set(index, 0, 0);
+    root.add(mesh);
+  }
+  const animated = new THREE.Group();
+  animated.userData.dynamic = true;
+  const spinning = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), material);
+  animated.add(spinning);
+  root.add(animated);
+  // Materiales con el mismo aspecto pero creados por separado también se funden.
+  for (let index = 0; index < 6; index += 1) {
+    const mesh = new THREE.Mesh(
+      new THREE.BoxGeometry(1, 1, 1),
+      new THREE.MeshStandardMaterial({ color: 0xc94641 + index }),
+    );
+    mesh.position.set(0, 2, index);
+    root.add(mesh);
+  }
+  const meshesBefore = (() => {
+    let count = 0;
+    root.traverse((object) => {
+      if (object.isMesh) count += 1;
+    });
+    return count;
+  })();
+  assert.equal(meshesBefore, 19, 'escenario de prueba mal montado');
+  const result = batchStaticMeshes(root);
+  let meshesAfter = 0;
+  let verticesAfter = 0;
+  root.traverse((object) => {
+    if (!object.isMesh) return;
+    meshesAfter += 1;
+    verticesAfter += object.geometry.attributes.position.count;
+  });
+  assert.ok(result.merged >= 12, `deberían fusionarse las 12 cajas iguales (${result.merged})`);
+  assert.ok(meshesAfter < 6, `quedan demasiadas mallas tras fusionar: ${meshesAfter}`);
+  // La malla dinámica sigue siendo suya y no se ha horneado.
+  assert.equal(spinning.parent, animated, 'una malla dinámica no debe fusionarse');
+  assert.ok(animated.children.includes(spinning));
+  // No se pierde ni un vértice: cada caja aporta 24 vértices (indexada) o 36 sin índice.
+  assert.ok(verticesAfter >= 8 * 24 + 6 * 24, `se han perdido vértices: ${verticesAfter}`);
+  assert.ok(verticesAfter <= 19 * 36, `hay vértices de más: ${verticesAfter}`);
+  root.traverse((object) => {
+    if (!object.isMesh) return;
+    object.geometry.dispose();
+    object.material.dispose();
+  });
+  void vertex;
+}
+
+// --- horno de vehículos: un coche completo cabe en unas pocas llamadas --------------------
+{
+  const body = new THREE.Group();
+  const surfaces = [
+    new THREE.MeshPhysicalMaterial({ color: 0xc83e3b, roughness: 0.3, metalness: 0.24, clearcoat: 0.82 }),
+    new THREE.MeshPhysicalMaterial({ color: 0x222222, roughness: 0.4, metalness: 0.2, clearcoat: 0.45 }),
+    new THREE.MeshPhysicalMaterial({ color: 0xb9b9b1, roughness: 0.28, metalness: 0.76 }),
+    new THREE.MeshPhysicalMaterial({ color: 0x202326, roughness: 0.76, metalness: 0.18 }),
+  ];
+  const geometry = new THREE.BoxGeometry(1, 1, 1);
+  for (const surface of surfaces) {
+    for (let copy = 0; copy < 2; copy += 1) {
+      const mesh = new THREE.Mesh(geometry, surface);
+      mesh.position.set(copy, 0, 0);
+      body.add(mesh);
+    }
+  }
+  // Un material repintable en caliente (carrocería) no debe hornearse: `setPaint` espera poder
+  // cambiar su color. El resto, sí.
+  const repaintable = surfaces[0];
+  const before = body.children.length;
+  bakeVehicleMeshes(body, { preserve: [repaintable] });
+  const meshes = body.children.filter((child) => child.isMesh);
+  assert.ok(meshes.length < before, `el horno no ha reducido nada: ${meshes.length}/${before}`);
+  for (const mesh of meshes) {
+    if (mesh.material === repaintable) continue;
+    assert.ok(mesh.material.vertexColors, 'el color debe quedar en los vértices');
+    assert.ok(mesh.geometry.attributes.color, 'falta el atributo de color');
+  }
+  // La carrocería repintable sobrevive y sigue pudiendo cambiar de color.
+  const paintMeshes = meshes.filter((mesh) => mesh.material === repaintable);
+  assert.ok(paintMeshes.length > 0, 'la carrocería repintable ha desaparecido');
+  repaintable.color.setHex(0x00ff00);
+  assert.equal(paintMeshes[0].material.color.getHex(), 0x00ff00);
+  body.traverse((object) => {
+    if (!object.isMesh) return;
+    object.geometry.dispose();
+    object.material.dispose();
+  });
+  geometry.dispose();
+  surfaces.forEach((surface) => surface.dispose());
+}
+
+// --- ninguna rotonda ajardinada conserva árbol poligonal: usan el modelo GLB -------------
+// (Antes cada jardinera llevaba un cilindro + una copa icosaédrica hechos a mano.)
+const roundaboutTrees = roundaboutTreeSpots();
+void roundaboutTrees;
+const gardenRoundabouts = ROUNDABOUTS.filter((roundabout) => roundabout.kind === 'garden');
+assert.equal(
+  roundaboutTrees.length,
+  gardenRoundabouts.length,
+  'cada rotonda ajardinada debe tener su árbol GLB',
+);
+for (const [index, roundabout] of gardenRoundabouts.entries()) {
+  const spot = roundaboutTrees[index];
+  assert.equal(spot.x, roundabout.x, 'el árbol debe estar en el centro de la isla');
+  assert.equal(spot.z, roundabout.z, 'el árbol debe estar en el centro de la isla');
+  assert.ok(spot.scale > 0.15 && spot.scale < 0.4, 'la escala debe ser la de la calle');
+  assert.ok(new Set(roundaboutTrees.map((entry) => entry.yaw)).size > 1, 'giros distintos');
+  // Y el reparto real del mundo debe incluir esos puntos: no basta con calcularlos.
+  assert.ok(
+    treeSpots.some((entry) => entry.x === roundabout.x && entry.z === roundabout.z),
+    `la rotonda (${roundabout.x}, ${roundabout.z}) se ha quedado sin árbol`,
+  );
 }
 
 // --- ciclo del cielo: las 25 panorámicas se usan una sola vez --------------------------

@@ -1,4 +1,48 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+
+/**
+ * Funde las piezas estáticas de un grupo (las que comparten material) en una malla por material.
+ * Los grupos articulados no se tocan: solo se recorren sus mallas sueltas.
+ */
+function bakeHumanoidDetails(group: THREE.Group): void {
+  group.updateMatrixWorld(true);
+  const buckets = new Map<
+    THREE.Material,
+    { parts: THREE.BufferGeometry[]; meshes: THREE.Mesh[] }
+  >();
+  const meshes: THREE.Mesh[] = [];
+  // Los subgrupos articulados se marcan como dinámicos: sus mallas no se hornean nunca.
+  const collect = (node: THREE.Object3D): void => {
+    if (node !== group && node.userData.dynamic) return;
+    if (node instanceof THREE.Mesh) meshes.push(node);
+    for (const child of node.children) collect(child);
+  };
+  collect(group);
+  for (const mesh of meshes) {
+    if (Array.isArray(mesh.material) || !mesh.geometry.index) continue;
+    const bucket = buckets.get(mesh.material) ?? { parts: [], meshes: [] };
+    bucket.parts.push(mesh.geometry.clone().applyMatrix4(mesh.matrix));
+    bucket.meshes.push(mesh);
+    buckets.set(mesh.material, bucket);
+  }
+  for (const [surface, bucket] of buckets) {
+    if (bucket.meshes.length < 2) {
+      bucket.parts.forEach((part) => part.dispose());
+      continue;
+    }
+    const merged = mergeGeometries(bucket.parts, false);
+    bucket.parts.forEach((part) => part.dispose());
+    if (!merged) continue;
+    const mesh = new THREE.Mesh(merged, surface);
+    mesh.castShadow = true;
+    for (const source of bucket.meshes) {
+      source.removeFromParent();
+      source.geometry.dispose();
+    }
+    group.add(mesh);
+  }
+}
 
 export interface HumanoidRig {
   root: THREE.Group;
@@ -9,8 +53,20 @@ export interface HumanoidRig {
   head: THREE.Mesh;
 }
 
+/**
+ * Caché de materiales por color: el jugador, los peatones y los conductores comparten tonos
+ * (piel, pelo, vaqueros…). Un material por color en vez de uno por pieza.
+ */
+const materials = new Map<string, THREE.MeshStandardMaterial>();
+
 function material(color: number, roughness = 0.92): THREE.MeshStandardMaterial {
-  return new THREE.MeshStandardMaterial({ color, roughness });
+  const key = `${color}:${roughness}`;
+  let found = materials.get(key);
+  if (!found) {
+    found = new THREE.MeshStandardMaterial({ color, roughness });
+    materials.set(key, found);
+  }
+  return found;
 }
 
 function box(
@@ -69,26 +125,33 @@ export function createHumanoid(
   head.scale.set(0.92, 1.08, 0.91);
   head.castShadow = true;
   torso.add(head);
+  // Pelo y ojos: piezas estáticas del mismo material se fusionan en una sola malla por material
+  // (11 rizos + casquete + 2 ojos pasan de 14 llamadas a 2). Se hace sobre un grupo propio para
+  // no tocar los grupos articulados (brazos, piernas), que sí se animan.
+  const headDetails = new THREE.Group();
+  torso.add(headDetails);
+  const hairMaterial = material(options.hair ?? 0x302832);
   const hair = new THREE.Mesh(
     new THREE.SphereGeometry(0.26, 9, 7, 0, Math.PI * 2, 0, Math.PI * 0.5),
-    material(options.hair ?? 0x302832),
+    hairMaterial,
   );
   hair.position.set(0, 0.8, 0.015);
-  torso.add(hair);
+  headDetails.add(hair);
   // Rizos cortos y desiguales, inspirados en los peinados juveniles de la época.
   for (let i = 0; i < 11; i += 1) {
     const angle = i * 2.4;
     const curl = new THREE.Mesh(
       new THREE.SphereGeometry(0.065 + (i % 3) * 0.008, 8, 6),
-      material(options.hair ?? 0x302832),
+      hairMaterial,
     );
     curl.position.set(Math.cos(angle) * 0.17, 0.91 + (i % 3) * 0.022, Math.sin(angle) * 0.16);
-    torso.add(curl);
+    headDetails.add(curl);
   }
+  const eyeMaterial = material(0x1c2027);
   for (const side of [-1, 1]) {
-    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.022, 5, 4), material(0x1c2027));
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.022, 5, 4), eyeMaterial);
     eye.position.set(side * 0.075, 0.74, -0.221);
-    torso.add(eye);
+    headDetails.add(eye);
   }
 
   const leftArm = new THREE.Group();
@@ -120,6 +183,14 @@ export function createHumanoid(
   }
   torso.add(leftLeg, rightLeg);
 
+  // Las partes articuladas se animan por fotograma (brazos, piernas) y la cabeza se expone en
+  // `HumanoidRig` para poder girarla: todas quedan fuera del horno, que solo toca el torso.
+  for (const articulated of [leftArm, rightArm, leftLeg, rightLeg, head]) {
+    articulated.userData.dynamic = true;
+  }
+  // Se hornea el torso completo (pecho, cintura, cinturón, cuello, cabeza, pelo, rizos y ojos):
+  // son estáticos entre sí. Brazos y piernas quedan fuera por sus marcas `dynamic`.
+  bakeHumanoidDetails(torso);
   return { root, leftArm, rightArm, leftLeg, rightLeg, head };
 }
 

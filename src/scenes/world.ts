@@ -14,7 +14,7 @@ import { PolicePursuitSystem } from '../entities/police-pursuit';
 import { createHumanoid } from '../entities/humanoid';
 import { TrafficSystem } from '../entities/traffic';
 import { TrafficSignalSystem } from './traffic-signals';
-import { buildRoundabouts } from './roundabouts';
+import { buildRoundabouts, roundaboutMaterials } from './roundabouts';
 import { buildBuildingDetails, type BuildingDetails } from './facades';
 import {
   CROSSWALK_OFFSET,
@@ -34,6 +34,7 @@ import { SkyDome } from './sky-dome';
 import { SkyEnvironment } from './sky-environment';
 import { planTreeSpots } from './tree-plan';
 import { loadTreeTemplate, plantTrees, treeTrunkRadius, type PlantedTrees } from './trees';
+import { batchStaticMeshes } from './static-batch';
 
 /** Velocidad del reloj: 1 = tiempo real; 360 = 1 minuto real son 6 horas de juego. */
 export const TIME_SCALE_MIN = 1;
@@ -142,6 +143,7 @@ export class World {
   /** Posición de la cámara del juego, actualizada desde la escena (para la cúpula del cielo). */
   private readonly viewPosition = new THREE.Vector3();
   private nightness = 0;
+  private batchStats = { merged: 0, meshes: 0 };
   private readonly sunOffset = new THREE.Vector3(-40, 62, 26);
 
   constructor(settings: GraphicsSettings) {
@@ -178,6 +180,10 @@ export class World {
     void this.loadTrees();
     this.buildStreetFurniture();
     this.buildMarkers();
+    // Última pasada: funde los cientos de cajas estáticas en una malla por material y celda.
+    // Se hace después de construir la ciudad y antes de los sistemas animados (tráfico,
+    // peatones, policía), que se marcan como dinámicos y quedan fuera.
+    this.batchStaticGeometry();
 
     this.scene.add(this.signals.root);
     this.traffic = new TrafficSystem(this.signals);
@@ -192,6 +198,24 @@ export class World {
     this.rain = this.createRain();
     this.scene.add(this.rain.points);
     this.createPoliceCars();
+  }
+
+  /**
+   * Funde la geometría estática de la ciudad (ver `batchStaticMeshes`). Los objetos que se mueven
+   * o cambian en cada fotograma se marcan con `userData.dynamic` (el aparejo de los polígonos de
+   * servicio) y el batcheo los deja intactos; tráfico, peatones y policía viven en grupos aparte.
+   */
+  private batchStaticGeometry(): void {
+    const result = batchStaticMeshes(this.worldRoot);
+    this.batchStats = result;
+    logger.info(
+      `Geometría estática fusionada: ${result.merged} mallas → ${result.meshes} (una por material y celda).`,
+    );
+  }
+
+  /** Resumen de la fusión para la HUD de depuración y las pruebas. */
+  get batching(): { merged: number; meshes: number } {
+    return this.batchStats;
   }
 
   /** Velocidad del reloj de juego (1 = tiempo real, hasta 360 = 6 h de juego por minuto real). */
@@ -537,14 +561,10 @@ export class World {
     this.worldRoot.add(crosswalks);
     this.worldRoot.add(crosswalks);
 
-    buildRoundabouts(this.worldRoot, {
-      asphalt: roadZMaterial,
-      curb: standard(0x9d947f),
-      grass: standard(0x5b7b48, 0.95),
-      stone: standard(0xa8a195),
-      trunk: standard(0x5a4a3a),
-      foliage: new THREE.MeshStandardMaterial({ color: 0x3f6b3a, roughness: 0.96 }),
-    });
+    buildRoundabouts(
+      this.worldRoot,
+      roundaboutMaterials({ asphalt: roadZMaterial, stone: standard(0xa8a195) }),
+    );
 
     addBox(this.worldRoot, [13, 0.06, 40], roadXMaterial, [0, 0.02, -89]);
     for (let x = -5; x <= 5; x += 2) {
@@ -712,6 +732,8 @@ export class World {
     }
     for (const definition of WORLD_MARKERS) {
       const root = new THREE.Group();
+      // El haz, el anillo y el cono del marcador se animan cada fotograma: fuera del batcheo.
+      root.userData.dynamic = true;
       root.position.set(definition.x, 0, definition.z);
       const beamMaterial = new THREE.MeshBasicMaterial({
         color: definition.color,

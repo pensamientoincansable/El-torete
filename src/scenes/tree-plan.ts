@@ -11,7 +11,13 @@
  *    fuera de cualquier calzada.
  */
 
-import { ROAD_HALF, ROAD_POSITIONS, ROUNDABOUT_BLOCK, nearRoundabout } from './city-layout';
+import {
+  ROAD_HALF,
+  ROAD_POSITIONS,
+  ROUNDABOUTS,
+  ROUNDABOUT_BLOCK,
+  nearRoundabout,
+} from './city-layout';
 import { SERVICE_POINTS } from './city-plan';
 import { TREE_MIN_GAP, type TreeSpot } from './trees';
 
@@ -31,6 +37,11 @@ const CITY_LIMIT = 105;
 const CITY_EAST_EDGE = 84;
 /** Fila exterior de árboles (paralela a las calles de los extremos). */
 const OUTER_ROW = 99;
+/**
+ * Árbol de la isla de las rotondas ajardinadas: escala 0,26 → 7,14 m de alto y 2,3 m de radio
+ * de copa, que cabe de sobra en la isla (radio libre 3,55 m) sin tapar el anillo.
+ */
+const ROUNDABOUT_TREE_SCALE = 0.26;
 
 export interface TreeRegion {
   /** Rectángulos sólidos donde no se puede plantar (edificios, vallas, negocios). */
@@ -54,6 +65,24 @@ function insideRoad(x: number, z: number, margin: number): boolean {
   return (
     ROAD_POSITIONS.some((road) => Math.abs(x - road) < ROAD_HALF + margin) ||
     ROAD_POSITIONS.some((road) => Math.abs(z - road) < ROAD_HALF + margin)
+  );
+}
+
+/**
+ * Árbol central de cada rotonda ajardinada (las de fuente no llevan). Se devuelven aparte y
+ * siempre: son puntos fijos del plano, no dependen de solapes ni de la semilla.
+ */
+export function roundaboutTreeSpots(): TreeSpot[] {
+  return ROUNDABOUTS.filter((roundabout) => roundabout.kind === 'garden').map(
+    (roundabout, index) => ({
+      x: roundabout.x,
+      z: roundabout.z,
+      scale: ROUNDABOUT_TREE_SCALE,
+      // Un giro distinto por rotonda para que las cuatro copas no se vean clonadas.
+      yaw: (index / 4) * Math.PI * 2 + 0.4,
+      tint: TREE_TINTS[(index + 1) % TREE_TINTS.length],
+      seed: index / 4,
+    }),
   );
 }
 
@@ -109,6 +138,9 @@ export function planTreeSpots(region: TreeRegion): TreeSpot[] {
     tryAdd(along, -OUTER_ROW + 3);
     tryAdd(along + 4.5, OUTER_ROW - 3);
   }
+
+  // Las rotondas ajardinadas llevan su árbol en el centro de la isla.
+  spots.push(...roundaboutTreeSpots());
 
   return spots;
 }

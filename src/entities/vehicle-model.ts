@@ -4,6 +4,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { VehicleDefinition } from '../data/vehicles';
 import { makeVehicleShadowTexture } from '../core/procedural-textures';
 import { createHumanoid, type HumanoidRig } from './humanoid';
+import { bakeVehicleMeshes } from './vehicle-bake';
 
 export interface WheelRig {
   pivot: THREE.Group;
@@ -46,11 +47,15 @@ function addMesh(
   surface: Material,
   position: [number, number, number],
   shadow = true,
+  /** `false` deja la geometría como venga (las ruedas se hornearán en un pase aparte). */
+  bakeable = false,
 ): THREE.Mesh {
   const mesh = new THREE.Mesh(geometry, surface);
   mesh.position.set(...position);
   mesh.castShadow = shadow;
   mesh.receiveShadow = shadow;
+  // La carrocería se fusiona por firma de sombreado: le conviene conservar el índice.
+  if (!bakeable) mesh.userData.keepIndex = true;
   parent.add(mesh);
   return mesh;
 }
@@ -148,7 +153,10 @@ function createCabinGeometry(
 }
 
 function mergeStaticMeshes(root: THREE.Group): void {
-  const buckets = new Map<THREE.Material, THREE.BufferGeometry[]>();
+  const buckets = new Map<
+    string,
+    { surface: THREE.Material; geometries: THREE.BufferGeometry[] }
+  >();
   const meshes: THREE.Mesh[] = [];
   root.updateMatrixWorld(true);
   const inverseRoot = root.matrixWorld.clone().invert();
@@ -158,22 +166,27 @@ function mergeStaticMeshes(root: THREE.Group): void {
   for (const mesh of meshes) {
     const relative = inverseRoot.clone().multiply(mesh.matrixWorld);
     const transformed = mesh.geometry.clone().applyMatrix4(relative);
-    const geometry = transformed.index ? transformed.toNonIndexed() : transformed;
+    // Sin `keepIndex` el cuerpo se aplana (las ruedas comparten material y se mezclan mejor así);
+    // con `keepIndex` conserva el índice, que es lo que necesita el horno por firma de sombreado.
+    const flatten = !mesh.userData.keepIndex;
+    const geometry = flatten && transformed.index ? transformed.toNonIndexed() : transformed;
     if (geometry !== transformed) transformed.dispose();
     geometry.deleteAttribute('uv');
     geometry.deleteAttribute('uv1');
     geometry.deleteAttribute('tangent');
     const surface = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
-    const bucket = buckets.get(surface) ?? [];
-    bucket.push(geometry);
-    buckets.set(surface, bucket);
+    // `mergeGeometries` exige el mismo conjunto de atributos e índice: se agrupa por ambos.
+    const key = `${surface.uuid}|${Object.keys(geometry.attributes).sort().join(',')}|${geometry.index ? 'i' : 'f'}`;
+    const bucket = buckets.get(key) ?? { surface, geometries: [] };
+    bucket.geometries.push(geometry);
+    buckets.set(key, bucket);
   }
   if (buckets.size === 0) return;
   for (const mesh of meshes) {
     mesh.parent?.remove(mesh);
     mesh.geometry.dispose();
   }
-  for (const [surface, geometries] of buckets) {
+  for (const { surface, geometries } of buckets.values()) {
     const merged = mergeGeometries(geometries, false);
     geometries.forEach((geometry) => geometry.dispose());
     if (!merged) continue;
@@ -363,6 +376,9 @@ function buildMotorcycle(definition: VehicleDefinition, withDriver: boolean): Ve
   rounded(body, [0.1, 0.1, 0.35], 0.03, chrome, [0.2, 0.54, 0.76]);
   addShadow(group, 0.9, length);
   mergeStaticMeshes(body);
+  // La carrocería se hornea, salvo las superficies que `setPaint` puede repintar en caliente.
+  bakeVehicleMeshes(body, { preserve: [paint, darkPaint] });
+  for (const wheel of wheels) bakeVehicleMeshes(wheel.spinner);
   const driver = withDriver ? addDriver(body, definition.width, 0.96, 0.7, 0.08, true) : null;
   return { group, body, wheels, driver };
 }
@@ -648,7 +664,12 @@ function buildDetailed(definition: VehicleDefinition, withDriver: boolean): Vehi
   }
 
   addShadow(group, width, length);
+  // Carrocería: una malla fusionada por firma de sombreado; las ruedas se hornean en un pase
+  // aparte (2 mallas por rueda → 1) porque giran cada fotograma.
   mergeStaticMeshes(body);
+  // La carrocería se hornea, salvo las superficies que `setPaint` puede repintar en caliente.
+  bakeVehicleMeshes(body, { preserve: [paint, trimPaint] });
+  for (const wheel of wheels) bakeVehicleMeshes(wheel.spinner);
   const driver = withDriver ? addDriver(body, width, bodyTop, cabinHeight, cabinZ, false) : null;
   return { group, body, wheels, driver };
 }
@@ -699,6 +720,7 @@ function buildLowPoly(definition: VehicleDefinition): THREE.Group {
     }
   }
   mergeStaticMeshes(group);
+  bakeVehicleMeshes(group, { preserve: [paint] });
   return group;
 }
 
