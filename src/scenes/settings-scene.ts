@@ -8,8 +8,14 @@ import type {
   Locale,
 } from '../core/types';
 import { settingsForPreset } from '../core/quality';
+import { isFullscreenSupported, onFullscreenChange } from '../core/fullscreen';
 
 export interface SettingsSceneCallbacks {
+  /** El documento está a pantalla completa ahora mismo (lo sabe el navegador, no los ajustes). */
+  fullscreen: boolean;
+  /** Lo que pidió el jugador la última vez: sirve para volver a pedirlo al entrar. */
+  fullscreenPreference: boolean;
+  onFullscreenChange: (enabled: boolean) => void;
   onBack: () => void;
   onSettingsChange: (settings: GraphicsSettings) => void;
   onBindingsChange: (bindings: KeyBindings) => void;
@@ -49,6 +55,31 @@ export function mountSettingsScene(
   let bindings = { ...initialBindings };
   let listeningAction: InputAction | null = null;
   let disposed = false;
+  /**
+   * Estado de pantalla completa. La fuente de la verdad es el navegador: el usuario puede salir
+   * con `Esc` o con el gesto del sistema sin tocar esta pantalla, así que se escucha
+   * `fullscreenchange` y se repinta la fila.
+   */
+  let fullscreen = callbacks.fullscreen;
+  const fullscreenSupported = isFullscreenSupported();
+
+  /**
+   * Fila de pantalla completa. Se oculta donde el navegador no la ofrece (iOS sin `requestFullscreen`)
+   * en vez de enseñar un botón que no hace nada; en ese caso queda la nota del final.
+   */
+  const fullscreenRow = (): string => {
+    if (!fullscreenSupported) {
+      return `<div class="settings-tip settings-tip--fullscreen"><span aria-hidden="true">⛶</span><p>${i18n.t('settings.fullscreenUnavailable')}</p></div>`;
+    }
+    return `
+      <div class="settings-field settings-field--fullscreen">
+        <span class="settings-field__label">${i18n.t('settings.fullscreen')}<b>${fullscreen ? i18n.t('settings.fullscreenOn') : i18n.t('settings.fullscreenOff')}</b></span>
+        <div class="settings-fullscreen-row">
+          <button class="button button--ghost settings-fullscreen" type="button" data-fullscreen-toggle aria-pressed="${fullscreen}">${fullscreen ? i18n.t('settings.exitFullscreen') : i18n.t('settings.enterFullscreen')}</button>
+          <small>${i18n.t('settings.fullscreenHint')}</small>
+        </div>
+      </div>`;
+  };
 
   const render = (): void => {
     if (disposed) return;
@@ -105,6 +136,7 @@ export function mountSettingsScene(
             <label class="settings-field settings-field--select"><span>${i18n.t('settings.language')}</span><select data-locale>
               ${locales.map(({ locale: value, labelKey }) => `<option value="${value}" ${locale === value ? 'selected' : ''}>${i18n.t(labelKey)}</option>`).join('')}
             </select></label>
+            ${fullscreenRow()}
             <div class="settings-tip"><span aria-hidden="true">✦</span><p>${i18n.t('settings.rebindHint')}</p></div>
             <button class="button button--ghost settings-reset" type="button" data-reset>${i18n.t('settings.reset')}</button>
           </section>
@@ -194,6 +226,10 @@ export function mountSettingsScene(
       render();
     });
 
+    root.querySelector('[data-fullscreen-toggle]')?.addEventListener('click', () => {
+      callbacks.onFullscreenChange(!fullscreen);
+    });
+
     root.querySelector('[data-reset]')?.addEventListener('click', () => {
       settings = settingsForPreset('auto', profile);
       callbacks.onSettingsChange({ ...settings });
@@ -240,9 +276,21 @@ export function mountSettingsScene(
   };
 
   window.addEventListener('keydown', onKeyCapture, true);
+  // Si el jugador pidió pantalla completa la última vez y el navegador la soltó (al cambiar de
+  // pestaña, por ejemplo), se vuelve a pedir al entrar en Ajustes. Es la única forma de que la
+  // opción «se recuerde» sin pelearse con el requisito de gesto del navegador.
+  if (callbacks.fullscreenPreference && !fullscreen && fullscreenSupported) {
+    callbacks.onFullscreenChange(true);
+  }
+  const stopWatchingFullscreen = onFullscreenChange((active) => {
+    if (active === fullscreen) return;
+    fullscreen = active;
+    if (!disposed) render();
+  });
   render();
   return () => {
     disposed = true;
+    stopWatchingFullscreen();
     window.removeEventListener('keydown', onKeyCapture, true);
   };
 }

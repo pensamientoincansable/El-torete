@@ -41,7 +41,6 @@ export interface HudFrame {
 
 export interface GameHudCallbacks {
   onPause: () => void;
-  onFullscreen: () => void;
   onToggleCamera: () => void;
   onHotwireAttempt: () => void;
   onHotwireCancel: () => void;
@@ -74,7 +73,6 @@ function sliderToTimeScale(position: number): number {
 }
 
 export class GameHud {
-  private syncFullscreen: () => void = () => undefined;
   readonly root: HTMLElement;
   readonly input: InputManager;
   private readonly i18n: I18n;
@@ -103,12 +101,18 @@ export class GameHud {
       !event.target.classList.contains('game-canvas')
     )
       return;
+    // La barra superior también deja pasar toques al lienzo por los huecos entre botones, y ahí
+    // nacía un joystick encima de ella: se reserva su franja (con un margen para el pulgar).
+    if (this.isInsideHudZone(event.clientX, event.clientY)) return;
     const side: StickSide = event.clientX < window.innerWidth / 2 ? 'move' : 'look';
     const stick = this.sticks[side];
     if (stick.pointerId !== null) return;
     stick.pointerId = event.pointerId;
-    stick.originX = event.clientX;
-    stick.originY = event.clientY;
+    // El aro nace centrado en el dedo; si cae junto a un borde, el centro se corre hacia dentro
+    // lo justo para que el anillo no se salga de la pantalla ni se monte sobre el HUD.
+    const origin = this.clampStickOrigin(side, event.clientX, event.clientY);
+    stick.originX = origin.x;
+    stick.originY = origin.y;
     const element = this.stickElement(side);
     if (element) {
       element.style.left = `${stick.originX}px`;
@@ -119,6 +123,40 @@ export class GameHud {
     if (knob) knob.style.transform = 'translate(0, 0)';
     event.preventDefault();
   };
+
+  /**
+   * Zonas del HUD que no deben crear un joystick: la barra superior y la botonera de abajo.
+   * Se mide en el momento del toque para que valga en cualquier tamaño y orientación (los
+   * porcentajes en CSS no sirven aquí: el recuadro depende del contenido de la barra).
+   */
+  private isInsideHudZone(x: number, y: number): boolean {
+    const margin = 10;
+    for (const selector of ['.hud-topbar', '.touch-controls']) {
+      const zone = this.root.querySelector<HTMLElement>(selector);
+      if (!zone) continue;
+      const rect = zone.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) continue;
+      if (
+        x >= rect.left - margin &&
+        x <= rect.right + margin &&
+        y >= rect.top - margin &&
+        y <= rect.bottom + margin
+      )
+        return true;
+    }
+    return false;
+  }
+
+  /** Centro del stick acotado para que su aro quepa en la ventana sin tocar los bordes. */
+  private clampStickOrigin(side: StickSide, x: number, y: number): { x: number; y: number } {
+    const element = this.stickElement(side);
+    const radius = (element?.offsetWidth ?? 158) / 2;
+    // Sin `Math.max(radius, …)`: en pantallas muy pequeñas el radio manda y el stick queda dentro.
+    return {
+      x: Math.min(window.innerWidth - radius, Math.max(radius, x)),
+      y: Math.min(window.innerHeight - radius, Math.max(radius, y)),
+    };
+  }
   private readonly onStickMove = (event: PointerEvent): void => this.updateStick(event);
   private readonly onStickEnd = (event?: PointerEvent): void => {
     for (const stick of Object.values(this.sticks)) {
@@ -143,7 +181,6 @@ export class GameHud {
             <div class="hud-wallet"><span>${i18n.t('game.cash')}</span><b><span data-money>0</span> <small>${i18n.t('game.currency')}</small></b></div>
             <div class="hud-heat"><span>${i18n.t('game.police')}</span><b data-stars>☆☆☆☆☆</b></div>
             <button class="icon-button hud-camera" type="button" data-camera aria-pressed="false" aria-label="${i18n.t('game.cameraToggle')}" title="${i18n.t('game.cameraToggle')}"><b data-camera-label>3ª</b></button>
-            <button class="icon-button hud-fullscreen" type="button" data-fullscreen aria-pressed="false" aria-label="${i18n.t('game.fullscreen')}" title="${i18n.t('game.fullscreen')}">⛶</button>
             <button class="icon-button hud-pause" type="button" data-pause aria-label="${i18n.t('game.pause')}">Ⅱ</button>
           </div>
         </header>
@@ -509,7 +546,6 @@ export class GameHud {
   }
 
   dispose(): void {
-    document.removeEventListener('fullscreenchange', this.syncFullscreen);
     window.clearTimeout(this.toastTimer);
     window.removeEventListener('pointerdown', this.onStickStart);
     window.removeEventListener('pointermove', this.onStickMove);
@@ -521,17 +557,6 @@ export class GameHud {
 
   private bindControls(): void {
     this.root.querySelector('[data-pause]')?.addEventListener('click', this.callbacks.onPause);
-    const fullscreen = this.root.querySelector<HTMLButtonElement>('[data-fullscreen]');
-    fullscreen?.addEventListener('click', this.callbacks.onFullscreen);
-    this.syncFullscreen = (): void => {
-      const active = Boolean(document.fullscreenElement);
-      fullscreen?.setAttribute('aria-pressed', String(active));
-      fullscreen?.setAttribute(
-        'aria-label',
-        this.i18n.t(active ? 'game.exitFullscreen' : 'game.fullscreen'),
-      );
-    };
-    document.addEventListener('fullscreenchange', this.syncFullscreen);
     this.root
       .querySelector('[data-camera]')
       ?.addEventListener('click', this.callbacks.onToggleCamera);

@@ -1025,6 +1025,34 @@ input:focus-visible {
   width: 100%;
   accent-color: var(--pink);
 }
+/* Pantalla completa: botón grande, estado a la derecha y la pista de que gira a horizontal. */
+.settings-field--fullscreen {
+  margin-top: 15px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(231, 216, 195, 0.14);
+}
+.settings-fullscreen-row {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.settings-fullscreen {
+  width: 100%;
+  min-height: 42px;
+  justify-content: center;
+}
+.settings-fullscreen[aria-pressed='true'] {
+  border-color: rgba(91, 222, 213, 0.62);
+  color: var(--cyan);
+}
+.settings-fullscreen-row small {
+  color: rgba(236, 224, 208, 0.56);
+  font-size: 9px;
+  line-height: 1.4;
+}
+.settings-tip--fullscreen b {
+  color: var(--cyan);
+}
 .settings-toggles {
   display: flex;
   flex-wrap: wrap;
@@ -3205,6 +3233,222 @@ input:focus-visible {
   }
 }
 
+/* ------------------------------------------------------------------------------------------
+   Móvil en horizontal (y pantalla completa en horizontal).
+
+   Con el móvil tumbado la pantalla manda de ancho y solo hay ~360 px de alto, así que el layout
+   de retrato no cabe: el mapa, la tarjeta de misión y los botones se comían media pantalla. Aquí
+   se compacta todo:
+
+   - La barra superior baja de alto y se ocultan los bloques de texto que no se leen a esa
+     distancia (marca, ubicación), dejando pasta, estrellas y los dos botones.
+   - El mapa y la tarjeta de misión se reducen a la esquina izquierda; el mapa se queda como
+     referencia y la misión como una línea.
+   - Los sticks y los botones se hacen más pequeños, para que quepan pulgar y escena a la vez.
+   - El aviso de interacción sube menos (hay menos alto) y el de teclas se oculta: en táctil no
+     aporta.
+
+   Se usa `max-height` en vez de `orientation: landscape` a secas para no tocar escritorios
+   anchos (allí el juego ya está bien y sobra sitio).
+   ------------------------------------------------------------------------------------------ */
+@media (orientation: landscape) and (max-height: 540px) {
+  .game-hud {
+    /* `dvh` sigue al hueco real cuando el navegador enseña u oculta su barra. */
+    height: 100dvh;
+  }
+  .hud-topbar {
+    top: max(4px, var(--safe-top));
+    right: 6px;
+    left: 6px;
+    min-height: 34px;
+    gap: 8px;
+    padding: 4px 6px;
+  }
+  .hud-brand,
+  .hud-location {
+    display: none;
+  }
+  .hud-topbar__right {
+    gap: 9px;
+  }
+  .hud-wallet span,
+  .hud-heat > span {
+    font-size: 5px;
+  }
+  .hud-wallet b {
+    font-size: 9px;
+  }
+  .hud-heat b {
+    font-size: 8px;
+  }
+  .hud-camera {
+    width: 34px;
+    height: 30px;
+  }
+  .hud-pause {
+    width: 27px;
+    height: 27px;
+    font-size: 12px;
+  }
+  .hud-left-stack {
+    top: 44px;
+    left: 6px;
+    width: 172px;
+    gap: 4px;
+  }
+  .mission-card {
+    padding: 6px 7px 6px;
+  }
+  .mission-card__distance,
+  .rep-card {
+    display: none;
+  }
+  .mission-card h2 {
+    margin: 3px 0 2px;
+    font-size: 11px;
+  }
+  .mission-card p {
+    max-width: 158px;
+    font-size: 8px;
+    line-height: 1.25;
+    /* Dos líneas como mucho: el hueco de abajo es para el juego. */
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .map-card {
+    top: 44px;
+    right: 6px;
+    width: 104px;
+    padding: 4px;
+  }
+  .map-card canvas {
+    width: 100%;
+    height: auto;
+  }
+  .map-card__legend,
+  .map-card__header span:first-child {
+    display: none;
+  }
+  .map-card__header {
+    justify-content: center;
+    padding-bottom: 3px;
+    font-size: 6px;
+  }
+  .hud-vehicle {
+    bottom: max(96px, calc(var(--safe-bottom) + 88px));
+    left: 50%;
+    width: min(300px, calc(100vw - 150px));
+    transform: translateX(-50%);
+    padding: 5px 8px;
+  }
+  .hud-vehicle__speed b {
+    font-size: 14px;
+  }
+  .interaction-prompt {
+    bottom: max(96px, calc(var(--safe-bottom) + 90px));
+    min-width: 168px;
+    padding: 6px 9px;
+  }
+  .interaction-prompt__arrow {
+    display: none;
+  }
+  .hud-bottom-hint,
+  .touch-hint {
+    display: none;
+  }
+  /* Sticks más pequeños: en 360 px de alto, uno de 158 px quitaba media pantalla. */
+  .touch-stick {
+    width: 120px;
+    height: 120px;
+  }
+  .touch-stick__ring {
+    inset: 6px;
+  }
+  .touch-stick__knob {
+    width: 52px;
+    height: 52px;
+  }
+  .touch-stick__label {
+    bottom: -14px;
+    font-size: 6px;
+  }
+  .touch-controls {
+    right: 8px;
+    bottom: max(6px, calc(var(--safe-bottom) + 4px));
+    left: 8px;
+    min-height: 0;
+  }
+  .touch-action-stack {
+    width: 140px;
+    gap: 5px;
+  }
+  .touch-action {
+    min-height: 40px;
+    gap: 1px;
+  }
+  .touch-action span {
+    font-size: 13px;
+  }
+  .touch-action b {
+    font-size: 6px;
+  }
+  .drive-pedal {
+    width: 62px;
+    height: 62px;
+    gap: 2px;
+  }
+  .drive-pedal--throttle {
+    width: 76px;
+    height: 76px;
+  }
+  .drive-pedal span {
+    font-size: 17px;
+  }
+  .drive-pedal b {
+    font-size: 6px;
+  }
+  .game-hud.is-driving .touch-action-stack {
+    bottom: 0;
+  }
+  .game-hud.is-driving .touch-action--main {
+    width: 74px;
+    min-height: 38px;
+  }
+}
+
+@media (pointer: coarse) and (orientation: landscape) and (max-height: 540px) {
+  /* En horizontal la botonera es más ancha que el min-width de 681 px de retrato: se unifican
+     los dos tamaños para no acabar con botones de 96 px en una pantalla de 360 px de alto. */
+  .touch-action-stack {
+    width: 152px;
+    gap: 6px;
+  }
+  .touch-action {
+    min-height: 44px;
+  }
+  .drive-pedal {
+    width: 66px;
+    height: 66px;
+  }
+  .drive-pedal--throttle {
+    width: 80px;
+    height: 80px;
+  }
+  .touch-stick {
+    width: 126px;
+    height: 126px;
+  }
+  .touch-stick__knob {
+    width: 56px;
+    height: 56px;
+  }
+  .hud-vehicle {
+    bottom: max(100px, calc(var(--safe-bottom) + 92px));
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -3255,9 +3499,4 @@ input:focus-visible {
   margin: 0 0 0.6rem;
   font-size: 0.78rem;
   opacity: 0.75;
-}
-
-.hud-fullscreen[aria-pressed='true'] {
-  outline: 2px solid #e6b54f;
-  outline-offset: 2px;
 }
