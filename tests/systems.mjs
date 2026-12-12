@@ -79,6 +79,9 @@ const result = await build({
       export { roundaboutTreeSpots } from './src/scenes/tree-plan.ts';
       export { batchStaticMeshes } from './src/scenes/static-batch.ts';
       export { bakeVehicleMeshes } from './src/entities/vehicle-bake.ts';
+      export { buildSidewalkGraph as buildCrowdGraph } from './src/entities/sidewalk-graph.ts';
+      export { CrowdSystem as CrowdSystemForTest } from './src/entities/crowd.ts';
+      export { TrafficSignalSystem as TrafficSignalSystemForTest } from './src/scenes/traffic-signals.ts';
       export * as THREE from 'three';`,
     resolveDir: process.cwd(),
     loader: 'ts',
@@ -129,6 +132,9 @@ const {
   buildFaceCanvas,
   ROAD_HALF,
   ROAD_POSITIONS,
+  buildCrowdGraph,
+  CrowdSystemForTest,
+  TrafficSignalSystemForTest,
   ROAD_WIDTH,
   ROUNDABOUTS,
   MAP_HALF,
@@ -1088,3 +1094,87 @@ assert.equal(characterAssetsInUse(), 0, 'al cerrar el último mundo la retenció
 // Un `release` de más no deja el contador en negativo (rompería todos los recuentos posteriores).
 releaseCharacterAssets();
 assert.equal(characterAssetsInUse(), 0, 'soltar de más no baja de cero');
+
+// --- Multitud sobre la red de aceras ----------------------------------------------------------
+// Dos requisitos del juego que este test fija para siempre:
+//  1. La red tiene que estar **toda conectada**: si una acera queda suelta, los peatones de esa
+//     zona se quedan encerrados y el jugador los ve parados.
+//  2. Los peatones **no pueden pisar la calzada fuera de un paso de cebra**. Es la regla que pidió
+//     el usuario: cruzan la calle por la cebra, nunca por mitad.
+const sidewalkGraph = buildCrowdGraph();
+assert.ok(sidewalkGraph.nodes.length > 100, 'la red de aceras debe tener nodos');
+{
+  const seen = new Set([0]);
+  const queue = [0];
+  while (queue.length > 0) {
+    const current = queue.pop();
+    for (const link of sidewalkGraph.nodes[current].links) {
+      if (!seen.has(link.to)) {
+        seen.add(link.to);
+        queue.push(link.to);
+      }
+    }
+  }
+  assert.equal(seen.size, sidewalkGraph.nodes.length, 'toda la red de aceras debe estar conectada');
+  const crosswalks = sidewalkGraph.nodes.reduce(
+    (sum, node) => sum + node.links.filter((link) => link.crosswalk).length,
+    0,
+  );
+  assert.ok(crosswalks > 0, 'la red debe tener pasos de cebra');
+}
+
+globalThis.self ??= globalThis;
+globalThis.window ??= globalThis;
+const stubCanvas = () => ({
+  width: 1,
+  height: 1,
+  addEventListener() {},
+  removeEventListener() {},
+  style: {},
+  getContext: () => null,
+  setAttribute() {},
+});
+globalThis.document ??= {
+  createElementNS: stubCanvas,
+  createElement: stubCanvas,
+  getContext: () => null,
+};
+if (typeof TrafficSignalSystemForTest === 'function') {
+  const testSignals = new TrafficSignalSystemForTest();
+  const testCrowd = new CrowdSystemForTest(testSignals, sidewalkGraph);
+  const onRoadway = (x, z) =>
+    ROAD_POSITIONS.some(
+      (road) =>
+        (Math.abs(x - road) < ROAD_HALF && Math.abs(z) < 110) ||
+        (Math.abs(z - road) < ROAD_HALF && Math.abs(x) < 110),
+    );
+  let asphaltFrames = 0;
+  const startPositions = testCrowd.agents.slice(0, 17).map((agent) => ({ x: agent.x, z: agent.z }));
+  for (let frame = 0; frame < 60 * 60; frame += 1) {
+    testSignals.update(1 / 60, 0.6);
+    testCrowd.update(1 / 60);
+    for (let index = 0; index < testCrowd.activeCount; index += 1) {
+      const agent = testCrowd.agents[index];
+      if (!onRoadway(agent.x, agent.z)) continue;
+      // Sobre calzada solo vale si el tramo que está recorriendo es un paso de cebra.
+      const from = testCrowd.agents[index].path[Math.max(0, agent.step - 1)];
+      const crossing = sidewalkGraph.nodes[from]?.links.some(
+        (link) => link.to === agent.path[agent.step] && link.crosswalk,
+      );
+      if (!crossing) asphaltFrames += 1;
+    }
+  }
+  assert.equal(asphaltFrames, 0, 'ningún peatón puede pisar la calzada fuera de un paso de cebra');
+  const walked = testCrowd.agents
+    .slice(0, 17)
+    .map((agent, index) =>
+      Math.hypot(agent.x - startPositions[index].x, agent.z - startPositions[index].z),
+    );
+  assert.ok(
+    walked.every((distance) => distance > 10),
+    'en un minuto todos los peatones tienen que haberse movido (no vale quedarse quieto)',
+  );
+  console.log(
+    `Multitud: red de ${sidewalkGraph.nodes.length} nodos conectada, peatones sin pisar calzada y en movimiento.`,
+  );
+}

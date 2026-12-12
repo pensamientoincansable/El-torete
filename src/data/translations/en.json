@@ -317,5 +317,6 @@
   "game.timeRealtime": "Real time",
   "game.timeSpeedValue": "1 real min = {hours} game h",
   "game.timeSpeedHint": "Speeds up day and night while paused; the clock keeps this speed when you resume.",
-  "game.fullscreenUnavailable": "Full screen is not available in this browser."
+  "game.fullscreenUnavailable": "Full screen is not available in this browser.",
+  "brightness": "Brightness"
 }

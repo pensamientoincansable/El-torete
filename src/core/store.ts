@@ -35,6 +35,7 @@ export const DEFAULT_SETTINGS: GraphicsSettings = {
   fpsTarget: 60,
   dynamicResolution: true,
   debug: false,
+  brightness: 1,
 };
 
 export function createNewSave(slot = 1): GameSave {
