@@ -1,0 +1,266 @@
+/**
+ * Personaje principal y vecinos, a partir del modelo 3D del repositorio.
+ *
+ * ## Piezas
+ *
+ *  - `src/assets/personajes/optimized/character.glb`: malla reducida del original (96 047 →
+ *    89 140 triángulos) con su esqueleto de 65 huesos (mismos nodos y `Armature` que el original,
+ *    nombres limpios) y sin textura dentro.
+ *  - `src/assets/personajes/optimized/color.webp`: la textura de color original, a 1 024² (la de
+ *    2 048² pesaba el triple para un modelo que en pantalla mide ~200 px).
+ *  - `src/assets/personajes/optimized/animations.glb`: las animaciones Mixamo de los FBX,
+ *    retargeteadas y con los nombres de hueso limpios (`Hips`, `Spine`…). Generados por
+ *    `scripts/build-character-animations.mjs`.
+ *
+ * ## Variantes sin duplicar malla
+ *
+ * Todos los personajes comparten la misma malla, el mismo esqueleto y la misma textura: la
+ * silueta es idéntica para todos, como se pidió. Lo que cambia entre ellos es el color de cada
+ * región (`head`, `torso`, `legs`, que el horneado separó en tres primitivas) mediante el color
+ * del material, que multiplica la textura. Así un vecino con otra chaqueta y otro pelo no cuesta
+ * ni un byte de descarga ni una malla más: solo un material distinto (y three agrupa las
+ * llamadas de dibujo por material, así que tampoco multiplica draw calls dentro del mismo grupo).
+ *
+ * La textura es un mosaico de colores (cada isla de UV cae en una tesela), de ahí que el tinte
+ * por región funcione tan bien: tiñe la isla entera, no un degradado.
+ */
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
+import characterUrl from '../assets/personajes/optimized/character.glb?url';
+import animationsUrl from '../assets/personajes/optimized/animations.glb?url';
+import colorUrl from '../assets/personajes/optimized/color.webp?url';
+
+/** Altura real del personaje en el juego. */
+export const CHARACTER_HEIGHT = 1.74;
+/**
+ * Altura del modelo dentro de su GLB. El esqueleto del original vive en su propio espacio (bajo
+ * un nodo `Armature` con escala 0,01 y rotación a Y-arriba), así que la malla se guarda tal cual
+ * y es el runtime quien la lleva a metros. Escalar dentro del horneado dejaría el esqueleto y las
+ * matrices inversas de piel en espacios distintos.
+ */
+export const MODEL_HEIGHT = 4.867;
+
+/** Regiones en que el horneado separó la malla, en el orden de las primitivas. */
+export const CHARACTER_REGIONS = ['head', 'torso', 'legs'] as const;
+
+export type CharacterRegion = (typeof CHARACTER_REGIONS)[number];
+
+/** Colores de una variante: uno por región. */
+export type CharacterPalette = Record<CharacterRegion, number>;
+
+/**
+ * Variantes del reparto. La silueta es la misma para todos; cambian el peinado (color de la
+ * región de la cabeza, que incluye el pelo) y la ropa (torso y piernas).
+ */
+export interface CharacterVariant {
+  id: string;
+  palette: CharacterPalette;
+  /** Altura del personaje en metros: los vecinos tienen alturas distintas. */
+  height: number;
+}
+
+export const CHARACTER_VARIANTS: Record<string, CharacterVariant> = {
+  player: {
+    id: 'player',
+    // El chaval del barrio: pelo castaño oscuro, cazadora azul y vaqueros.
+    palette: { head: 0xffffff, torso: 0x6f8fbf, legs: 0x4a5566 },
+    height: CHARACTER_HEIGHT,
+  },
+  neighbor: {
+    id: 'neighbor',
+    palette: { head: 0xffd9b3, torso: 0xc4553d, legs: 0x3f3a35 },
+    height: 1.71,
+  },
+  courier: {
+    id: 'courier',
+    palette: { head: 0x8a5a3b, torso: 0x7f9b5a, legs: 0x2f3540 },
+    height: 1.68,
+  },
+  driver: {
+    id: 'driver',
+    palette: { head: 0xffffff, torso: 0x4d5a60, legs: 0x30323a },
+    height: CHARACTER_HEIGHT,
+  },
+};
+
+/** Nombre de clip → nombre en el GLB de animaciones. */
+export type CharacterClip = 'idle' | 'walk' | 'run' | 'jump' | 'sit' | 'talk';
+
+interface CharacterAssets {
+  scene: THREE.Group;
+  clips: THREE.AnimationClip[];
+  texture: THREE.Texture;
+}
+
+let assets: Promise<CharacterAssets> | null = null;
+
+/**
+ * Carga (una sola vez) la malla, las animaciones y la textura. Las tres peticiones van en
+ * paralelo; las instancias comparten la textura y las animaciones, que son inmutables.
+ */
+export function loadCharacterAssets(): Promise<CharacterAssets> {
+  if (assets) return assets;
+  assets = (async () => {
+    const loader = new GLTFLoader();
+    const [character, animations, texture] = await Promise.all([
+      loader.loadAsync(characterUrl),
+      loader.loadAsync(animationsUrl),
+      new THREE.TextureLoader().loadAsync(colorUrl),
+    ]);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.flipY = false;
+    texture.anisotropy = 4;
+    // La malla trae tres primitivas (una por región) que comparten material y textura.
+    character.scene.traverse((object) => {
+      if (!(object instanceof THREE.Mesh)) return;
+      object.castShadow = true;
+      object.receiveShadow = true;
+      object.frustumCulled = true;
+    });
+    return { scene: character.scene, clips: animations.animations, texture };
+  })();
+  assets.catch(() => {
+    assets = null;
+  });
+  return assets;
+}
+
+export interface CharacterModel {
+  root: THREE.Group;
+  /** Material del personaje (uno solo: el color por región va dentro del shader). */
+  material: THREE.MeshStandardMaterial;
+  mixer: THREE.AnimationMixer;
+  actions: Partial<Record<CharacterClip, THREE.AnimationAction>>;
+  /** Cambia el tinte de una región (pelo, ropa) sin recargar nada. */
+  setRegionColor(region: CharacterRegion, color: number): void;
+  /** Cambia a otro clip con un fundido corto (no reinicia si ya está sonando). */
+  play(clip: CharacterClip, fade?: number): void;
+  /** Clip que suena ahora mismo. */
+  get current(): CharacterClip | null;
+  update(delta: number): void;
+  dispose(): void;
+}
+
+/**
+ * Material del personaje: un `MeshStandardMaterial` normal al que se le inyecta el atributo
+ * `aregion` (0 cabeza, 1 torso, 2 piernas que escribe el horneado) y el color de la variante.
+ *
+ * Por qué así y no tres materiales: tres materiales por personaje son tres draw calls, y con
+ * vecinos repartidos por la ciudad eso se nota. Con un solo material y el reparto en el shader,
+ * cada personaje se dibuja en una llamada y el color de cada variante son 9 floats en una
+ * `uniform` (lo que además permite retintar en caliente sin tocar la textura).
+ */
+function createCharacterMaterial(
+  texture: THREE.Texture,
+  palette: CharacterPalette,
+): THREE.MeshStandardMaterial {
+  const material = new THREE.MeshStandardMaterial({
+    map: texture,
+    roughness: 0.84,
+    metalness: 0,
+    side: THREE.FrontSide,
+  });
+  const colors = [
+    new THREE.Color(palette.head),
+    new THREE.Color(palette.torso),
+    new THREE.Color(palette.legs),
+  ];
+  const uniforms = {
+    uRegionHead: { value: colors[0] },
+    uRegionTorso: { value: colors[1] },
+    uRegionLegs: { value: colors[2] },
+  };
+  material.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, uniforms);
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        '#include <common>\nattribute float aregion;\nvarying float vRegion;',
+      )
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvRegion = aregion;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        '#include <common>\nvarying float vRegion;\nuniform vec3 uRegionHead;\nuniform vec3 uRegionTorso;\nuniform vec3 uRegionLegs;',
+      )
+      // `color_fragment` es donde el material aplica `diffuseColor *= vColor`; el tinte de región
+      // entra ahí mismo, antes de la iluminación, para que se comporte como un color de material.
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        vec3 regionColor = vRegion < 0.5 ? uRegionHead : (vRegion < 1.5 ? uRegionTorso : uRegionLegs);
+        diffuseColor.rgb *= regionColor;`,
+      );
+  };
+  // Clave estable: sin esto three recompila el shader cada vez que aparece una variante nueva.
+  material.customProgramCacheKey = () => 'character-region-tint';
+  material.name = 'character';
+  // Guarda una referencia para poder retintar después (`setRegionColor`).
+  material.userData.regionUniforms = uniforms;
+  return material;
+}
+
+/**
+ * Construye una instancia del personaje con la paleta indicada.
+ *
+ * `SkeletonUtils.clone` duplica el esqueleto (cada instancia tiene sus huesos) pero **comparte**
+ * geometría y texturas: tres vecinos ocupan lo de una malla en memoria de GPU.
+ */
+export function createCharacter(
+  variant: CharacterVariant = CHARACTER_VARIANTS.player,
+  loaded: CharacterAssets,
+): CharacterModel {
+  const root = cloneSkinned(loaded.scene) as THREE.Group;
+  const material = createCharacterMaterial(loaded.texture, variant.palette);
+  const uniforms = material.userData.regionUniforms as Record<string, { value: THREE.Color }>;
+  root.traverse((object) => {
+    if (!(object instanceof THREE.Mesh)) return;
+    object.material = material;
+    object.castShadow = true;
+    object.receiveShadow = true;
+  });
+  root.scale.setScalar(variant.height / MODEL_HEIGHT);
+
+  const mixer = new THREE.AnimationMixer(root);
+  const actions: Partial<Record<CharacterClip, THREE.AnimationAction>> = {};
+  for (const clip of loaded.clips) {
+    const action = mixer.clipAction(clip);
+    action.enabled = true;
+    actions[clip.name as CharacterClip] = action;
+  }
+  let current: CharacterClip | null = null;
+  const model: CharacterModel = {
+    root,
+    material,
+    mixer,
+    actions,
+    setRegionColor(region, color) {
+      const key = `uRegion${region[0].toUpperCase()}${region.slice(1)}`;
+      uniforms[key].value.set(color);
+    },
+    get current() {
+      return current;
+    },
+    play(clip, fade = 0.18) {
+      if (current === clip) return;
+      const next = actions[clip];
+      if (!next) return;
+      const previous = current ? actions[current] : null;
+      next.reset().setEffectiveWeight(1).fadeIn(fade).play();
+      if (previous) previous.fadeOut(fade);
+      current = clip;
+    },
+    update(delta) {
+      mixer.update(delta);
+    },
+    dispose() {
+      this.mixer.stopAllAction();
+      this.material.dispose();
+      this.root.removeFromParent();
+    },
+  };
+  // Por defecto, respiración: el personaje nunca queda en la pose de reposo congelada.
+  model.play('idle', 0);
+  return model;
+}

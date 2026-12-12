@@ -435,6 +435,20 @@ export function serviceFrontOf(business: BusinessDefinition): { x: number; z: nu
   return sidewalkFront(lotByKey(business.lot), business.side);
 }
 
+/**
+ * Giro Y de un vecino que espera en su punto de servicio mirando a la calle.
+ *
+ * El modelo del personaje mira a **+z**, así que para que mire en la dirección `(dx, dz)` el giro
+ * es `atan2(dx, dz)`. La dirección es la de `SIDE_DIRECTION` del lado de la fachada: hacia fuera
+ * del negocio, es decir, hacia la acera y la calle.
+ */
+export function npcYaw(marker: string): number {
+  const business = BUSINESSES.find((entry) => entry.marker === marker);
+  if (!business) return 0;
+  const direction = SIDE_DIRECTION[business.side];
+  return Math.atan2(direction.x, direction.z);
+}
+
 /** Puntos de servicio por marcador, calculados desde el plano (las misiones los usan). */
 export const SERVICE_POINTS: Readonly<Record<string, { x: number; z: number }>> =
   Object.fromEntries(

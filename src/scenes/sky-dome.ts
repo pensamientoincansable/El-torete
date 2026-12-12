@@ -90,8 +90,8 @@ const fragmentShader = /* glsl */ `
   uniform sampler2D uFrameB;
   uniform float uHasA;
   uniform float uHasB;
-  uniform float uMix;
   uniform float uBrightness;
+  uniform float uCrossfade;
   uniform float uYaw;
   uniform vec3 uHorizonColor;
   uniform vec3 uZenithColor;
@@ -112,9 +112,12 @@ const fragmentShader = /* glsl */ `
     vec3 ground = uHorizonColor * mix(0.34, 0.12, smoothstep(0.5, 0.0, v));
     vec3 fallback = mix(ground, sky, smoothstep(0.485, 0.515, v));
 
+    // La primera textura manda; la segunda solo entra durante el cruce. Su peso lo lleva un
+    // reloj propio (uniforme de cruce), no la posición del reloj del mundo.
     vec3 a = uHasA > 0.5 ? texture2D(uFrameA, vec2(u, v)).rgb : fallback;
-    vec3 b = uHasB > 0.5 ? texture2D(uFrameB, vec2(u, v)).rgb : fallback;
-    vec3 color = (uHasA > 0.5 && uHasB > 0.5) ? mix(a, b, uMix) : (uHasA > 0.5 ? a : b);
+    vec3 b = uHasB > 0.5 ? texture2D(uFrameB, vec2(u, v)).rgb : a;
+    float mixB = uHasB > 0.5 ? clamp(uCrossfade, 0.0, 1.0) : 0.0;
+    vec3 color = mix(a, b, mixB);
 
     // Exposición del cielo. Las panorámicas nocturnas son casi negras: al bajar el brillo se
     // mezcla el degradado de esa hora para que el firmamento siga teniendo cielo y horizonte.
@@ -173,7 +176,12 @@ function fallbackColors(hours: number): void {
  */
 const SKY_YAW = 0.157;
 
-const CACHE_LIMIT = 4;
+/**
+ * Panorámicas que se guardan decodificadas a la vez. Cada una ocupa 1 024×512 en VRAM (2 MB en
+ * RGBA): ocho son 16 MB, un precio bajo por no volver a descargar una imagen que se acaba de
+ * soltar (con 25 imágenes y el reloj a 360× se usan todas en pocos minutos).
+ */
+const CACHE_LIMIT = 8;
 
 /** Orden del ciclo: la tabla del día filtrada por las imágenes presentes en el bundle. */
 function skyDayOrder(frameCount: number): readonly number[] {
@@ -198,8 +206,8 @@ export class SkyDome {
     uFrameB: { value: null as THREE.Texture | null },
     uHasA: { value: 0 },
     uHasB: { value: 0 },
-    uMix: { value: 0 },
     uBrightness: { value: 1 },
+    uCrossfade: { value: 0 },
     uYaw: { value: SKY_YAW },
     uHorizonColor: { value: new THREE.Color(0x2b2f47) },
     uZenithColor: { value: new THREE.Color(0x0a0c1a) },
@@ -208,6 +216,27 @@ export class SkyDome {
   private wantedA = -1;
   private wantedB = -1;
   /**
+   * Cruce en curso (fundido entre una panorámica ya visible y la siguiente).
+   *
+   * El cielo no puede limitarse a mezclar `A` y `B` con la posición del reloj: con el tiempo
+   * acelerado (hasta 360×, o sea una imagen cada cuatro segundos) la textura siguiente casi
+   * nunca ha llegado cuando el reloj entra en su tramo. Al faltar, el shader dibujaba la de
+   * reserva y, en cuanto llegaba, el cielo saltaba de golpe a media mezcla. Aquí el cruce va por
+   * su propio reloj: arranca cuando la textura está disponible y avanza a ritmo constante, así
+   * que nunca se mezcla con una imagen ausente ni se reinicia a mitad de fundido.
+   */
+  private crossfade: {
+    from: THREE.Texture;
+    fromSlot: number;
+    to: THREE.Texture;
+    toSlot: number;
+    elapsed: number;
+    duration: number;
+  } | null = null;
+  /** Segundos que dura el fundido entre panorámicas (se ajusta al ritmo del reloj). */
+  private crossfadeSeconds = 1.1;
+
+  /**
    * Textura de 1×1 que se deja enlazada mientras no hay panorama cargado: así los samplers
    * nunca son nulos (algunos drivers avisan al muestrear una textura vacía).
    */
@@ -215,8 +244,11 @@ export class SkyDome {
 
   constructor() {
     this.fallback.needsUpdate = true;
-    this.uniforms.uFrameA.value = this.fallback;
-    this.uniforms.uFrameB.value = this.fallback;
+    // Las ranuras empiezan vacías (nulas): el shader ya sabe dibujar el degradado de reserva sin
+    // textura. Si se dejara aquí la textura de 1×1, `select()` no podría distinguir «no hay
+    // imagen todavía» de «hay una imagen» y el cielo se quedaría en el degradado para siempre.
+    this.uniforms.uFrameA.value = null;
+    this.uniforms.uFrameB.value = null;
     const material = new THREE.ShaderMaterial({
       uniforms: this.uniforms,
       vertexShader,
@@ -261,7 +293,13 @@ export class SkyDome {
    * Coloca el cielo para una hora del día (0 a 24). `brightness` modula la exposición del
    * cielo (0.5–1) sin llegar nunca al negro. La cúpula sigue a la cámara.
    */
-  update(hours: number, brightness: number, cameraPosition: THREE.Vector3): void {
+  update(
+    hours: number,
+    brightness: number,
+    cameraPosition: THREE.Vector3,
+    delta = 1 / 60,
+    timeScale = 60,
+  ): void {
     this.mesh.position.copy(cameraPosition);
     this.uniforms.uBrightness.value = THREE.MathUtils.clamp(brightness, 0.68, 1.2);
     fallbackColors(hours);
@@ -270,14 +308,115 @@ export class SkyDome {
 
     const count = this.order.length;
     if (!count) return;
-    // Cada imagen ocupa 1/count del día y la última se funde con la primera, así el bucle de
-    // medianoche no da un salto de color.
-    const position = ((((hours % 24) + 24) % 24) / 24) * count;
-    const slotA = Math.floor(position) % count;
-    const slotB = (slotA + 1) % count;
-    this.uniforms.uMix.value = position - Math.floor(position);
-    if (slotA !== this.wantedA) this.select(slotA, 'A');
-    if (slotB !== this.wantedB) this.select(slotB, 'B');
+    // Duración de cada tramo en segundos reales: con el reloj muy acelerado (360×) cada imagen
+    // dura menos de 10 s, así que el fundido se acorta para llegar entero al siguiente cambio.
+    const slotSeconds = ((24 / count) * 3600) / Math.max(1, timeScale);
+    this.crossfadeSeconds = THREE.MathUtils.clamp(slotSeconds * 0.35, 0.35, 1.4);
+    const normalized = (((hours % 24) + 24) % 24) / 24;
+    const slotNow = Math.floor(normalized * count) % count;
+
+    // Primera imagen: se aplica en cuanto llega, sin fundido contra nada. Se pide **una sola
+    // vez** (si se volviera a pedir cada fotograma, con el reloj acelerado la petición se
+    // quedaría siempre a medio camino y el cielo no pasaría nunca del degradado).
+    if (this.uniforms.uHasA.value === 0) {
+      if (this.wantedA < 0) {
+        this.wantedA = slotNow;
+        this.select(slotNow, 'A');
+      }
+      const first = this.cache.get(this.wantedA);
+      if (first) {
+        this.uniforms.uFrameA.value = first;
+        this.uniforms.uHasA.value = 1;
+      }
+      this.warmUp(slotNow, timeScale);
+      return;
+    }
+
+    // Avance del cruce en curso: al terminar, la imagen de destino pasa a ser la principal.
+    this.advanceCrossfade(delta);
+    this.warmUp(slotNow, timeScale);
+    if (this.crossfade) return;
+
+    // Imagen visible y objetivo. Mientras el reloj esté dentro del tramo de la imagen visible no
+    // hay nada que cambiar; en el primer fotograma del tramo siguiente (o si el reloj avanzó más
+    // de un tramo de golpe) se inicia el cruce hacia la imagen de ese tramo.
+    const current = this.wantedA;
+    if (slotNow === current) return;
+    const target = this.cache.get(slotNow) ?? this.cache.get((current + 1) % count);
+    const targetSlot = this.cache.has(slotNow) ? slotNow : (current + 1) % count;
+    if (target && target !== this.uniforms.uFrameA.value) {
+      this.beginCrossfade(current, targetSlot, target);
+    }
+  }
+
+  /**
+   * Prepara las imágenes del entorno del tramo actual: la suya, la anterior (por si el ciclo
+   * cierra en falso) y las dos siguientes. Cuando el reloj llegue a su tramo estarán listas, y
+   * el fundido puede empezar de inmediato.
+   */
+  private warmUp(slotNow: number, timeScale: number): void {
+    const count = this.order.length;
+    const lookahead = timeScale > 200 ? 2 : 1;
+    const wanted = [
+      slotNow,
+      this.wantedA,
+      (this.wantedA + 1) % count,
+      ...Array.from({ length: lookahead }, (_, index) => (this.wantedA + 2 + index) % count),
+      (this.wantedA + count - 1) % count,
+    ];
+    for (const slot of wanted) {
+      if (slot < 0 || this.cache.has(slot) || this.pending.has(slot)) continue;
+      void this.load(slot);
+    }
+  }
+
+  /** Arranca un fundido entre la imagen visible y la siguiente (ya cargada). */
+  private beginCrossfade(fromSlot: number, toSlot: number, to: THREE.Texture): void {
+    const from = this.uniforms.uFrameA.value;
+    if (!from) {
+      // Sin imagen previa (primer fotograma tras una recarga): cambio directo.
+      this.uniforms.uFrameA.value = to;
+      this.uniforms.uHasA.value = 1;
+      this.wantedA = toSlot;
+      this.uniforms.uCrossfade.value = 0;
+      return;
+    }
+    this.uniforms.uFrameB.value = to;
+    this.uniforms.uHasB.value = 1;
+    this.wantedB = toSlot;
+    this.uniforms.uCrossfade.value = 0;
+    this.crossfade = {
+      from,
+      fromSlot,
+      to,
+      toSlot,
+      elapsed: 0,
+      duration: this.crossfadeSeconds,
+    };
+  }
+
+  /** Avanza el fundido y lo cierra pasando la imagen de destino a la ranura principal. */
+  private advanceCrossfade(delta: number): void {
+    const fade = this.crossfade;
+    if (!fade) return;
+    fade.elapsed += Math.max(0, delta);
+    const t = Math.min(1, fade.elapsed / fade.duration);
+    // Curva suave: sin cambio brusco de velocidad al empezar ni al acabar.
+    this.uniforms.uCrossfade.value = t * t * (3 - 2 * t);
+    if (t < 1) return;
+    this.crossfade = null;
+    this.uniforms.uFrameA.value = fade.to;
+    this.uniforms.uHasA.value = 1;
+    this.uniforms.uFrameB.value = null;
+    this.uniforms.uHasB.value = 0;
+    this.uniforms.uCrossfade.value = 0;
+    this.wantedA = fade.toSlot;
+    this.wantedB = -1;
+  }
+
+  /** True si hay un fundido en curso (para pruebas y depuración). */
+  get fading(): boolean {
+    return this.crossfade !== null;
   }
 
   /** Precarga las dos imágenes de la hora indicada (evita el primer fotograma sin cielo). */
@@ -286,8 +425,11 @@ export class SkyDome {
     if (!count) return;
     const position = ((((hours % 24) + 24) % 24) / 24) * count;
     const slot = Math.floor(position) % count;
+    // La actual, la siguiente para el primer cruce y la anterior por si el ciclo cierra en
+    // falso (última del día → primera).
     void this.load(slot);
     void this.load((slot + 1) % count);
+    void this.load((slot + count - 1) % count);
   }
 
   private select(slotIndex: number, slot: 'A' | 'B'): void {
@@ -299,8 +441,12 @@ export class SkyDome {
         // imagen que quiere esa ranura.
         if (slot === 'A' ? this.wantedA !== slotIndex : this.wantedB !== slotIndex) return;
         if (slot === 'A') {
-          this.uniforms.uFrameA.value = texture;
-          this.uniforms.uHasA.value = 1;
+          // La ranura principal solo se enlaza directamente si aún no había nada (primer
+          // fotograma). El resto de cambios pasan por un cruce con su propio reloj.
+          if (this.uniforms.uHasA.value === 0) {
+            this.uniforms.uFrameA.value = texture;
+            this.uniforms.uHasA.value = 1;
+          }
         } else {
           this.uniforms.uFrameB.value = texture;
           this.uniforms.uHasB.value = 1;

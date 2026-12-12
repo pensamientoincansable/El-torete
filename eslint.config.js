@@ -2,7 +2,7 @@ import eslint from '@eslint/js';
 import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
-  { ignores: ['dist/**', 'node_modules/**'] },
+  { ignores: ['dist/**', 'node_modules/**', '.tmp/**'] },
   eslint.configs.recommended,
   ...tseslint.configs.recommended,
   {
@@ -19,12 +19,16 @@ export default tseslint.config(
     },
   },
   {
-    // Scripts de Node que se ejecutan en CI, no en el navegador.
-    files: ['scripts/**/*.mjs'],
+    // Scripts y pruebas de Node que se ejecutan en CI, no en el navegador.
+    files: ['scripts/**/*.mjs', 'tests/**/*.mjs'],
     languageOptions: {
       globals: {
         console: 'readonly',
         process: 'readonly',
+        Buffer: 'readonly',
+        setTimeout: 'readonly',
+        clearTimeout: 'readonly',
+        globalThis: 'readonly',
       },
     },
   },

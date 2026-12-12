@@ -53,11 +53,7 @@ function accessor(glb, index) {
   const meta = glb.json.accessors[index];
   const view = glb.json.bufferViews[meta.bufferView];
   // DataView sobre el binario completo: se indexa con los offsets absolutos del accessor.
-  const data = new DataView(
-    glb.binary.buffer,
-    glb.binary.byteOffset,
-    glb.binary.byteLength,
-  );
+  const data = new DataView(glb.binary.buffer, glb.binary.byteOffset, glb.binary.byteLength);
   const [read, size] = READERS[meta.componentType];
   const components = COMPONENTS[meta.type];
   const start = (view.byteOffset ?? 0) + (meta.byteOffset ?? 0);
@@ -129,10 +125,7 @@ for (const mesh of glb.json.meshes) {
       const p90 = aspects[Math.floor(aspects.length * 0.9)];
       // Las tarjetas de hoja son cuadradas: si el aspecto medio se dispara, los índices no
       // están alineados con los vértices (triángulos basura con forma de radios).
-      assert.ok(
-        p90 < 5,
-        `${label}: aspecto de hoja p90 = ${p90.toFixed(2)} (se esperaba < 5)`,
-      );
+      assert.ok(p90 < 5, `${label}: aspecto de hoja p90 = ${p90.toFixed(2)} (se esperaba < 5)`);
     }
   }
 }

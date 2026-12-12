@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import type { VehicleDefinition } from '../data/vehicles';
-import { HUMANOID_SCALE, type HumanoidRig } from './humanoid';
-import { buildVehicle, type WheelRig } from './vehicle-model';
+import { buildVehicle, type VehicleDriver, type WheelRig } from './vehicle-model';
 import type { ExhaustEmitterState, ExhaustSmokeSystem } from './exhaust-smoke';
 import { instantiateVehicleModel, loadVehicleTemplate } from './vehicle-model-cache';
 
@@ -15,7 +14,7 @@ export class VehicleEntity {
   readonly definition: VehicleDefinition;
   readonly root = new THREE.Group();
   readonly wheels: WheelRig[];
-  readonly driverRig: HumanoidRig | null;
+  readonly driverRig: VehicleDriver | null;
   private readonly body: THREE.Group;
   private readonly visual: THREE.LOD;
   private readonly cockpit: THREE.Group;
@@ -34,7 +33,6 @@ export class VehicleEntity {
   private bodyPitch = 0;
   private elapsed = 0;
   private lastDamageAt = -10;
-  private driverPhase = 0;
   private driverActive = false;
   private firstPerson = false;
   private lastThrottle = 0;
@@ -90,10 +88,6 @@ export class VehicleEntity {
             this.driverRig.root.removeFromParent();
             this.root.add(this.driverRig.root);
             this.driverRig.root.position.set(-0.34, 0.42, 0.05);
-            this.driverRig.root.rotation.set(0, 0, 0);
-            // De pie y a escala real: el rig se re-engancha con su escala de referencia, no con
-            // la de sentado que traía del coche.
-            this.driverRig.root.scale.setScalar(HUMANOID_SCALE);
             this.seatDriver();
           }
           this.applyPerspectiveVisibility();
@@ -157,17 +151,13 @@ export class VehicleEntity {
     if (this.driverRig) this.driverRig.root.visible = this.driverActive && !this.firstPerson;
   }
 
-  animateDriver(delta: number, steering: number): void {
-    if (!this.driverRig) return;
-    this.driverPhase += delta;
-    const breathe = Math.sin(this.driverPhase * 4) * 0.018;
-    // Brazos estirados hacia el frente (-Z, donde miran los ojos del conductor), hacia el volante.
-    this.driverRig.leftArm.rotation.x = 1.08 + breathe;
-    this.driverRig.rightArm.rotation.x = 1.08 + breathe;
-    this.driverRig.leftArm.rotation.z = 0.34 + steering * 0.16;
-    this.driverRig.rightArm.rotation.z = -0.34 + steering * 0.16;
-    this.driverRig.leftLeg.rotation.x = 0.28;
-    this.driverRig.rightLeg.rotation.x = 0.28;
+  /**
+   * El conductor ya no se anima girando brazos de un muñeco de cajas: lleva el clip `sit` de
+   * Mixamo, que es la pose de sentado con las manos al volante. Aquí solo se avanza su mezclador
+   * (el mismo `update` que usan todos los personajes).
+   */
+  animateDriver(delta: number): void {
+    this.driverRig?.character?.update(delta);
   }
 
   /**

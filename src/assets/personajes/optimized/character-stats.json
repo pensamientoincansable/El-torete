@@ -1,0 +1,13 @@
+{
+  "lod": "player",
+  "cell": 0.2,
+  "sourceTriangles": 96047,
+  "triangles": 89140,
+  "vertices": 68779,
+  "degenerate": 6907,
+  "regions": {
+    "head": 24453,
+    "torso": 30062,
+    "legs": 34625
+  }
+}

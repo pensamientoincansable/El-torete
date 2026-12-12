@@ -5,3 +5,5 @@ dist/
 .DS_Store
 coverage/
 *.tsbuildinfo
+# Herramientas de sondeo locales (no forman parte del juego).
+.tmp/

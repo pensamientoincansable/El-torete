@@ -11,7 +11,12 @@ import { WORLD_MARKERS, type WorldMarkerDefinition } from '../data/missions';
 import { VEHICLES, type VehicleDefinition } from '../data/vehicles';
 import { CrowdSystem } from '../entities/crowd';
 import { PolicePursuitSystem } from '../entities/police-pursuit';
-import { createHumanoid } from '../entities/humanoid';
+import {
+  CHARACTER_VARIANTS,
+  createCharacter,
+  loadCharacterAssets,
+  type CharacterModel,
+} from '../entities/character-model';
 import { TrafficSystem } from '../entities/traffic';
 import { TrafficSignalSystem } from './traffic-signals';
 import { buildRoundabouts, roundaboutMaterials } from './roundabouts';
@@ -34,6 +39,7 @@ import {
   MAP_HALF,
   SERVICE_POINTS,
   fillerBuildings,
+  npcYaw,
   sidewalkLayout,
   type BuildingRecord,
 } from './city-plan';
@@ -152,6 +158,8 @@ export class World {
   private readonly viewPosition = new THREE.Vector3();
   private nightness = 0;
   private batchStats = { merged: 0, meshes: 0 };
+  /** Vecinos del reparto: mismo modelo que el jugador, animados en el bucle del mundo. */
+  private readonly npcs: CharacterModel[] = [];
   private readonly sunOffset = new THREE.Vector3(-40, 62, 26);
 
   constructor(settings: GraphicsSettings) {
@@ -326,6 +334,7 @@ export class World {
     this.updateRain(delta, playerPosition);
     this.updatePolice(delta, playerPosition, heat);
     this.pursuit.update(delta, playerPosition, heat);
+    for (const npc of this.npcs) npc.update(delta);
     this.exhaust.update(delta);
   }
 
@@ -429,6 +438,8 @@ export class World {
 
   dispose(): void {
     this.treesDisposed = true;
+    this.npcs.forEach((npc) => npc.dispose());
+    this.npcs.length = 0;
     this.sky.dispose();
     this.skyEnvironment?.dispose();
     this.skyEnvironment = null;
@@ -716,16 +727,29 @@ export class World {
 
   private buildMarkers(): void {
     // Vecinos que esperan en la acera de su negocio (los puntos de servicio salen del plano).
-    for (const [id, jacket] of [
-      ['courier', 0x5d6f48],
-      ['neighbor', 0x9b6550],
-    ] as Array<[string, number]>) {
-      const spot = SERVICE_POINTS[id];
-      if (!spot) continue;
-      const npc = createHumanoid({ jacket });
-      npc.root.position.set(spot.x, 0, spot.z);
-      this.worldRoot.add(npc.root);
-    }
+    // Son el mismo modelo que el jugador, con su propia paleta y hablando en bucle: antes eran
+    // muñecos de cajas y desentonaban al lado del personaje real.
+    void loadCharacterAssets()
+      .then((assets) => {
+        if (this.treesDisposed) return;
+        for (const id of ['courier', 'neighbor'] as const) {
+          const spot = SERVICE_POINTS[id];
+          if (!spot) continue;
+          const npc = createCharacter(
+            { ...CHARACTER_VARIANTS[id], id: `${CHARACTER_VARIANTS[id].id}-npc` },
+            assets,
+          );
+          npc.root.position.set(spot.x, 0, spot.z);
+          // De cara a la calle, desde la puerta de su negocio (no mirando a la pared).
+          npc.root.rotation.y = npcYaw(id);
+          npc.play('talk');
+          this.npcs.push(npc);
+          this.worldRoot.add(npc.root);
+        }
+      })
+      .catch(() => {
+        // Sin modelo, la ciudad sigue: los marcadores se ven igual.
+      });
     for (const definition of WORLD_MARKERS) {
       const root = new THREE.Group();
       // El haz, el anillo y el cono del marcador se animan cada fotograma: fuera del batcheo.
@@ -846,7 +870,13 @@ export class World {
     // (las imágenes 11–15 ya son nocturnas), así que el fondo nunca se ve negro.
     // La cúpula sigue a la cámara (no al jugador): así el horizonte siempre queda a la vista
     // aunque la cámara esté elevada en vista de coche.
-    this.sky.update(totalSeconds / 3600, 0.68 + daylight * 0.32, this.viewPosition);
+    this.sky.update(
+      totalSeconds / 3600,
+      0.68 + daylight * 0.32,
+      this.viewPosition,
+      delta,
+      this.timeScale,
+    );
     if (this.scene.fog instanceof THREE.Fog) {
       this.scene.fog.color.copy(this.nightFog).lerp(this.dayFog, daylight);
       this.scene.fog.far = this.settings.drawDistance;

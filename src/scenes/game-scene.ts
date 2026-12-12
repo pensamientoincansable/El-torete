@@ -320,7 +320,7 @@ export class GameScene {
     );
     this.syncPost();
     this.player = new PlayerEntity(save.player);
-    this.world.add(this.player.rig.root);
+    this.world.add(this.player.root);
     const crate = save.crate;
     this.crate.position.set(crate?.x ?? -29, 0.3, crate?.z ?? -39);
     this.crateHeld = Boolean(crate?.held);
@@ -549,7 +549,7 @@ export class GameScene {
           );
         },
       );
-      this.activeVehicle.animateDriver(delta, this.activeVehicle.steeringAmount);
+      this.activeVehicle.animateDriver(delta);
       this.activeVehicle.updateExhaust(delta, this.world.exhaust);
       this.controlledMotion = Math.min(
         1,
@@ -590,6 +590,7 @@ export class GameScene {
           (!this.world.crowd.collides(x, z, 0.38) ||
             this.world.crowd.collides(this.player.position.x, this.player.position.z, 0.38)),
       );
+      this.player.update(delta);
       this.controlledMotion = Math.min(1, Math.hypot(movement.x, movement.z));
     }
 
@@ -624,7 +625,7 @@ export class GameScene {
   private updateCamera(delta: number, snap = false): void {
     const target = this.currentPosition();
     const driving = Boolean(this.activeVehicle);
-    const actorYaw = this.activeVehicle ? this.activeVehicle.yaw : this.player.rig.root.rotation.y;
+    const actorYaw = this.activeVehicle ? this.activeVehicle.yaw : this.player.root.rotation.y;
     this.syncCameraPerspective();
 
     if (this.cameraMode === 'first') {
@@ -745,7 +746,7 @@ export class GameScene {
     } catch {
       // La cámara sigue funcionando aunque el navegador bloquee el almacenamiento.
     }
-    this.cameraYaw = this.activeVehicle ? this.activeVehicle.yaw : this.player.rig.root.rotation.y;
+    this.cameraYaw = this.activeVehicle ? this.activeVehicle.yaw : this.player.root.rotation.y;
     this.cameraPitch = this.cameraMode === 'first' ? -0.03 : 0;
     this.lastManualCameraAt = -10;
     this.hud.setCameraMode(this.cameraMode);
@@ -797,7 +798,7 @@ export class GameScene {
       fuel: this.activeVehicle?.fuel ?? null,
       fuelCapacity: this.activeVehicle?.fuelCapacity ?? null,
       speed: this.activeVehicle?.speed ?? 0,
-      heading: this.activeVehicle?.yaw ?? this.player.rig.root.rotation.y,
+      heading: this.activeVehicle?.yaw ?? this.player.root.rotation.y,
       nearestAction: action,
       vehicles,
       police: this.world.policePositions(),
@@ -1054,6 +1055,7 @@ export class GameScene {
     this.lastManualCameraAt = -10;
     vehicle.setDriverActive(true);
     this.player.setVisible(false);
+    this.player.setSeated(true);
     this.selectedVehicle = null;
     this.hud.closeModal();
     const position = this.currentPosition();
@@ -1098,7 +1100,7 @@ export class GameScene {
     this.player.setVisible(true);
     this.player.position.set(exit.x, 0, exit.z);
     this.player.face(Math.PI / 2);
-    this.cameraYaw = this.player.rig.root.rotation.y;
+    this.cameraYaw = this.player.root.rotation.y;
     this.save.player = this.player.serialize();
     this.hud.showToast(this.i18n.t('vehicle.sold', { amount: result.amount }), 3600);
     const transition = this.missions.onVehicleSold(this.save);
@@ -1158,6 +1160,7 @@ export class GameScene {
     this.lastManualCameraAt = -10;
     this.save.activeVehicleId = null;
     this.player.setVisible(true);
+    this.player.setSeated(false);
     this.player.position.set(exit.x, 0, exit.z);
     this.player.face(vehicle.yaw);
     vehicle.speed = 0;
@@ -1174,6 +1177,7 @@ export class GameScene {
     vehicle.setDriverActive(true);
     this.save.activeVehicleId = vehicle.definition.id;
     this.player.setVisible(false);
+    this.player.setSeated(true);
     vehicle.speed = 0;
     void this.persistQuick();
   }
@@ -1182,7 +1186,7 @@ export class GameScene {
     if (this.activeVehicle) return;
     if (this.crateHeld) {
       this.crateHeld = false;
-      const yaw = this.player.rig.root.rotation.y;
+      const yaw = this.player.root.rotation.y;
       this.crateVelocity.set(-Math.sin(yaw) * 8, 4, -Math.cos(yaw) * 8);
       this.hud.showToast(this.i18n.t('object.thrown'));
       void this.persistQuick();
@@ -1199,7 +1203,7 @@ export class GameScene {
 
   private updateCrate(delta: number): void {
     if (this.crateHeld) {
-      const yaw = this.player.rig.root.rotation.y;
+      const yaw = this.player.root.rotation.y;
       this.crate.position.set(
         this.player.position.x - Math.sin(yaw) * 0.65,
         this.player.position.y + 1,
