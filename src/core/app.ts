@@ -41,6 +41,9 @@ function readSettings(profile: DeviceProfile): GraphicsSettings {
     return {
       ...merged,
       resolutionScale: Math.max(0.55, Math.min(1.2, Number(merged.resolutionScale) || 0.82)),
+      // El brillo llegó después que el resto de ajustes: en un guardado anterior no existe, y sin
+      // este valor por defecto el control de Ajustes se quedaría con un `NaN` y no movería nada.
+      brightness: Math.max(0.6, Math.min(1.6, Number(merged.brightness) || 1)),
       drawDistance: Math.max(70, Math.min(260, Number(merged.drawDistance) || 128)),
       trafficDensity: Math.max(0, Math.min(1, Number(merged.trafficDensity) || 0)),
       pedestrianDensity: Math.max(0, Math.min(1, Number(merged.pedestrianDensity) || 0)),

@@ -17,6 +17,11 @@ export interface GraphicsSettings {
   fpsTarget: 30 | 60;
   dynamicResolution: boolean;
   debug: boolean;
+  /**
+   * Brillo general de la escena, de 0.6 a 1.6. Sube o baja luces, cielo y emisivos a la vez,
+   * para compensar pantallas muy apagadas o jugar de noche sin deslumbrar.
+   */
+  brightness: number;
 }
 
 export type InputAction =

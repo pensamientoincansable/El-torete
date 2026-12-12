@@ -108,6 +108,7 @@ export function mountSettingsScene(
                 ['pcf', i18n.t('settings.shadows.pcf')],
               ])}
               ${rangeRow(i18n.t('settings.resolution'), 'resolutionScale', settings.resolutionScale, 0.55, 1.2, 0.05, `${Math.round(settings.resolutionScale * 100)}%`)}
+              ${rangeRow(i18n.t('settings.brightness'), 'brightness', settings.brightness, 0.6, 1.6, 0.05, `${Math.round(settings.brightness * 100)}%`)}
               ${rangeRow(i18n.t('settings.drawDistance'), 'drawDistance', settings.drawDistance, 70, 260, 5, `${settings.drawDistance} m`)}
               ${rangeRow(i18n.t('settings.traffic'), 'trafficDensity', settings.trafficDensity, 0, 1, 0.05, `${Math.round(settings.trafficDensity * 100)}%`)}
               ${rangeRow(i18n.t('settings.pedestrians'), 'pedestrianDensity', settings.pedestrianDensity, 0, 1, 0.05, `${Math.round(settings.pedestrianDensity * 100)}%`)}
@@ -174,7 +175,8 @@ export function mountSettingsScene(
           if (
             key === 'resolutionScale' ||
             key === 'trafficDensity' ||
-            key === 'pedestrianDensity'
+            key === 'pedestrianDensity' ||
+            key === 'brightness'
           ) {
             output.textContent = `${Math.round(Number(value) * 100)}%`;
           } else if (key === 'drawDistance') {
@@ -205,6 +207,8 @@ export function mountSettingsScene(
             settings = { ...settings, [key]: Number(input.value) };
           } else if (key === 'drawDistance') {
             settings = { ...settings, drawDistance: Number(input.value) };
+          } else if (key === 'brightness') {
+            settings = { ...settings, brightness: Number(input.value) };
           } else if (key === 'fpsTarget') {
             settings = { ...settings, fpsTarget: Number(input.value) as 30 | 60 };
           } else if (key === 'shadows' || key === 'postEffect' || key === 'textureQuality') {

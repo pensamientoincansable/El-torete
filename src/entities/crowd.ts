@@ -1,8 +1,9 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { soundFX } from '../core/sound';
-import { CROSSWALK_OFFSET, ROAD_POSITIONS, isRoundabout } from '../scenes/city-layout';
+import { ROAD_HALF, ROAD_POSITIONS } from '../scenes/city-layout';
 import type { TrafficSignalSystem } from '../scenes/traffic-signals';
+import type { SidewalkGraph } from './sidewalk-graph';
 import crowdStats from '../assets/personajes/optimized/crowd-stats.json';
 import colorUrl from '../assets/personajes/optimized/color.webp?url';
 import armLeftUrl from '../assets/personajes/optimized/crowd-armLeft.glb?url';
@@ -12,15 +13,42 @@ import legLeftUrl from '../assets/personajes/optimized/crowd-legLeft.glb?url';
 import legRightUrl from '../assets/personajes/optimized/crowd-legRight.glb?url';
 import torsoUrl from '../assets/personajes/optimized/crowd-torso.glb?url';
 
-/** Distancia a la que el peatón empieza a esperar antes de la banda de cebra. */
-const WAIT_DISTANCE = 2.6;
+/** Radio del cuerpo para apartarse entre peatones y no pisarse. */
+const SEPARATION = 0.7;
+/**
+ * Cuánto se desvía un peatón para esquivar a otro. Pequeño a propósito: la acera mide 2,2 m y
+ * con un desvío mayor se saldría de ella (o pisaría la calzada, que está prohibido).
+ */
+const AVOID_STRENGTH = 0.22;
+/** Coste extra de un tramo de cebra al calcular la ruta (un peatón no cruza a cada paso). */
+const CROSSWALK_PENALTY = 70;
+/** Cada cuánto, como mucho, se replantea el rumbo para apartarse de otro peatón. */
+const AVOID_SECONDS = 0.9;
+
+/** Un obstáculo de la acera (farola, árbol) que los peatones no deben atravesar. */
+export interface CrowdObstacle {
+  x: number;
+  z: number;
+  radius: number;
+}
+
+/** Lado de la celda de la rejilla de obstáculos de la acera. */
+const OBSTACLE_CELL = 6;
+/** Cuánto se aparta un peatón para dejar pasar al jugador cuando se le acerca. */
+const YIELD_DISTANCE = 1.9;
+/** Tiempo que tarda en rendirse y esquivarlo de verdad si el jugador insiste. */
+const YIELD_PATIENCE = 1.6;
 
 interface PedestrianAgent {
   x: number;
   z: number;
-  axis: 'x' | 'z';
-  direction: 1 | -1;
+  /** Ruta que está siguiendo, como índices de nodo. Vacía hasta que se calcula la primera. */
+  path: number[];
+  /** Posición dentro de la ruta. */
+  step: number;
   speed: number;
+  /** Velocidad de paseo, sin el pico de la huida: se usa para volver a su ritmo. */
+  baseSpeed: number;
   phase: number;
   clothing: number;
   trousers: number;
@@ -28,6 +56,24 @@ interface PedestrianAgent {
   squashCount: number;
   squashFactor: number;
   dead: boolean;
+  /** Dirección normalizada de la marcha, en el plano. */
+  headingX: number;
+  headingZ: number;
+  /** Desvío temporal para esquivar a otro peatón (se disipa solo). */
+  avoidX: number;
+  avoidZ: number;
+  avoidTimer: number;
+  /** Mientras el reloj no llegue aquí, huye del jugador (le han asustado). */
+  fleeUntil: number;
+  /** De dónde viene el susto, para huir hacia el lado contrario. */
+  fleeFromX: number;
+  fleeFromZ: number;
+  /** Segundos que lleva el jugador pegado sin dejarlo avanzar. */
+  blockTimer: number;
+  /** Enfriamiento del atropello: cuánto tarda en contar otro toque del jugador. */
+  hitCooldown: number;
+  /** Mientras el reloj no llegue aquí, rodea al jugador en vez de esperar. */
+  slipUntil: number;
 }
 
 /** Nombre de las piezas del LOD de multitud, en el orden que escribe `build-character-mesh.mjs`. */
@@ -81,7 +127,10 @@ export class CrowdSystem {
   private readonly tint = new THREE.Color();
   private loaded = false;
 
-  constructor(private readonly signals: TrafficSignalSystem) {
+  constructor(
+    private readonly signals: TrafficSignalSystem,
+    private readonly graph: SidewalkGraph,
+  ) {
     this.initializeAgents();
     void this.loadModel();
   }
@@ -133,6 +182,61 @@ export class CrowdSystem {
     }
   }
 
+  /**
+   * Fija los obstáculos de las aceras (farolas y troncos de árbol). Se llama al arrancar y cuando
+   * terminan de planificarse los árboles, que llegan por red.
+   */
+  setObstacles(obstacles: CrowdObstacle[]): void {
+    this.obstacleGrid = new Map();
+    for (const obstacle of obstacles) {
+      const cell = `${Math.floor(obstacle.x / OBSTACLE_CELL)},${Math.floor(obstacle.z / OBSTACLE_CELL)}`;
+      const bucket = this.obstacleGrid.get(cell);
+      if (bucket) bucket.push(obstacle);
+      else this.obstacleGrid.set(cell, [obstacle]);
+    }
+  }
+
+  /**
+   * Empuja al peatón fuera de las farolas y los troncos que tenga al alcance. Se trabaja celda a
+   * celda sin montar una lista con todos los obstáculos cercanos: eso creaba un array por peatón y
+   * fotograma, y en un móvil la basura del recolector se nota.
+   */
+  private pushOutOfObstacles(
+    step: { x: number; z: number },
+    targetX: number,
+    targetZ: number,
+  ): void {
+    let stepX = targetX;
+    let stepZ = targetZ;
+    if (this.obstacleGrid.size === 0) return;
+    const cellX = Math.floor(stepX / OBSTACLE_CELL);
+    const cellZ = Math.floor(stepZ / OBSTACLE_CELL);
+    for (let dx = -1; dx <= 1; dx += 1) {
+      for (let dz = -1; dz <= 1; dz += 1) {
+        const bucket = this.obstacleGrid.get(`${cellX + dx},${cellZ + dz}`);
+        if (!bucket) continue;
+        for (let index = 0; index < bucket.length; index += 1) {
+          const obstacle = bucket[index];
+          const gapX = stepX - obstacle.x;
+          const gapZ = stepZ - obstacle.z;
+          const gap = Math.hypot(gapX, gapZ);
+          const clearance = obstacle.radius + 0.32;
+          if (gap >= clearance || gap < 0.001) continue;
+          const push = (clearance - gap) * 0.9;
+          stepX += (gapX / gap) * push;
+          stepZ += (gapZ / gap) * push;
+        }
+      }
+    }
+    step.x = stepX;
+    step.z = stepZ;
+  }
+
+  /** El mundo avisa aquí de cada atropello mortal (para la puntuación). */
+  setOnPedestrianKilled(callback: (() => void) | null): void {
+    this.onPedestrianKilled = callback;
+  }
+
   setDensity(density: number): void {
     const count = Math.round(this.capacity * THREE.MathUtils.clamp(density, 0, 1));
     // Nunca más agentes que los creados: `update` los recorre por índice.
@@ -153,9 +257,26 @@ export class CrowdSystem {
       }
     }
     if (!nearest) return false;
-    nearest.direction = nearest.direction === 1 ? -1 : 1;
-    nearest.speed = Math.min(1.8, nearest.speed + 0.4);
+    // Le cambia el destino: se va a la otra punta del barrio y aprieta el paso. Al recalcular la
+    // ruta desde donde está, sale corriendo en dirección contraria, que es lo que se espera.
+    nearest.path = [];
+    nearest.step = 0;
+    // El pico de la huida no se acumula: se mide desde su paso normal, y al acabar vuelve a él.
+    nearest.speed = Math.min(2.2, nearest.baseSpeed + 0.7);
+    nearest.fleeUntil = this.clock + 6;
+    // Se guarda de dónde viene el susto: `repath` elegirá un destino **al otro lado** del mapa.
+    nearest.fleeFromX = x;
+    nearest.fleeFromZ = z;
     return true;
+  }
+
+  /**
+   * ¿Hay un peatón pisando al jugador? Se usa para no dejarlo atrapado entre dos: si ya está
+   * encima de uno, se le permite moverse para salir, aunque su destino quede ocupado.
+   */
+  underfoot(radius: number): boolean {
+    if (!this.playerPosition) return false;
+    return this.collides(this.playerPosition.x, this.playerPosition.z, radius);
   }
 
   collides(x: number, z: number, radius: number): boolean {
@@ -168,8 +289,10 @@ export class CrowdSystem {
     delta: number,
     player?: { x: number; z: number; radius?: number },
     canMoveTo: (x: number, z: number) => boolean = () => true,
-    onPedestrianKilled?: () => void,
   ): void {
+    void canMoveTo;
+    this.clock += delta;
+    this.playerPosition = player ? { x: player.x, z: player.z } : null;
     const colliderRadius = player?.radius ?? 0.55;
     for (let index = 0; index < this.activeCount; index += 1) {
       const agent = this.agents[index];
@@ -182,6 +305,7 @@ export class CrowdSystem {
         !!player && Math.hypot(agent.x - player.x, agent.z - player.z) < colliderRadius + 0.35;
 
       if (isColliding) {
+        agent.hitCooldown = 0.45;
         if (!agent.squashed) {
           agent.squashed = true;
           agent.squashCount += 1;
@@ -189,63 +313,324 @@ export class CrowdSystem {
           if (agent.squashCount >= 3) {
             agent.dead = true;
             agent.squashFactor = 1;
-            onPedestrianKilled?.();
+            this.onPedestrianKilled?.();
             continue;
           }
         }
         agent.squashFactor = Math.min(1, agent.squashFactor + delta * 14);
       } else {
-        agent.squashed = false;
+        // Se cuenta como "ya no está aplastado" solo cuando el jugador lleva un rato sin tocarlo:
+        // con un margen corto, un coche que pasa por encima contaba un solo toque aunque lo
+        // hubiera pillado tres veces seguidas.
+        agent.hitCooldown = Math.max(0, (agent.hitCooldown ?? 0) - delta);
+        if (agent.hitCooldown <= 0) agent.squashed = false;
         agent.squashFactor = Math.max(0, agent.squashFactor - delta * 8);
       }
 
-      agent.phase += delta * agent.speed * 5;
-      if (player && Math.hypot(agent.x - player.x, agent.z - player.z) < 1.2) {
-        const along = agent.axis === 'x' ? agent.x - player.x : agent.z - player.z;
-        agent.direction = along >= 0 ? 1 : -1;
+      // Sin ruta no hay a dónde ir: se calcula una nueva.
+      if (agent.step >= agent.path.length) this.repath(agent);
+
+      const targetIndex = agent.path[Math.min(agent.step, agent.path.length - 1)];
+      const target = this.graph.nodes[targetIndex];
+      if (!target) continue;
+      const dx = target.x - agent.x;
+      const dz = target.z - agent.z;
+      const distance = Math.hypot(dx, dz);
+
+      if (distance < 0.3) {
+        // Nodo alcanzado: si queda ruta, se sigue; si no, se pide otra.
+        agent.step += 1;
+        if (agent.step >= agent.path.length) this.repath(agent);
+        continue;
       }
-      const nextX = agent.x + (agent.axis === 'x' ? agent.direction * agent.speed * delta : 0);
-      const nextZ = agent.z + (agent.axis === 'z' ? agent.direction * agent.speed * delta : 0);
-      // Semáforo: el peatón espera en la acera si la calle que va a cruzar tiene tráfico en movimiento.
-      if (this.mustWaitAtSignal(agent)) continue;
-      if (Math.abs(nextX) > 84 || Math.abs(nextZ) > 84 || !canMoveTo(nextX, nextZ)) {
-        agent.direction = agent.direction === 1 ? -1 : 1;
+
+      // Paso de cebra: se espera en la acera si el semáforo tiene verde para los coches.
+      const previousIndex = agent.path[Math.max(0, agent.step - 1)];
+      const prevNode = this.graph.nodes[previousIndex] ?? target;
+      const segmentLength = Math.hypot(target.x - prevNode.x, target.z - prevNode.z) || 1;
+      if (
+        this.isCrossing(previousIndex, targetIndex) &&
+        this.waitForSignal(previousIndex, targetIndex)
+      ) {
+        agent.phase += delta * 0.5;
+        continue;
+      }
+
+      let moveX = dx / distance;
+      let moveZ = dz / distance;
+      if (agent.avoidTimer > 0) {
+        agent.avoidTimer = Math.max(0, agent.avoidTimer - delta);
+        const fade = Math.min(1, agent.avoidTimer / AVOID_SECONDS);
+        // Desvío corto: la acera mide 2,2 m y el peatón no puede salirse de ella para esquivar.
+        moveX += agent.avoidX * AVOID_STRENGTH * fade;
+        moveZ += agent.avoidZ * AVOID_STRENGTH * fade;
+        const length = Math.hypot(moveX, moveZ) || 1;
+        moveX /= length;
+        moveZ /= length;
+      }
+
+      /**
+       * El jugador está delante: el peatón se aparta a un lado para dejarle pasar, en vez de
+       * seguir de frente y chocar (que es lo que hacía, y con el jugador bloqueado por los
+       * peatones se quedaban los dos trabados como dos coches de choque).
+       *
+       * Si el jugador insiste durante más de un segundo y medio sin moverse, el peatón se rinde y
+       * le rodea: nadie se queda atascado en una acera por un peatón que no se aparta.
+       */
+      const playerDistance = player ? Math.hypot(agent.x - player.x, agent.z - player.z) : 99;
+      let towardsPlayerX = 0;
+      let towardsPlayerZ = 0;
+      if (player && playerDistance < YIELD_DISTANCE) {
+        agent.blockTimer += delta;
+        towardsPlayerX = (player.x - agent.x) / (playerDistance || 1);
+        towardsPlayerZ = (player.z - agent.z) / (playerDistance || 1);
+        const approaching = agent.headingX * towardsPlayerX + agent.headingZ * towardsPlayerZ;
+        // Se aparta hacia el lado contrario al jugador (perpendicular a la marcha).
+        agent.avoidX = -towardsPlayerZ;
+        agent.avoidZ = towardsPlayerX;
+        agent.avoidTimer = AVOID_SECONDS;
+        // Rodear al jugador es el último recurso y solo para no quedarse trabado: si se rindiera
+        // siempre, el peatón esquivaría al coche que lo va a atropellar y no habría atropellos
+        // (era el fallo: el muñeco se escabullía justo antes del golpe).
+        if (agent.blockTimer > YIELD_PATIENCE && approaching > 0.3) {
+          agent.slipUntil = this.clock + 1.2;
+          agent.blockTimer = 0;
+        }
       } else {
-        agent.x = nextX;
-        agent.z = nextZ;
+        agent.blockTimer = Math.max(0, agent.blockTimer - delta * 1.5);
+      }
+
+      const fleeing = this.clock < agent.fleeUntil;
+      // Se le pasa el susto: recupera su paso de paseo (sin bajar de su velocidad base).
+      if (!fleeing && agent.speed > agent.baseSpeed) {
+        agent.speed = Math.max(agent.baseSpeed, agent.speed - delta * 0.6);
+      }
+      const step = agent.speed * (fleeing ? 1.7 : 1) * delta;
+      let nextX = agent.x + moveX * step;
+      let nextZ = agent.z + moveZ * step;
+      // Rodea el mobiliario de la acera: si el paso siguiente cae dentro de una farola o de un
+      // tronco, se aparta hacia un lado. Es un empuje suave, no un choque, para que la marcha
+      // siga viéndose natural y nadie se quede clavado contra un poste.
+      this.pushed.x = nextX;
+      this.pushed.z = nextZ;
+      this.pushOutOfObstacles(this.pushed, nextX, nextZ);
+      nextX = this.pushed.x;
+      nextZ = this.pushed.z;
+
+      // Si se ha rendido a rodear al jugador, se le deja acercarse: si no, seguiría apartándose
+      // en el sitio y el atasco no se resolvería nunca.
+      if (this.clock < agent.slipUntil && player && playerDistance < YIELD_DISTANCE) {
+        nextX = agent.x + (agent.headingX * 0.9 + -towardsPlayerZ * 0.45) * step;
+        nextZ = agent.z + (agent.headingZ * 0.9 + towardsPlayerX * 0.45) * step;
+      }
+      // Regla dura: fuera de un paso de cebra, el peatón no puede pisar la calzada. Si el desvío
+      // lo saca, se vuelve a la línea del tramo. Es lo que garantiza el requisito del juego: los
+      // peatones se ven por la acera y solo pisan asfalto donde está pintada la banda.
+      if (!this.isCrossing(previousIndex, targetIndex) && this.onRoadway(nextX, nextZ)) {
+        const t = Math.max(
+          0,
+          Math.min(
+            1,
+            ((agent.x - prevNode.x) * (target.x - prevNode.x) +
+              (agent.z - prevNode.z) * (target.z - prevNode.z)) /
+              (segmentLength * segmentLength),
+          ),
+        );
+        const px = prevNode.x + (target.x - prevNode.x) * t;
+        const pz = prevNode.z + (target.z - prevNode.z) * t;
+        nextX = px + (nextX - px) * 0.15;
+        nextZ = pz + (nextZ - pz) * 0.15;
+      }
+      agent.x = nextX;
+      agent.z = nextZ;
+      agent.headingX = moveX;
+      agent.headingZ = moveZ;
+      agent.phase += delta * agent.speed * (fleeing ? 8 : 5);
+
+      // Apartarse de otros peatones: si hay uno pegado, se desvía un poco y lo deja pasar. Se
+      // reparte el coste entre los agentes para no hacer un bucle interno de N por N cada fotograma.
+      if ((index + this.sweep) % 7 === 0) {
+        for (let other = 0; other < this.activeCount; other += 1) {
+          if (other === index) continue;
+          const mate = this.agents[other];
+          if (mate.dead) continue;
+          const gapX = agent.x - mate.x;
+          const gapZ = agent.z - mate.z;
+          const gap = Math.hypot(gapX, gapZ);
+          if (gap > SEPARATION || gap < 0.001) continue;
+          agent.avoidX = gapX / gap;
+          agent.avoidZ = gapZ / gap;
+          agent.avoidTimer = AVOID_SECONDS;
+          break;
+        }
       }
     }
+    this.sweep += 1;
     this.updateMatrices();
   }
 
   /**
-   * Un peatón que camina por una acera cruza la calle transversal en el siguiente cruce.
-   * Solo puede cruzar cuando el semáforo de los vehículos de esa calle está en rojo.
-   * Las rotondas no tienen paso de cebra, así que nunca son cruces con espera.
+   * ¿El punto cae sobre la calzada de alguna calle? Es la comprobación que impide que un peatón
+   * pise asfalto fuera de un paso de cebra, aunque la esquiva o el camino lo empujen hacia allí.
    */
-  private mustWaitAtSignal(agent: PedestrianAgent): boolean {
-    const alongTrack = agent.axis === 'z' ? agent.z : agent.x;
-    const side = agent.axis === 'z' ? agent.x : agent.z;
-    const road = ROAD_POSITIONS.reduce((best, line) =>
-      Math.abs(line - side) < Math.abs(best - side) ? line : best,
-    );
-    // Solo caminan por las aceras de la calle (a CROSSWALK_OFFSET del eje).
-    if (Math.abs(Math.abs(side - road) - CROSSWALK_OFFSET) > 0.6) return false;
-    for (const crossing of ROAD_POSITIONS) {
-      if (agent.axis === 'z' ? isRoundabout(road, crossing) : isRoundabout(crossing, road))
-        continue;
-      const distance = (crossing - alongTrack) * agent.direction;
-      if (distance <= 0 || distance > WAIT_DISTANCE) continue;
-      const crossedAxis = agent.axis === 'z' ? 'x' : 'z';
-      const [x, z] = agent.axis === 'z' ? [road, crossing] : [crossing, road];
-      const phase = this.signals.phase(x, z, crossedAxis);
-      // Sin semáforo en este cruce, el peatón cruza sin esperar.
-      if (phase === 'none') continue;
-      if (phase === 'red') continue;
-      this.signals.requestCrossing(x, z, crossedAxis);
-      return true;
+  private onRoadway(x: number, z: number): boolean {
+    if (Math.abs(x) > 110 || Math.abs(z) > 110) return false;
+    for (const road of ROAD_POSITIONS) {
+      if (Math.abs(x - road) < ROAD_HALF + 0.15) return true;
+      if (Math.abs(z - road) < ROAD_HALF + 0.15) return true;
     }
     return false;
+  }
+
+  /** Reloj propio de la multitud, para las huidas y los enfriamientos. */
+  private clock = 0;
+  /** Contador de barridos para repartir el coste del apartado entre los agentes. */
+  private sweep = 0;
+  /** Callback de atropello, fijado por `world` en el constructor. */
+  private onPedestrianKilled: (() => void) | null = null;
+  /** Última posición del jugador: se guarda para saber si un peatón le está pisando. */
+  private playerPosition: { x: number; z: number } | null = null;
+  /**
+   * Farolas y árboles de las aceras. Los peatones los rodean: sin esto, van pegados a la línea
+   * de la acera y los atraviesan, porque están plantados justo en esa línea.
+   *
+   * Se guardan en una rejilla de 6 m para no recorrer los ~300 obstáculos de cada peatón en cada
+   * fotograma: solo se miran los de su celda y las vecinas.
+   */
+  private obstacleGrid = new Map<string, CrowdObstacle[]>();
+  /** Vector reutilizado para el empuje de obstáculos (no se crea uno por peatón y fotograma). */
+  private readonly pushed = { x: 0, z: 0 };
+
+  /**
+   * Calcula una ruta nueva para el agente desde su nodo actual hasta un destino elegido al azar.
+   * El destino se toma lejos (a más de 40 m) para que el paseo se note: los peatones del juego
+   * tienen que verse recorriendo el barrio, no dando vueltas a una manzana.
+   */
+  private repath(agent: PedestrianAgent): void {
+    const start = this.graph.nearest(agent.x, agent.z);
+    const startNode = this.graph.nodes[start];
+    let best: number[] | null = null;
+    const fleeing = this.clock < agent.fleeUntil;
+    // Se prueban varios destinos al azar y se queda con la ruta más larga que encuentre.
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      const goal = Math.floor(Math.random() * this.graph.nodes.length);
+      // El destino no puede ser el nodo en el que ya está: una ruta de un solo punto lo dejaría
+      // girando en el sitio sin avanzar (y repitiendo el cálculo en cada fotograma).
+      if (goal === start) continue;
+      const goalNode = this.graph.nodes[goal];
+      if (Math.hypot(goalNode.x - agent.x, goalNode.z - agent.z) < 45) continue;
+      // Huyendo: el destino tiene que estar más lejos del susto que el propio peatón, o volvería
+      // a pasar por delante del jugador que lo ha espantado.
+      if (
+        fleeing &&
+        Math.hypot(goalNode.x - agent.fleeFromX, goalNode.z - agent.fleeFromZ) <
+          Math.hypot(agent.x - agent.fleeFromX, agent.z - agent.fleeFromZ) + 20
+      ) {
+        continue;
+      }
+      const path = this.findPath(start, goal);
+      // Una ruta de menos de dos nodos no lleva a ninguna parte.
+      if (!path || path.length < 2) continue;
+      if (!best || path.length > best.length) best = path;
+      if (best.length > 6) break;
+    }
+    if (!best) {
+      // Sin destino lejano (por ejemplo, en una esquina aislada), se va al nodo de al lado.
+      const neighbours = startNode.links;
+      const pick = neighbours[Math.floor(Math.random() * neighbours.length)];
+      best = pick ? [start, pick.to] : [start];
+    }
+    agent.path = best;
+    agent.step = best.length > 1 ? 1 : 0;
+  }
+
+  /**
+   * Camino más corto entre dos nodos con Dijkstra. El grafo es diminuto (140 nodos), así que
+   * incluso con un `findMin` lineal es barato, y los peatones solo lo llaman al llegar al final
+   * de su ruta, no cada fotograma.
+   *
+   * Los tramos de cebra llevan un coste extra: un peatón de verdad no cruza la calle a cada paso
+   * si puede seguir por la misma acera, y así se reparten por el barrio en vez de quedarse todos
+   * cerca de los cruces.
+   */
+  private findPath(from: number, to: number): number[] | null {
+    if (from === to) return [from];
+    const count = this.graph.nodes.length;
+    const distance = new Float64Array(count).fill(Number.POSITIVE_INFINITY);
+    const previous = new Int32Array(count).fill(-1);
+    const visited = new Uint8Array(count);
+    distance[from] = 0;
+    for (let iteration = 0; iteration < count; iteration += 1) {
+      let current = -1;
+      let best = Number.POSITIVE_INFINITY;
+      for (let node = 0; node < count; node += 1) {
+        if (!visited[node] && distance[node] < best) {
+          best = distance[node];
+          current = node;
+        }
+      }
+      if (current === -1) break;
+      if (current === to) break;
+      visited[current] = 1;
+      for (const link of this.graph.nodes[current].links) {
+        // Cruzar la calle se penaliza: un peatón de verdad no cruza en cada esquina, y así se
+        // reparten por todas las aceras del barrio en vez de quedarse orbitando los cruces.
+        const cost = link.length + (link.crosswalk ? CROSSWALK_PENALTY : 0);
+        const candidate = distance[current] + cost;
+        if (candidate < distance[link.to]) {
+          distance[link.to] = candidate;
+          previous[link.to] = current;
+        }
+      }
+    }
+    if (!Number.isFinite(distance[to])) return null;
+    const path: number[] = [];
+    for (let node = to; node !== -1; node = previous[node]) {
+      path.push(node);
+      if (node === from) break;
+    }
+    if (path[path.length - 1] !== from) return null;
+    return path.reverse();
+  }
+
+  /** ¿El tramo `from → to` cruza la calzada por un paso de cebra? */
+  private isCrossing(from: number, to: number): boolean {
+    if (from === to) return false;
+    const link = this.graph.nodes[from]?.links.find((entry) => entry.to === to);
+    return link?.crosswalk ?? false;
+  }
+
+  /**
+   * ¿Tiene que esperar el peatón antes de cruzar? Solo espera si la calle que va a cruzar tiene
+   * el semáforo en verde para los coches; pide el paso y, si no hay semáforo, cruza.
+   */
+  private waitForSignal(from: number, to: number): boolean {
+    const a = this.graph.nodes[from];
+    const b = this.graph.nodes[to];
+    const midX = (a.x + b.x) / 2;
+    const midZ = (a.z + b.z) / 2;
+    // La calle que se cruza es la del eje en el que las dos orillas no coinciden.
+    const crossingX = Math.abs(a.x - b.x) > 0.01;
+    const road = crossingX
+      ? ROAD_POSITIONS.reduce((best, line) =>
+          Math.abs(line - midX) < Math.abs(best - midX) ? line : best,
+        )
+      : ROAD_POSITIONS.reduce((best, line) =>
+          Math.abs(line - midZ) < Math.abs(best - midZ) ? line : best,
+        );
+    const along = crossingX
+      ? ROAD_POSITIONS.reduce((best, line) =>
+          Math.abs(line - midZ) < Math.abs(best - midZ) ? line : best,
+        )
+      : ROAD_POSITIONS.reduce((best, line) =>
+          Math.abs(line - midX) < Math.abs(best - midX) ? line : best,
+        );
+    const [x, z] = crossingX ? [road, along] : [along, road];
+    const axis = crossingX ? 'x' : 'z';
+    const phase = this.signals.phase(x, z, axis);
+    if (phase === 'none' || phase === 'red') return false;
+    this.signals.requestCrossing(x, z, axis);
+    return true;
   }
 
   /**
@@ -261,16 +646,34 @@ export class CrowdSystem {
     const trousers = [0x393842, 0x4d4a46, 0x414c52, 0x665c50];
     const hair = [0xffffff, 0xd9b48f, 0x8a5a3b, 0xffffff];
     if (this.agents.length === 0) {
+      // Reparto por la red: cada agente empieza en un tramo distinto de acera, a mitad de camino,
+      // y su ruta se calculará en el primer `update`.
+      const candidates: Array<{ from: number; to: number }> = [];
+      this.graph.nodes.forEach((node, from) => {
+        for (const link of node.links) {
+          if (!link.crosswalk) candidates.push({ from, to: link.to });
+        }
+      });
       for (let index = 0; index < this.capacity; index += 1) {
-        const axis = index % 2 === 0 ? 'x' : 'z';
-        const road = ((Math.floor(index / 2) % 5) - 2) * 36;
-        const side = index % 4 < 2 ? 5.5 : -5.5;
+        // Se reparte en diagonal por la lista: da un punto de partida distinto a cada agente sin
+        // que dos caigan en la misma acera.
+        const pick = candidates[(index * 37) % Math.max(1, candidates.length)] ?? {
+          from: 0,
+          to: 0,
+        };
+        const node = this.graph.nodes[pick.from];
+        const target = this.graph.nodes[pick.to];
+        // Se nace a mitad del tramo, no en el nodo: si no, el primer fotograma lo daría por
+        // llegado y pediría ruta nueva desde un punto en el que todavía no está.
+        const progress = 0.2 + (index % 5) * 0.12;
+        const length = Math.hypot(target.x - node.x, target.z - node.z) || 1;
         this.agents.push({
-          x: axis === 'x' ? -78 + ((index * 17) % 155) : road + side,
-          z: axis === 'x' ? road + side : -78 + ((index * 29) % 155),
-          axis,
-          direction: index % 3 === 0 ? -1 : 1,
-          speed: 0.8 + (index % 4) * 0.11,
+          x: node.x + (target.x - node.x) * progress,
+          z: node.z + (target.z - node.z) * progress,
+          path: [],
+          step: 0,
+          speed: 1.3 + (index % 4) * 0.12,
+          baseSpeed: 1.3 + (index % 4) * 0.12,
           phase: index * 0.65,
           clothing: clothes[index % clothes.length],
           trousers: trousers[index % trousers.length],
@@ -278,6 +681,17 @@ export class CrowdSystem {
           squashCount: 0,
           squashFactor: 0,
           dead: false,
+          headingX: (target.x - node.x) / length,
+          headingZ: (target.z - node.z) / length,
+          avoidX: 0,
+          avoidZ: 0,
+          avoidTimer: 0,
+          fleeUntil: 0,
+          blockTimer: 0,
+          hitCooldown: 0,
+          slipUntil: 0,
+          fleeFromX: 0,
+          fleeFromZ: 0,
         });
       }
     }
@@ -335,14 +749,8 @@ export class CrowdSystem {
       // El modelo del personaje mira a **+z** (la nariz está en z = +0,28). Los muñecos de cajas
       // que había antes miraban a −z, así que con la tabla antigua los peatones andaban de
       // espaldas: girada media vuelta, la nariz va por delante.
-      const yaw =
-        agent.axis === 'x'
-          ? agent.direction > 0
-            ? Math.PI / 2
-            : -Math.PI / 2
-          : agent.direction > 0
-            ? 0
-            : Math.PI;
+      // El modelo mira a +z; para que mire hacia donde camina, se gira el rumbo a un ángulo.
+      const yaw = Math.atan2(agent.headingX, agent.headingZ);
       this.rotation.setFromAxisAngle(this.axisY, yaw);
       const swing = Math.sin(agent.phase) * 0.42;
       const squash = agent.squashFactor;

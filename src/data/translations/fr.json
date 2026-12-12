@@ -317,5 +317,6 @@
   "game.timeRealtime": "Temps réel",
   "game.timeSpeedValue": "1 min réelle = {hours} h de jeu",
   "game.timeSpeedHint": "Accélère le jour et la nuit pendant la pause ; l’horloge garde cette vitesse à la reprise.",
-  "game.fullscreenUnavailable": "Le plein écran n’est pas disponible dans ce navigateur."
+  "game.fullscreenUnavailable": "Le plein écran n’est pas disponible dans ce navigateur.",
+  "brightness": "Luminosité"
 }

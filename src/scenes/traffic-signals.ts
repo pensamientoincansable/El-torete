@@ -65,11 +65,20 @@ const SIDEWALK_LATERAL = ROAD_HALF + 1.6;
 const DIM = new THREE.Color(0.05, 0.05, 0.05);
 const BLACK = new THREE.Color(0, 0, 0);
 
-const beamVertex = /* glsl */ `
+/**
+ * Halo de la lente: una esfera aditiva centrada en el foco.
+ *
+ * Antes había un cono que salía de la lente hacia el carril; de noche se veía como el haz de un
+ * platillo volante. La luz de un semáforo no es un haz: es un **resplandor alrededor del foco**
+ * que se apaga con la distancia. El halo se calcula con el ángulo entre la normal de la esfera y
+ * la vista (`facing`), de modo que el borde se difumina en vez de cortarse, y con la distancia al
+ * centro, que da el degradado desde la lente hacia fuera.
+ */
+const glowVertex = /* glsl */ `
   varying vec3 vColor;
-  varying float vHeight;
   varying vec3 vNormalV;
   varying vec3 vViewV;
+  varying vec3 vLocal;
   void main() {
     #include <beginnormal_vertex>
     #include <defaultnormal_vertex>
@@ -80,24 +89,30 @@ const beamVertex = /* glsl */ `
     #else
       vColor = vec3(1.0);
     #endif
-    vHeight = position.y;
+    vLocal = position;
     vNormalV = normalize(normalMatrix * transformedNormal);
     vViewV = -mvPosition.xyz;
   }
 `;
 
-/** Haz volumétrico: más denso junto a la lente, con borde suave y desvanecido hacia el suelo. */
-const beamFragment = /* glsl */ `
+/**
+ * Resplandor difuso: máximo en el centro del foco y nulo en el borde de la esfera. El factor de
+ * borde (`facing`) evita que el halo se vea como un círculo plano desde los lados, y `uIntensity`
+ * lo modula con la noche y con el ajuste de brillo del jugador.
+ */
+const glowFragment = /* glsl */ `
   uniform float uIntensity;
   varying vec3 vColor;
-  varying float vHeight;
   varying vec3 vNormalV;
   varying vec3 vViewV;
+  varying vec3 vLocal;
   void main() {
     float facing = abs(dot(normalize(vNormalV), normalize(vViewV)));
-    float soft = pow(facing, 1.35);
-    float fromLens = clamp(vHeight + 0.5, 0.0, 1.0);
-    float density = soft * (0.25 + 0.75 * pow(fromLens, 1.4));
+    // La esfera unidad tiene el centro en el foco: la longitud de vLocal es 0 en el centro del
+    // resplandor y 0,5 en su superficie, así que el degradado va del foco hacia fuera y se
+    // apaga del todo al llegar al borde. Así la luz se difumina alrededor del foco.
+    float towardsCenter = 1.0 - clamp(length(vLocal) * 2.0, 0.0, 1.0);
+    float density = pow(towardsCenter, 2.0) * (0.55 + 0.45 * facing);
     gl_FragColor = vec4(vColor * density * uIntensity, 1.0);
   }
 `;
@@ -133,12 +148,14 @@ export class TrafficSignalSystem {
   readonly root = new THREE.Group();
   private readonly controllers: Controller[] = [];
   private readonly lensMesh: THREE.InstancedMesh;
-  private readonly beamMesh: THREE.InstancedMesh;
+  private readonly glowMesh: THREE.InstancedMesh;
   private readonly poolMesh: THREE.InstancedMesh;
-  private readonly beamMaterial: THREE.ShaderMaterial;
+  private readonly glowMaterial: THREE.ShaderMaterial;
   private readonly poolTexture: THREE.DataTexture;
   private readonly lensCount: number;
   private nightness = 0;
+  /** Brillo de la escena que fija el jugador en Ajustes (0.5–2); el semáforo lo respeta. */
+  private brightness = 1;
   private appliedKey = '';
 
   constructor() {
@@ -160,7 +177,7 @@ export class TrafficSignalSystem {
     const armMatrices: THREE.Matrix4[] = [];
     const housingMatrices: THREE.Matrix4[] = [];
     const lensMatrices: THREE.Matrix4[] = [];
-    const beamPlacements: Array<{ lens: THREE.Vector3; normal: THREE.Vector3 }> = [];
+    const lensPlacements: Array<{ lens: THREE.Vector3; normal: THREE.Vector3 }> = [];
     const dummy = new THREE.Object3D();
 
     for (const controller of this.controllers) {
@@ -200,7 +217,7 @@ export class TrafficSignalSystem {
             dummy.scale.set(1, 1, 1);
             dummy.updateMatrix();
             lensMatrices.push(dummy.matrix.clone());
-            beamPlacements.push({ lens, normal: approach.normal.clone() });
+            lensPlacements.push({ lens, normal: approach.normal.clone() });
           });
         }
       }
@@ -250,18 +267,19 @@ export class TrafficSignalSystem {
     this.lensMesh.frustumCulled = false;
     this.root.add(this.lensMesh);
 
-    this.beamMaterial = new THREE.ShaderMaterial({
+    this.glowMaterial = new THREE.ShaderMaterial({
       uniforms: { uIntensity: { value: 0.9 } },
-      vertexShader: beamVertex,
-      fragmentShader: beamFragment,
+      vertexShader: glowVertex,
+      fragmentShader: glowFragment,
       transparent: true,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
       side: THREE.DoubleSide,
     });
-    this.beamMesh = new THREE.InstancedMesh(
-      new THREE.CylinderGeometry(0.05, 1, 1, 16, 1, true),
-      this.beamMaterial,
+    // Esfera unidad que se escala a un halo de ~0,9 m de diámetro pegado a la lente.
+    this.glowMesh = new THREE.InstancedMesh(
+      new THREE.SphereGeometry(0.5, 16, 12),
+      this.glowMaterial,
       this.lensCount,
     );
     this.poolTexture = radialTexture();
@@ -275,14 +293,14 @@ export class TrafficSignalSystem {
       }),
       this.lensCount,
     );
-    beamPlacements.forEach((placement, index) =>
-      this.placeBeam(index, placement.lens, placement.normal, dummy),
+    lensPlacements.forEach((placement, index) =>
+      this.placeGlow(index, placement.lens, placement.normal, dummy),
     );
-    this.beamMesh.renderOrder = 3;
+    this.glowMesh.renderOrder = 3;
     this.poolMesh.renderOrder = 3;
-    this.root.add(this.beamMesh, this.poolMesh);
+    this.root.add(this.glowMesh, this.poolMesh);
 
-    for (const mesh of [this.lensMesh, this.beamMesh, this.poolMesh]) {
+    for (const mesh of [this.lensMesh, this.glowMesh, this.poolMesh]) {
       mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       if (mesh.instanceColor) mesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
     }
@@ -303,8 +321,13 @@ export class TrafficSignalSystem {
   }
 
   /** Avanza los relojes de los cruces; se llama una vez por fotograma. */
-  update(delta: number, nightness: number): void {
+  update(delta: number, nightness: number, brightness = 1): void {
     this.nightness = nightness;
+    this.brightness = brightness;
+    // La clave incluye la noche y el brillo, no solo la fase: antes, al mover el control de
+    // brillo en Ajustes, `applyColors` se lo saltaba porque los semáforos no habían cambiado de
+    // estado y el halo se quedaba con la intensidad anterior.
+    this.applyColors(false);
     for (const controller of this.controllers) {
       controller.timer += delta;
       for (const axis of ['x', 'z'] as const) {
@@ -330,7 +353,7 @@ export class TrafficSignalSystem {
 
   dispose(): void {
     this.poolTexture.dispose();
-    this.beamMaterial.dispose();
+    this.glowMaterial.dispose();
     this.root.traverse((object) => {
       if (object instanceof THREE.InstancedMesh || object instanceof THREE.Mesh) {
         object.geometry.dispose();
@@ -376,30 +399,34 @@ export class TrafficSignalSystem {
     };
   }
 
-  private placeBeam(
+  /**
+   * Coloca el halo de una lente y el charco de luz que proyecta en el suelo.
+   *
+   * El halo va **centrado en el foco** (un poco por delante, para que no quede enterrado en la
+   * carcasa) y es una esfera aplastada contra el plano de la lente: así brilla alrededor del foco
+   * en todas las direcciones y no como un haz que sale disparado. El charco del suelo es un disco
+   * suave a la vertical del foco, que es donde de verdad se nota que el semáforo alumbra.
+   */
+  private placeGlow(
     index: number,
     lens: THREE.Vector3,
     normal: THREE.Vector3,
     dummy: THREE.Object3D,
   ): void {
-    // El haz sale de la lente hacia el coche que llega (sentido contrario a la marcha) y cae al carril.
-    const direction = normal
-      .clone()
-      .negate()
-      .multiplyScalar(0.7)
-      .add(new THREE.Vector3(0, -1, 0))
-      .normalize();
-    const length = lens.y / -direction.y;
-    const radius = 0.12 * length + 0.12;
-    const ground = lens.clone().addScaledVector(direction, length);
-    dummy.position.copy(lens).addScaledVector(direction, length / 2);
-    dummy.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), direction.clone().negate());
-    dummy.scale.set(radius, length, radius);
+    // Halo: esfera de 0,8 m centrada en la lente, sin aplastar. Redonda a propósito: desde
+    // cualquier ángulo (de frente, desde la acera, desde un coche) se ve como un resplandor
+    // alrededor del foco, que es lo que se busca. Aplastada parecía un plato visto de lado.
+    const glowCenter = lens.clone().addScaledVector(normal, 0.1);
+    dummy.position.copy(glowCenter);
+    dummy.quaternion.identity();
+    dummy.scale.set(0.8, 0.8, 0.8);
     dummy.updateMatrix();
-    this.beamMesh.setMatrixAt(index, dummy.matrix);
+    this.glowMesh.setMatrixAt(index, dummy.matrix);
 
-    const poolRadius = radius * 1.2 + 0.4;
-    dummy.position.set(ground.x, 0.09, ground.z);
+    // Charco de luz: disco aditivo en el suelo, bajo la lente, más ancho que alto para que el
+    // degradado radial se vea como luz derramada y no como un punto duro.
+    const poolRadius = 2.1;
+    dummy.position.set(lens.x, 0.09, lens.z);
     dummy.quaternion.setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
     dummy.scale.set(poolRadius * 2, poolRadius * 2, 1);
     dummy.updateMatrix();
@@ -407,10 +434,11 @@ export class TrafficSignalSystem {
   }
 
   private applyColors(force: boolean): void {
-    const key = this.controllers.map((controller) => controller.state).join('|');
+    const key = `${this.controllers.map((controller) => controller.state).join('|')}|${this.nightness.toFixed(2)}|${this.brightness.toFixed(2)}`;
     if (!force && key === this.appliedKey) return;
     this.appliedKey = key;
-    this.beamMaterial.uniforms.uIntensity.value = 0.7 + this.nightness * 0.9;
+    // De día el halo casi no se ve; de noche brilla, y siempre con el brillo que pide el jugador.
+    this.glowMaterial.uniforms.uIntensity.value = (0.35 + this.nightness * 1.1) * this.brightness;
     // Mismo orden que la construcción: controlador → eje → sentido → lentes.
     let index = 0;
     for (const controller of this.controllers) {
@@ -422,14 +450,14 @@ export class TrafficSignalSystem {
               (lamp === 'red' && phase === 'red') || (lamp === 'green' && phase === 'green');
             const color = COLORS[lamp];
             this.lensMesh.setColorAt(index, lit ? color.clone().multiplyScalar(2.6) : DIM);
-            this.beamMesh.setColorAt(index, lit ? color : BLACK);
+            this.glowMesh.setColorAt(index, lit ? color : BLACK);
             this.poolMesh.setColorAt(index, lit ? color : BLACK);
             index += 1;
           }
         }
       }
     }
-    for (const mesh of [this.lensMesh, this.beamMesh, this.poolMesh]) {
+    for (const mesh of [this.lensMesh, this.glowMesh, this.poolMesh]) {
       if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     }
   }

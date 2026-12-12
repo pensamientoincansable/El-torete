@@ -23,7 +23,12 @@ export interface FacadeFront {
 export interface BuildingDetails {
   fronts: FacadeFront[];
   /** Brillo nocturno de las ventanas iluminadas (0 de día, 1 de noche). */
-  update(nightness: number): void;
+  /**
+   * Enciende las ventanas. `nightness` (0 de día, 1 de noche) y `brightness` (el ajuste del
+   * jugador) modulan el emisivo: antes solo lo hacía la noche, así que subir el brillo no se
+   * notaba en las ventanas iluminadas.
+   */
+  update(nightness: number, brightness?: number): void;
   dispose(): void;
 }
 
@@ -400,8 +405,8 @@ export function buildBuildingDetails(
 
   return {
     fronts,
-    update(nightness: number): void {
-      litMaterial.emissiveIntensity = nightness * 1.5;
+    update(nightness: number, brightness = 1): void {
+      litMaterial.emissiveIntensity = nightness * 1.5 * brightness;
     },
     dispose(): void {
       for (const mesh of meshes) {
