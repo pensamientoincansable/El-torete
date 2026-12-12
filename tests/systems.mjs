@@ -43,7 +43,28 @@ const result = await build({
         validateAtlas,
       } from './src/scenes/cubemap-faces.ts';
       export { buildFaceCanvas } from './src/scenes/sky-environment.ts';
-      export { ROAD_HALF, ROAD_POSITIONS, ROUNDABOUTS } from './src/scenes/city-layout.ts';
+      export {
+        ROAD_HALF,
+        ROAD_POSITIONS,
+        ROAD_WIDTH,
+        ROUNDABOUTS,
+      } from './src/scenes/city-layout.ts';
+      export {
+        MAP_HALF,
+        BUILD_LINE,
+        FRONT_GAP,
+        SIDEWALK_CENTER,
+        SIDEWALK_REACH,
+        SIDEWALK_WIDTH,
+        fillerBuildings,
+      } from './src/scenes/city-plan.ts';
+      export {
+        HUMANOID_HEIGHT,
+        HUMANOID_SCALE,
+        createHumanoid,
+      } from './src/entities/humanoid.ts';
+      export { sidewalkLayout, SIDEWALK_THICKNESS } from './src/scenes/city-plan.ts';
+      export { buildVehicle } from './src/entities/vehicle-model.ts';
       export { roundaboutTreeSpots } from './src/scenes/tree-plan.ts';
       export { batchStaticMeshes } from './src/scenes/static-batch.ts';
       export { bakeVehicleMeshes } from './src/entities/vehicle-bake.ts';
@@ -92,7 +113,21 @@ const {
   buildFaceCanvas,
   ROAD_HALF,
   ROAD_POSITIONS,
+  ROAD_WIDTH,
   ROUNDABOUTS,
+  MAP_HALF,
+  BUILD_LINE,
+  FRONT_GAP,
+  SIDEWALK_CENTER,
+  SIDEWALK_REACH,
+  SIDEWALK_WIDTH,
+  fillerBuildings,
+  HUMANOID_HEIGHT,
+  HUMANOID_SCALE,
+  createHumanoid,
+  sidewalkLayout,
+  SIDEWALK_THICKNESS,
+  buildVehicle,
 } = await import(
   `data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString('base64')}`
 );
@@ -415,12 +450,136 @@ for (const spot of treeSpots) {
 // Las copias no se solapan entre sí.
 for (let i = 0; i < treeSpots.length; i += 1) {
   for (let j = i + 1; j < treeSpots.length; j += 1) {
-    const distance = Math.hypot(
-      treeSpots[i].x - treeSpots[j].x,
-      treeSpots[i].z - treeSpots[j].z,
-    );
+    const distance = Math.hypot(treeSpots[i].x - treeSpots[j].x, treeSpots[i].z - treeSpots[j].z);
     assert.ok(distance >= 2.6, `dos árboles a ${distance.toFixed(2)} m`);
   }
+}
+
+// --- aceras lisas y proporciones coherentes entre calle, acera, edificio y peatón ---------
+// La acera es una losa continua de 2,2 m: calzada (±4,75) + acera llega justo al límite de
+// edificación, sin franjas intermedias ni junquillos que dibujar.
+assert.ok(
+  SIDEWALK_WIDTH >= 2.2 && SIDEWALK_WIDTH <= 2.6,
+  `la acera debe medir entre 2,2 y 2,6 m y mide ${SIDEWALK_WIDTH}`,
+);
+assert.equal(ROAD_WIDTH, ROAD_HALF * 2, 'la calzada debe medir el doble de su semianchura');
+assert.ok(
+  Math.abs(ROAD_HALF + SIDEWALK_WIDTH - BUILD_LINE) < 0.001,
+  `calzada + acera (${(ROAD_HALF + SIDEWALK_WIDTH).toFixed(2)}) debe llegar al límite de edificación (${BUILD_LINE})`,
+);
+assert.ok(
+  Math.abs(SIDEWALK_CENTER - (ROAD_HALF + SIDEWALK_WIDTH / 2)) < 0.001,
+  'el centro de la acera debe caer en mitad de la losa',
+);
+// El punto de servicio (donde se coloca el jugador) sigue dentro de la acera, con sitio.
+assert.ok(
+  SIDEWALK_REACH > 0 && SIDEWALK_REACH < SIDEWALK_WIDTH,
+  `el punto de servicio (${SIDEWALK_REACH.toFixed(2)} m) debe quedar dentro de la acera`,
+);
+assert.ok(FRONT_GAP >= 0 && FRONT_GAP <= 0.3, 'los edificios no se retranquean de la acera');
+
+// Proporciones: un peatón mide 1,74 m, de modo que una planta (2,9 m) le dobla en altura.
+const humanoid = createHumanoid({});
+const humanoidBox = new THREE.Box3().setFromObject(humanoid.root);
+const humanoidSize = new THREE.Vector3();
+humanoidBox.getSize(humanoidSize);
+assert.ok(
+  Math.abs(humanoidSize.y - HUMANOID_HEIGHT) < 0.02,
+  `el peatón mide ${humanoidSize.y.toFixed(2)} m y debería medir ${HUMANOID_HEIGHT}`,
+);
+assert.ok(humanoidSize.x < 0.9, `el peatón mide ${humanoidSize.x.toFixed(2)} m de ancho`);
+// Los edificios de relleno: entre 3 y 6 plantas de 2,9 m, y nunca por debajo de 2 plantas.
+const fillers = fillerBuildings();
+assert.ok(fillers.length > 10, 'debería haber edificios de relleno');
+for (const building of fillers) {
+  assert.ok(
+    building.height >= 2.9 * 3 - 0.05 && building.height <= 2.9 * 6 + 0.05,
+    `altura de edificio fuera de rango: ${building.height}`,
+  );
+  assert.ok(
+    building.height / 2.9 >= 2.5,
+    `el edificio de ${building.height} m no llega ni a tres plantas`,
+  );
+  assert.ok(building.width < 9.5 && building.depth < 9.5, 'huella de edificio demasiado grande');
+}
+
+// --- trazado de aceras: sin solapes, sin pisar la calzada y sin huecos -------------------
+// (Antes cada acera era una caja continua de 220 m y se cruzaba con su perpendicular en cada
+// cruce: 388 pares de losas solapadas a la misma altura, es decir z-fighting, y acera flotando
+// sobre el asfalto. Y al cortarlas sin más, los cruces se quedaban sin acera.)
+const layout = sidewalkLayout();
+const walks = layout.filter((slab) => slab.kind === 'walk');
+const curbs = layout.filter((slab) => slab.kind === 'curb');
+assert.ok(walks.length > 100 && curbs.length > 100, 'el trazado de aceras está vacío');
+for (let i = 0; i < walks.length; i += 1) {
+  for (let j = i + 1; j < walks.length; j += 1) {
+    const a = walks[i];
+    const b = walks[j];
+    const overlapX = Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0);
+    const overlapZ = Math.min(a.z1, b.z1) - Math.max(a.z0, b.z0);
+    assert.ok(
+      !(overlapX > 0.01 && overlapZ > 0.01),
+      `dos losas de acera se solapan en (${a.x0.toFixed(1)}, ${a.z0.toFixed(1)})`,
+    );
+  }
+}
+const covered = (x, z) =>
+  walks.some((slab) => x >= slab.x0 - 1e-6 && x <= slab.x1 + 1e-6 && z >= slab.z0 - 1e-6 && z <= slab.z1 + 1e-6);
+// Toda la superficie de acera tiene que estar cubierta: el anillo de ROAD_HALF a la línea de
+// fachada alrededor de cada calle, salvo la parte que es calzada de una calle transversal (los
+// cruces). Antes las losas se cortaban en seco y los 20 cruces se quedaban con un hueco de
+// acera de 7 m por el que se veía el vacío bajo el asfalto.
+const nearest = (value) => Math.min(...ROAD_POSITIONS.map((road) => Math.abs(value - road)));
+const onRoad = (x, z) => nearest(x) <= ROAD_HALF || nearest(z) <= ROAD_HALF;
+const inWalkRing = (x, z) => nearest(x) <= BUILD_LINE || nearest(z) <= BUILD_LINE;
+let checked = 0;
+for (let x = -MAP_HALF + 0.25; x <= MAP_HALF; x += 0.5) {
+  for (let z = -MAP_HALF + 0.25; z <= MAP_HALF; z += 0.5) {
+    if (!inWalkRing(x, z) || onRoad(x, z)) continue;
+    checked += 1;
+    assert.ok(covered(x, z), `falta la acera en (${x.toFixed(1)}, ${z.toFixed(1)})`);
+  }
+}
+assert.ok(checked > 2000, `la comprobación de cobertura no ha mirado nada (${checked})`);
+console.log(`Aceras: ${walks.length} losas, ${checked} puntos de cobertura sin huecos.`);
+
+// Ninguna losa de acera invade la calzada: el asfalto de cada calle ocupa una banda de
+// ROAD_HALF a cada lado de su eje, así que una losa no puede solaparse con esa banda en su eje.
+for (const slab of walks) {
+  for (const road of ROAD_POSITIONS) {
+    const overlapX = Math.min(slab.x1, road + ROAD_HALF) - Math.max(slab.x0, road - ROAD_HALF);
+    const overlapZ = Math.min(slab.z1, road + ROAD_HALF) - Math.max(slab.z0, road - ROAD_HALF);
+    assert.ok(
+      overlapX <= 0.02 && overlapZ <= 0.02,
+      `la losa en (${slab.x0.toFixed(1)}, ${slab.z0.toFixed(1)}) invade la calzada de ${road}`,
+    );
+  }
+}
+// La losa y el bordillo acaban a la misma cota: la acera es una superficie, no un escalón.
+assert.equal(SIDEWALK_THICKNESS, 0.14, 'el grosor de la losa debe igualar la altura del bordillo');
+
+// --- el conductor de un coche conserva su escala al pasar al modelo GLB ----------------
+// `createHumanoid` devuelve el rig a 1,74 m; el conductor sentado se escala por fuera. Si el
+// rig se escalara por dentro y por fuera, el primer `setScalar` anularía el segundo.
+{
+  const rig = createHumanoid({});
+  // `HUMANOID_SCALE` es la única fuente de la escala del muñeco: el rig sale ya a 1,74 m y quien
+  // quiera otra escala la compone encima. Escalar otra vez dentro descuadra a todo el que lo use.
+  assert.ok(
+    Math.abs(rig.root.scale.x - HUMANOID_SCALE) < 1e-6,
+    `la escala del rig debe ser la de referencia (${HUMANOID_SCALE}), es ${rig.root.scale.x}`,
+  );
+  const built = buildVehicle(VEHICLES[0], true);
+  assert.ok(built.driver, 'el coche debe llevar conductor');
+  const seated = built.driver.root.scale.x;
+  // El conductor sentado va al 38 % de su altura de pie: 0,66 m de altura efectiva. Si la escala
+  // se sobrescribe en vez de componerse, el factor sube a 0,50 y el muñeco asoma del techo; si se
+  // compone dos veces, baja a 0,29 y desaparece bajo el salpicadero.
+  const ratio = seated / HUMANOID_SCALE;
+  assert.ok(
+    Math.abs(ratio - 0.38) < 0.02,
+    `el conductor sentado debe componer la escala de referencia (factor ${ratio.toFixed(2)})`,
+  );
 }
 
 // --- fusión estática: menos llamadas de dibujo sin perder geometría ----------------------
@@ -485,8 +644,18 @@ for (let i = 0; i < treeSpots.length; i += 1) {
 {
   const body = new THREE.Group();
   const surfaces = [
-    new THREE.MeshPhysicalMaterial({ color: 0xc83e3b, roughness: 0.3, metalness: 0.24, clearcoat: 0.82 }),
-    new THREE.MeshPhysicalMaterial({ color: 0x222222, roughness: 0.4, metalness: 0.2, clearcoat: 0.45 }),
+    new THREE.MeshPhysicalMaterial({
+      color: 0xc83e3b,
+      roughness: 0.3,
+      metalness: 0.24,
+      clearcoat: 0.82,
+    }),
+    new THREE.MeshPhysicalMaterial({
+      color: 0x222222,
+      roughness: 0.4,
+      metalness: 0.2,
+      clearcoat: 0.45,
+    }),
     new THREE.MeshPhysicalMaterial({ color: 0xb9b9b1, roughness: 0.28, metalness: 0.76 }),
     new THREE.MeshPhysicalMaterial({ color: 0x202326, roughness: 0.76, metalness: 0.18 }),
   ];
@@ -555,7 +724,6 @@ assert.deepEqual(
   'el orden del cielo debe recorrer las 25 imágenes sin repetir',
 );
 
-
 // --- registro de texturas del cielo: 25 URLs reales, sin depender de import.meta.glob ----
 // (Con `import.meta.glob` + guarda `typeof`, el registro quedaba vacío en el navegador y el
 // cielo solo pintaba el degradado de reserva: un color plano que cambiaba con la hora.)
@@ -583,7 +751,10 @@ for (const [index, url] of CUBEMAP_URLS.entries()) {
 
 // --- atlas de cubemap: 6 caras de 512 px en un atlas 4x3, sin solapes --------------------
 assert.equal(CUBE_FACE_ORDER.length, 6, 'un cubo tiene seis caras');
-assert.equal(new Set(CUBE_FACE_ORDER.map((face) => faceRect(face).x + ':' + faceRect(face).y)).size, 6);
+assert.equal(
+  new Set(CUBE_FACE_ORDER.map((face) => faceRect(face).x + ':' + faceRect(face).y)).size,
+  6,
+);
 for (const face of CUBE_FACE_ORDER) {
   const rect = faceRect(face);
   assert.equal(rect.width, CUBE_FACE_SIZE);
@@ -707,7 +878,10 @@ console.log(
     return { width: 2048, height: 1536 };
   };
 
-  const env = new SkyEnvironment({}, { decode, createPmrem, urlFor: (frame) => `cubemap-${frame}.png` });
+  const env = new SkyEnvironment(
+    {},
+    { decode, createPmrem, urlFor: (frame) => `cubemap-${frame}.png` },
+  );
   assert.equal(env.texture, null, 'sin datos aún no hay textura de entorno');
   env.setFrame(4);
   await new Promise((resolve) => setTimeout(resolve, 20));

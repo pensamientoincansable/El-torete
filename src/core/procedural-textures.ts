@@ -126,40 +126,44 @@ export function makeAsphaltTexture(quality: TextureQuality, alongX: boolean): TH
   return texture;
 }
 
-export function makeSidewalkTexture(quality: TextureQuality, alongX: boolean): THREE.CanvasTexture {
+/**
+ * Acera: una losa lisa, sin junquillos ni franjas. Antes llevaba 4×4 losetas con junta, grano y
+ * dos variantes (eje X / eje Z), lo que producía un dibujo muy cargado y dos texturas. Ahora es
+ * una sola textura de hormigón lavado con un veteado suave: de cerca se ve el grano y de lejos
+ * se lee como una superficie continua.
+ */
+export function makeSidewalkTexture(quality: TextureQuality): THREE.CanvasTexture {
   const size = quality === 'high' ? 256 : 96;
   const texture = canvasTexture(size, size, (context, width, height) => {
-    const random = randomGenerator(alongX ? 710 : 711);
-    context.fillStyle = '#b5a88f';
+    const random = randomGenerator(710);
+    context.fillStyle = '#b3aea4';
     context.fillRect(0, 0, width, height);
-    const tiles = 4;
-    const step = width / tiles;
-    for (let y = 0; y < tiles; y += 1) {
-      for (let x = 0; x < tiles; x += 1) {
-        const variation = Math.floor((random() - 0.5) * 10);
-        context.fillStyle = `rgb(${181 + variation},${168 + variation},${143 + variation})`;
-        context.fillRect(x * step + 1, y * step + 1, step - 2, step - 2);
-      }
-    }
-    context.strokeStyle = 'rgba(92,81,67,0.48)';
-    context.lineWidth = Math.max(1, width / 180);
-    for (let line = 0; line <= tiles; line += 1) {
+    // Manchitas grandes y muy tenues: rompen el plano sin dibujar líneas.
+    for (let patch = 0; patch < 6; patch += 1) {
+      const shade = 168 + Math.floor(random() * 18);
+      context.fillStyle = `rgba(${shade},${shade - 4},${shade - 12},${0.1 + random() * 0.12})`;
       context.beginPath();
-      context.moveTo(line * step, 0);
-      context.lineTo(line * step, height);
-      context.stroke();
-      context.beginPath();
-      context.moveTo(0, line * step);
-      context.lineTo(width, line * step);
-      context.stroke();
+      context.ellipse(
+        random() * width,
+        random() * height,
+        width * (0.12 + random() * 0.22),
+        height * (0.1 + random() * 0.18),
+        random() * Math.PI,
+        0,
+        Math.PI * 2,
+      );
+      context.fill();
     }
-    const grains = quality === 'high' ? 1700 : 300;
+    // Grano fino de hormigón.
+    const grains = quality === 'high' ? 900 : 220;
     for (let index = 0; index < grains; index += 1) {
-      context.fillStyle = `rgba(71,60,47,${0.02 + random() * 0.08})`;
+      const shade = 150 + Math.floor(random() * 40);
+      context.fillStyle = `rgba(${shade},${shade - 3},${shade - 10},${0.06 + random() * 0.1})`;
       context.fillRect(random() * width, random() * height, 1, 1);
     }
   });
-  texture.repeat.set(alongX ? 24 : 2, alongX ? 2 : 24);
+  // Una repetición por losa: la textura cubre la acera entera sin baldosas visibles.
+  texture.repeat.set(6, 1);
   return texture;
 }
 

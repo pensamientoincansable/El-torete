@@ -19,6 +19,7 @@ import { buildBuildingDetails, type BuildingDetails } from './facades';
 import {
   CROSSWALK_OFFSET,
   ROAD_POSITIONS,
+  ROAD_WIDTH,
   ROUNDABOUT_BLOCK,
   ROUNDABOUTS,
   RING,
@@ -28,7 +29,14 @@ import {
 import { ExhaustSmokeSystem, type ExhaustEmitterState } from '../entities/exhaust-smoke';
 import { createTrafficCar } from '../entities/vehicle';
 import { DriftTrack, buildDriftTrack, buildEastFence } from './drift-track';
-import { BUILD_LINE, SERVICE_POINTS, fillerBuildings, type BuildingRecord } from './city-plan';
+import {
+  BUILD_LINE,
+  MAP_HALF,
+  SERVICE_POINTS,
+  fillerBuildings,
+  sidewalkLayout,
+  type BuildingRecord,
+} from './city-plan';
 import { buildBusinesses, type SolidBox } from './city-businesses';
 import { SkyDome } from './sky-dome';
 import { SkyEnvironment } from './sky-environment';
@@ -472,38 +480,26 @@ export class World {
     const roadZMaterial = standard(0xffffff);
     roadZMaterial.map = makeAsphaltTexture(this.settings.textureQuality, false);
     roadZMaterial.roughness = 0.96;
-    const sidewalkXMaterial = standard(0xffffff);
-    sidewalkXMaterial.map = makeSidewalkTexture(this.settings.textureQuality, true);
-    const sidewalkZMaterial = standard(0xffffff);
-    sidewalkZMaterial.map = makeSidewalkTexture(this.settings.textureQuality, false);
-    const roadWidth = 9.5;
+    // Aceras y bordillos: una base lisa, sin franjas ni junquillos, con el trazado calculado en
+    // `sidewalkLayout()` (cortado en los cruces, sin losas solapadas ni huecos en las esquinas).
+    const sidewalkMaterial = standard(0xffffff);
+    sidewalkMaterial.map = makeSidewalkTexture(this.settings.textureQuality);
+    sidewalkMaterial.roughness = 0.94;
+    const curbMaterial = standard(0x8f8b83);
     for (const line of ROAD_POSITIONS) {
-      addBox(this.worldRoot, [220, 0.055, roadWidth], roadXMaterial, [0, 0.005, line]);
-      addBox(this.worldRoot, [roadWidth, 0.055, 220], roadZMaterial, [line, 0.005, 0]);
-      for (const side of [-1, 1]) {
-        const offset = roadWidth / 2 + 1.55;
-        addBox(this.worldRoot, [220, 0.11, 2.7], sidewalkXMaterial, [
-          0,
-          0.025,
-          line + offset * side,
-        ]);
-        addBox(this.worldRoot, [2.7, 0.11, 220], sidewalkZMaterial, [
-          line + offset * side,
-          0.025,
-          0,
-        ]);
-        addBox(this.worldRoot, [220, 0.15, 0.16], standard(0x9d947f), [
-          0,
-          0.07,
-          line + side * (roadWidth / 2 + 0.12),
-        ]);
-        addBox(this.worldRoot, [0.16, 0.15, 220], standard(0x9d947f), [
-          line + side * (roadWidth / 2 + 0.12),
-          0.07,
-          0,
-        ]);
-      }
+      addBox(this.worldRoot, [2 * MAP_HALF, 0.055, ROAD_WIDTH], roadXMaterial, [0, 0.005, line]);
+      addBox(this.worldRoot, [ROAD_WIDTH, 0.055, 2 * MAP_HALF], roadZMaterial, [line, 0.005, 0]);
     }
+    const sidewalk = new THREE.Group();
+    for (const slab of sidewalkLayout()) {
+      addBox(
+        sidewalk,
+        [slab.x1 - slab.x0, slab.height, slab.z1 - slab.z0],
+        slab.kind === 'curb' ? curbMaterial : sidewalkMaterial,
+        [(slab.x0 + slab.x1) / 2, slab.y, (slab.z0 + slab.z1) / 2],
+      );
+    }
+    this.worldRoot.add(sidewalk);
 
     const dashes: Array<{ x: number; z: number; yaw: number }> = [];
     for (const line of ROAD_POSITIONS) {

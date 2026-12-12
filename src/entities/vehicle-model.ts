@@ -3,7 +3,7 @@ import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.j
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { VehicleDefinition } from '../data/vehicles';
 import { makeVehicleShadowTexture } from '../core/procedural-textures';
-import { createHumanoid, type HumanoidRig } from './humanoid';
+import { HUMANOID_SCALE, createHumanoid, type HumanoidRig } from './humanoid';
 import { bakeVehicleMeshes } from './vehicle-bake';
 
 export interface WheelRig {
@@ -272,8 +272,10 @@ function addDriver(
   motorcycle: boolean,
 ): HumanoidRig {
   const rig = createHumanoid({ jacket: 0x4d5a60, trousers: 0x30323a, hair: 0x29252a });
+  // El rig ya viene a 1,74 m: la proporción de sentado se compone con su escala, nunca la
+  // sustituye. El conductor sentado mide 0,66 m, la altura de un adulto con el cuerpo recogido.
   const seatedScale = Math.min(0.58, Math.max(0.38, (bodyTop * 0.27 + cabinHeight - 0.09) / 1.92));
-  rig.root.scale.setScalar(motorcycle ? 0.5 : seatedScale);
+  rig.root.scale.setScalar(HUMANOID_SCALE * (motorcycle ? 0.5 : seatedScale));
   rig.root.position.set(motorcycle ? 0 : -width * 0.17, motorcycle ? 0.62 : bodyTop * 0.73, cabinZ);
   rig.root.visible = false;
   rig.leftArm.rotation.x = -1.08;
