@@ -189,15 +189,6 @@ export class GameScene {
     this.heldCameraKeys.clear();
   };
 
-  private async toggleFullscreen(): Promise<void> {
-    try {
-      if (document.fullscreenElement) await document.exitFullscreen();
-      else await document.documentElement.requestFullscreen();
-    } catch {
-      this.hud.showToast(this.i18n.t('game.fullscreenUnavailable'));
-    }
-  }
-
   private readonly onCanvasWheel = (event: WheelEvent): void => {
     if (this.hud.activeModal !== 'none') return;
     event.preventDefault();
@@ -340,7 +331,6 @@ export class GameScene {
       onSlots: () => void this.openSlots(),
       onSettings: () => this.openSettings(),
       onMainMenu: () => this.returnToMenu(),
-      onFullscreen: () => void this.toggleFullscreen(),
     });
     this.hud.setEffect(settings.postEffect);
     this.hud.setCameraMode(this.cameraMode);

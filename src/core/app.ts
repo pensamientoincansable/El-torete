@@ -3,12 +3,15 @@ import { I18n } from './i18n';
 import { ErrorBoundary } from './error-boundary';
 import type { GameScene } from '../scenes/game-scene';
 import { detectDeviceProfile, settingsForPreset } from './quality';
+import { enterLandscapeFullscreen, exitFullscreen, isFullscreenActive } from './fullscreen';
 import type { DeviceProfile, GameSave, GraphicsSettings, KeyBindings, Locale } from './types';
 import { saveManager, SaveStorageError } from './save';
 import { logger } from './logger';
 
 const LANGUAGE_KEY = 'bb85.language';
 const SETTINGS_KEY = 'bb85.settings';
+/** Preferencia de pantalla completa (solo móvil: en escritorio se usa la tecla F11 del navegador). */
+const FULLSCREEN_KEY = 'bb85.fullscreen';
 const BINDINGS_KEY = 'bb85.bindings';
 
 function readLocale(): Locale | null {
@@ -48,6 +51,22 @@ function readSettings(profile: DeviceProfile): GraphicsSettings {
   } catch (error) {
     logger.warn('Unable to read saved graphics settings.', error);
     return recommended;
+  }
+}
+
+/**
+ * Preferencia de pantalla completa guardada.
+ *
+ * Es independiente de `GraphicsSettings` a propósito: la pantalla completa la puede soltar el
+ * usuario con `Esc` o con el gesto del sistema, así que su estado se consulta al navegador
+ * (`isFullscreenActive`) y no se guarda como si fuera un ajuste gráfico. La preferencia solo
+ * recuerda lo que pidió el jugador la última vez, para aplicarlo al entrar en Ajustes.
+ */
+function readFullscreenPreference(): boolean {
+  try {
+    return localStorage.getItem(FULLSCREEN_KEY) === 'true';
+  } catch {
+    return false;
   }
 }
 
@@ -194,6 +213,14 @@ export class GameApp {
       this.locale,
       this.profile,
       {
+        // El estado real lo manda el navegador: puede haber salido con `Esc` desde la última vez.
+        fullscreen: isFullscreenActive(),
+        fullscreenPreference: readFullscreenPreference(),
+        onFullscreenChange: (enabled) => {
+          if (enabled) void enterLandscapeFullscreen();
+          else void exitFullscreen();
+          this.writeStorage(FULLSCREEN_KEY, enabled);
+        },
         onBack: () => {
           if (this.settingsReturn === 'game' && this.returnSave) {
             const save = this.returnSave;

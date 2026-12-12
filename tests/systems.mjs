@@ -29,6 +29,13 @@ const result = await build({
       export { PlayerEntity } from './src/entities/player.ts';
       export { VehicleEntity } from './src/entities/vehicle.ts';
       export { VEHICLES } from './src/data/vehicles.ts';
+      export {
+        isFullscreenSupported,
+        isFullscreenActive,
+        enterLandscapeFullscreen,
+        exitFullscreen,
+        onFullscreenChange,
+      } from './src/core/fullscreen.ts';
       export { ReputationSystem } from './src/systems/reputation.ts';
       export { EconomySystem } from './src/systems/economy.ts';
       export { MissionSystem } from './src/systems/mission-system.ts';
@@ -97,6 +104,11 @@ const {
   PlayerEntity,
   VehicleEntity,
   VEHICLES,
+  isFullscreenSupported,
+  isFullscreenActive,
+  enterLandscapeFullscreen,
+  exitFullscreen,
+  onFullscreenChange,
   ReputationSystem,
   EconomySystem,
   MissionSystem,
@@ -893,6 +905,81 @@ testCar.dispose();
 console.log(
   'Systems: save recovery, ordering, migration, economy, missions, fuel, map and interactions OK',
 );
+
+// --- Pantalla completa en horizontal ---------------------------------------------------------
+// La opción vive en Ajustes (no en la barra del HUD, donde el pulgar pulsaba el joystick sin
+// querer). Se prueba sin navegador: se simulan `document` y `screen` y se comprueba el contrato
+// —pide pantalla completa, pide orientación, y si el bloqueo de orientación no existe no rompe—
+{
+  const calls = [];
+  let active = null;
+  let orientationAvailable = true;
+  globalThis.document = {
+    documentElement: {
+      requestFullscreen: async () => {
+        calls.push('request');
+        active = globalThis.document.documentElement;
+      },
+    },
+    exitFullscreen: async () => {
+      calls.push('exit');
+      active = null;
+    },
+    get fullscreenElement() {
+      return active;
+    },
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+  };
+  // `screen` se reconstruye cuando cambia la disponibilidad: con el objeto de antes, el
+  // `orientation` quedaba fijado al valor inicial y la segunda parte medía lo mismo que la primera.
+  const screenWithOrientation = () => {
+    globalThis.screen = {
+      orientation: orientationAvailable
+        ? {
+            lock: async (value) => {
+              calls.push(`lock:${value}`);
+            },
+            unlock: () => calls.push('unlock'),
+          }
+        : undefined,
+    };
+  };
+  screenWithOrientation();
+
+  assert.equal(isFullscreenSupported(), true, 'con requestFullscreen se ofrece la opción');
+  assert.equal(isFullscreenActive(), false, 'al empezar no hay pantalla completa');
+
+  assert.equal(await enterLandscapeFullscreen(), true, 'pide pantalla completa');
+  assert.deepEqual(
+    calls,
+    ['request', 'lock:landscape'],
+    'pide pantalla completa y gira a apaisado',
+  );
+  assert.equal(isFullscreenActive(), true, 'el navegador queda a pantalla completa');
+
+  calls.length = 0;
+  await exitFullscreen();
+  assert.deepEqual(calls, ['unlock', 'exit'], 'sale y suelta la orientación');
+
+  // Navegador sin bloqueo de orientación (iOS): la pantalla completa funciona igual.
+  calls.length = 0;
+  orientationAvailable = false;
+  screenWithOrientation();
+  assert.equal(await enterLandscapeFullscreen(), true, 'sin bloqueo de orientación sigue valiendo');
+  assert.deepEqual(calls, ['request'], 'no intenta bloquear la orientación');
+  await exitFullscreen();
+
+  // Navegador sin pantalla completa: se esconde la opción y no se pide nada.
+  delete globalThis.document.documentElement.requestFullscreen;
+  assert.equal(isFullscreenSupported(), false, 'sin requestFullscreen no se ofrece la opción');
+  assert.equal(await enterLandscapeFullscreen(), false, 'y pedirla no rompe');
+  const unsubscribe = onFullscreenChange(() => undefined);
+  unsubscribe();
+
+  delete globalThis.document;
+  delete globalThis.screen;
+}
 
 // --- IBL del cielo: aplica la cubemap de la hora, no reintenta fallos y libera memoria -----
 {
