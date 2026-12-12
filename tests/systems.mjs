@@ -63,6 +63,9 @@ const result = await build({
         MODEL_HEIGHT,
         CHARACTER_VARIANTS,
         CHARACTER_REGIONS,
+        acquireCharacterAssets,
+        releaseCharacterAssets,
+        characterAssetsInUse,
       } from './src/entities/character-model.ts';
       export { sidewalkLayout, SIDEWALK_THICKNESS } from './src/scenes/city-plan.ts';
       export { buildVehicle } from './src/entities/vehicle-model.ts';
@@ -125,6 +128,9 @@ const {
   fillerBuildings,
   CHARACTER_HEIGHT,
   MODEL_HEIGHT,
+  acquireCharacterAssets,
+  releaseCharacterAssets,
+  characterAssetsInUse,
   CHARACTER_VARIANTS,
   CHARACTER_REGIONS,
   sidewalkLayout,
@@ -253,6 +259,24 @@ for (let i = 0; i < 100; i++) {
 }
 assert.ok(maxHeight > 0.5 && maxHeight < 1);
 assert.ok(player.position.y < 0.001, 'jump returns to ground');
+// Un segundo salto en el aire no debe reiniciar el vuelo (subiría a más de 1 m).
+player.jump();
+for (let i = 0; i < 3; i++) player.move(0.016, { x: 0, z: 0 }, 0, false, () => true);
+player.jump();
+let doubleJump = 0;
+for (let i = 0; i < 100; i++) {
+  player.move(0.016, { x: 0, z: 0 }, 0, false, () => true);
+  doubleJump = Math.max(doubleJump, player.position.y);
+}
+assert.ok(doubleJump < 1.1, 'no se puede saltar dos veces en el aire');
+// Y tras aterrizar se puede volver a saltar.
+player.jump();
+let secondJump = 0;
+for (let i = 0; i < 100; i++) {
+  player.move(0.016, { x: 0, z: 0 }, 0, false, () => true);
+  secondJump = Math.max(secondJump, player.position.y);
+}
+assert.ok(secondJump > 0.5, 'se vuelve a saltar tras aterrizar');
 for (let i = 0; i < 30; i++) player.move(0.016, { x: 1, z: 0 }, 0, false, () => false);
 assert.equal(player.position.x, 0, 'collision blocks movement');
 player.dispose();
@@ -836,10 +860,34 @@ assert.equal(CUBE_FACE_RECTS.ny.row, 2);
   assert.equal(sources.size, 6, 'cada cara sale de una tesela distinta');
   // Giro de +90 grados medido contra la panorámica equivalente.
   assert.ok(calls.some((call) => call[0] === 'rotate' && Math.abs(call[1] - Math.PI / 2) < 1e-9));
+
+  // El atlas se sirve a la mitad (1 024×768): el recorte debe usar el tamaño de la imagen
+  // cargada, no el del original. Con el tamaño fijo de 2 048×1 536, cada cara se pedía a 512 px
+  // desde una posición del doble de escala y se salía de la imagen.
+  calls.length = 0;
+  buildFaceCanvas({ width: 1024, height: 768 }, 1024, 768);
+  const halfDraws = calls.filter((call) => call[0] === 'draw');
+  assert.equal(halfDraws.length, 6);
+  for (const [, sx, sy, sw, sh] of halfDraws) {
+    assert.ok(sx >= 0 && sy >= 0 && sx + sw <= 1024 && sy + sh <= 768, 'recorte dentro del atlas');
+    assert.equal(sw, 256, 'con el atlas a la mitad, cada tesela mide 256 px');
+  }
+  // Y las dos tablas (original y mitad) reparten las caras en las mismas celdas relativas.
+  assert.equal(faceRect('px', 1024, 768).x / 1024, faceRect('px').x / 2048);
   delete globalThis.OffscreenCanvas;
 }
 
 world.dispose();
+// Ciclo menú → partida → menú → partida: el segundo mundo debe encontrar los assets vivos. El
+// bug original soltaba la textura del personaje en el primer `dispose`, y el segundo mundo se
+// quedaba con personajes sin textura (y un aviso de GL a mitad de partida).
+assert.equal(characterAssetsInUse(), 0, 'el primer mundo suelta su retención al cerrarse');
+{
+  const second = new World({ ...DEFAULT_SETTINGS, trafficDensity: 0, pedestrianDensity: 0 });
+  assert.equal(characterAssetsInUse(), 1, 'el segundo mundo retiene los assets mientras vive');
+  second.dispose();
+  assert.equal(characterAssetsInUse(), 0, 'y los suelta al cerrarse');
+}
 driver.dispose();
 testCar.dispose();
 console.log(
@@ -936,3 +984,20 @@ console.log(
   assert.ok(disposed.length > 0, 'al liberar se destruyen los mapas prefiltrtados');
   delete globalThis.OffscreenCanvas;
 }
+
+// --- Retención de los assets del personaje ---------------------------------------------------
+// El `dispose` del mundo libera la escena; los assets del personaje (malla, esqueleto y textura)
+// están en un caché de módulo y los comparten todos los mundos. Si el primero que se cierra los
+// liberase, volver al menú y entrar otra vez dejaría a todos los personajes sin textura.
+// Este test fija el contrato: solo el último mundo que se va los suelta.
+assert.equal(characterAssetsInUse(), 0, 'sin mundos abiertos no hay retenciones');
+acquireCharacterAssets();
+acquireCharacterAssets();
+assert.equal(characterAssetsInUse(), 2, 'dos mundos retienen los assets dos veces');
+releaseCharacterAssets();
+assert.equal(characterAssetsInUse(), 1, 'cerrar un mundo deja el otro como dueño');
+releaseCharacterAssets();
+assert.equal(characterAssetsInUse(), 0, 'al cerrar el último mundo la retención vuelve a cero');
+// Un `release` de más no deja el contador en negativo (rompería todos los recuentos posteriores).
+releaseCharacterAssets();
+assert.equal(characterAssetsInUse(), 0, 'soltar de más no baja de cero');

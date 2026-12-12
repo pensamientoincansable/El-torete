@@ -134,7 +134,9 @@ export class CrowdSystem {
   }
 
   setDensity(density: number): void {
-    this.activeCount = Math.round(this.capacity * THREE.MathUtils.clamp(density, 0, 1));
+    const count = Math.round(this.capacity * THREE.MathUtils.clamp(density, 0, 1));
+    // Nunca más agentes que los creados: `update` los recorre por índice.
+    this.activeCount = Math.min(count, Math.max(1, this.agents.length));
     for (const mesh of this.meshes()) mesh.count = this.activeCount;
     this.updateMatrices();
   }
@@ -324,7 +326,11 @@ export class CrowdSystem {
    * por eso se compone **antes** del pivote, para que todo baje junto contra el suelo.
    */
   private updateMatrices(): void {
-    for (let index = 0; index < this.activeCount; index += 1) {
+    // Sin agentes creados o sin piezas cargadas no hay nada que escribir; los agentes se crean en
+    // el constructor y las piezas llegan por red, así que puede haber llamadas en el intermedio.
+    if (this.agents.length === 0 || this.pieces.size === 0) return;
+    const count = Math.min(this.activeCount, this.agents.length);
+    for (let index = 0; index < count; index += 1) {
       const agent = this.agents[index];
       // El modelo del personaje mira a **+z** (la nariz está en z = +0,28). Los muñecos de cajas
       // que había antes miraban a −z, así que con la tabla antigua los peatones andaban de

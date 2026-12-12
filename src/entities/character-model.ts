@@ -94,6 +94,8 @@ interface CharacterAssets {
 }
 
 let assets: Promise<CharacterAssets> | null = null;
+/** Referencias vivas: mientras haya un mundo montado, los assets **no** se liberan. */
+let assetsInUse = 0;
 
 /**
  * Carga (una sola vez) la malla, las animaciones y la textura. Las tres peticiones van en
@@ -117,6 +119,10 @@ export function loadCharacterAssets(): Promise<CharacterAssets> {
       object.castShadow = true;
       object.receiveShadow = true;
       object.frustumCulled = true;
+      // Geometría y textura compartidas y cacheadas: el `dispose` de `World` no debe liberarlas
+      // (el material sí es de cada instancia y lo libera `CharacterModel.dispose`).
+      object.userData.sharedGeometry = true;
+      object.userData.sharedTexture = true;
     });
     return { scene: character.scene, clips: animations.animations, texture };
   })();
@@ -124,6 +130,42 @@ export function loadCharacterAssets(): Promise<CharacterAssets> {
     assets = null;
   });
   return assets;
+}
+
+/**
+ * Sujeta los assets mientras haya un mundo en pantalla.
+ *
+ * El `dispose` de `World` libera las geometrías y las texturas de la escena, y entre ellas caen
+ * las de estos assets, que se sirven desde un caché **de módulo**: al salir al menú y volver a
+ * jugar, el segundo mundo recibía la malla y la textura ya destruidas (personajes negros). Con
+ * este contador, el último mundo que se va es el único que libera de verdad, y el que llega
+ * encuentra el caché intacto.
+ */
+export function acquireCharacterAssets(): void {
+  assetsInUse += 1;
+}
+
+/** Mundos que retienen los assets (solo para pruebas). */
+export function characterAssetsInUse(): number {
+  return assetsInUse;
+}
+
+/** Suelta la referencia de un mundo; los assets se liberan cuando no queda ninguno. */
+export function releaseCharacterAssets(): void {
+  assetsInUse = Math.max(0, assetsInUse - 1);
+  if (assetsInUse > 0 || !assets) return;
+  const current = assets;
+  assets = null;
+  // `.catch` explícito: si la carga falló (o aún no había terminado y falla), no hay nada que
+  // liberar y no debe quedar un rechazo sin manejar.
+  void current
+    .then((loaded) => {
+      loaded.scene.traverse((object) => {
+        if (object instanceof THREE.Mesh) object.geometry.dispose();
+      });
+      loaded.texture.dispose();
+    })
+    .catch(() => undefined);
 }
 
 export interface CharacterModel {
@@ -134,8 +176,16 @@ export interface CharacterModel {
   actions: Partial<Record<CharacterClip, THREE.AnimationAction>>;
   /** Cambia el tinte de una región (pelo, ropa) sin recargar nada. */
   setRegionColor(region: CharacterRegion, color: number): void;
-  /** Cambia a otro clip con un fundido corto (no reinicia si ya está sonando). */
-  play(clip: CharacterClip, fade?: number): void;
+  /**
+   * Cambia a otro clip con un fundido corto (no reinicia si ya está sonando).
+   *
+   * `once` deja el clip en `LoopOnce` y sujeto en el último fotograma: es lo que necesita el
+   * salto, que dura menos que su clip y no debe repetirse mientras el personaje sigue en el aire.
+   * Con `once` **sí reinicia** aunque ya esté sonando: cada salto vuelve a empezar de cero.
+   */
+  play(clip: CharacterClip, fade?: number, once?: boolean): void;
+  /** `true` cuando el clip de un solo disparo ya terminó (o no había ninguno). */
+  get finished(): boolean;
   /** Clip que suena ahora mismo. */
   get current(): CharacterClip | null;
   update(delta: number): void;
@@ -198,6 +248,8 @@ function createCharacterMaterial(
   material.name = 'character';
   // Guarda una referencia para poder retintar después (`setRegionColor`).
   material.userData.regionUniforms = uniforms;
+  // `color.webp` la comparten todos los personajes: su dueño es el caché de assets, no la escena.
+  material.userData.sharedTexture = true;
   return material;
 }
 
@@ -230,6 +282,7 @@ export function createCharacter(
     actions[clip.name as CharacterClip] = action;
   }
   let current: CharacterClip | null = null;
+  let oneShot: THREE.AnimationAction | null = null;
   const model: CharacterModel = {
     root,
     material,
@@ -242,12 +295,27 @@ export function createCharacter(
     get current() {
       return current;
     },
-    play(clip, fade = 0.18) {
-      if (current === clip) return;
+    get finished() {
+      return oneShot ? oneShot.time >= oneShot.getClip().duration : true;
+    },
+    play(clip, fade = 0.18, once = false) {
       const next = actions[clip];
       if (!next) return;
-      const previous = current ? actions[current] : null;
-      next.reset().setEffectiveWeight(1).fadeIn(fade).play();
+      // Un clip de un solo disparo se puede repetir aunque sea el actual: cada salto empieza de
+      // cero. Los clips en bucle, en cambio, no se reinician si ya están sonando.
+      if (current === clip && !once) return;
+      const previous = current && current !== clip ? actions[current] : null;
+      if (once) {
+        next.setLoop(THREE.LoopOnce, 1);
+        next.clampWhenFinished = true;
+        next.reset();
+        oneShot = next;
+      } else {
+        next.setLoop(THREE.LoopRepeat, Infinity);
+        next.clampWhenFinished = false;
+        if (current !== clip) next.reset();
+      }
+      next.setEffectiveWeight(1).fadeIn(fade).play();
       if (previous) previous.fadeOut(fade);
       current = clip;
     },

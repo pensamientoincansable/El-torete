@@ -38,6 +38,8 @@ export class VehicleEntity {
   private lastThrottle = 0;
   private readonly exhaust: ExhaustEmitterState = { accumulator: 0 };
   private glbModel: THREE.Group | null = null;
+  /** Altura de asiento del ancla del conductor, sin el ajuste de techo (para no acumular). */
+  private seatHeight = 0;
   private glbPaintable: THREE.MeshStandardMaterial[] = [];
   private disposed = false;
 
@@ -63,6 +65,15 @@ export class VehicleEntity {
     this.root.add(built.group);
     this.wheels = built.wheels;
     this.driverRig = built.driver;
+    if (this.driverRig) {
+      this.seatHeight = this.driverRig.root.position.y;
+      // El personaje del conductor carga en segundo plano: cuando llega, se reaplica la
+      // visibilidad (si el jugador ya iba al volante, aparece; si no, sigue oculto).
+      this.driverRig.onReady = () => {
+        this.seatDriver();
+        this.applyPerspectiveVisibility();
+      };
+    }
     this.body = built.body;
     this.visual = built.visual;
     this.cockpit = built.cockpit;
@@ -88,6 +99,9 @@ export class VehicleEntity {
             this.driverRig.root.removeFromParent();
             this.root.add(this.driverRig.root);
             this.driverRig.root.position.set(-0.34, 0.42, 0.05);
+            // La altura de asiento pasa a ser la del GLB: `seatDriver` la usa como base para no
+            // acumular el ajuste de techo entre llamadas.
+            this.seatHeight = this.driverRig.root.position.y;
             this.seatDriver();
           }
           this.applyPerspectiveVisibility();
@@ -101,15 +115,24 @@ export class VehicleEntity {
   /**
    * En coches con techo el conductor se sienta dentro: la cabeza no sobresale del techo.
    * Solo baja al conductor; los coches sin techo y las motos lo dejan como está.
+   *
+   * Necesita las **dos** cajas: la del techo del modelo y la del personaje. Si el personaje aún
+   * no ha cargado, la caja del conductor sale vacía (min > max) y el ajuste lo mandaría al suelo;
+   * el `onReady` aporta esa mitad y vuelve a llamar aquí.
    */
   private seatDriver(): void {
-    if (!this.driverRig || !this.glbModel) return;
+    const driver = this.driverRig;
+    if (!driver || !this.glbModel || !driver.character) return;
     if (this.definition.driverOpen || this.definition.bodyStyle === 'motorcycle') return;
+    // Idempotente: se llama al llegar el GLB y otra vez al cargar el personaje. El desplazamiento
+    // se calcula siempre desde la altura de asiento original, no acumulando sobre la anterior.
+    driver.root.position.y = this.seatHeight;
     this.root.updateMatrixWorld(true);
     const roofY = new THREE.Box3().setFromObject(this.glbModel).max.y;
-    const headY = new THREE.Box3().setFromObject(this.driverRig.root).max.y;
+    const headY = new THREE.Box3().setFromObject(driver.root).max.y;
+    if (!Number.isFinite(roofY) || !Number.isFinite(headY)) return;
     const clearance = 0.12;
-    this.driverRig.root.position.y += Math.min(0, roofY - clearance - headY);
+    driver.root.position.y += Math.min(0, roofY - clearance - headY);
   }
 
   get position(): THREE.Vector3 {

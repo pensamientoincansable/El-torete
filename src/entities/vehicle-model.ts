@@ -15,6 +15,8 @@ import { bakeVehicleMeshes } from './vehicle-bake';
 export interface VehicleDriver {
   root: THREE.Group;
   character: CharacterModel | null;
+  /** Aviso de que el personaje ya está montado (para refrescar la visibilidad). */
+  onReady: (() => void) | null;
 }
 
 /** Altura de la cadera del personaje en reposo, dentro de su propio GLB (metros). */
@@ -306,7 +308,9 @@ function addDriver(
   root.visible = false;
   body.add(root);
 
-  const driver: VehicleDriver = { root, character: null };
+  // `onReady` lo llama `VehicleEntity` para volver a aplicar la visibilidad cuando el personaje
+  // termina de cargar: si el jugador ya estaba conduciendo, el conductor debe aparecer solo.
+  const driver: VehicleDriver = { root, character: null, onReady: null };
   void loadCharacterAssets()
     .then((assets) => {
       if (!root.parent) return; // el coche se desmontó mientras cargaba
@@ -314,8 +318,11 @@ function addDriver(
       character.root.scale.setScalar(scale);
       character.play('sit');
       root.add(character.root);
-      root.visible = true;
       driver.character = character;
+      // No se toca `root.visible`: lo gobierna `applyPerspectiveVisibility` según haya conductor
+      // al volante. Poniéndolo a `true` aquí, los coches aparcados y vacíos mostraban un muñeco
+      // sentado en el asiento.
+      driver.onReady?.();
     })
     .catch(() => {
       // Sin modelo, el coche se conduce sin conductor visible.
@@ -417,8 +424,7 @@ function buildMotorcycle(definition: VehicleDefinition, withDriver: boolean): Ve
   bakeVehicleMeshes(body, { preserve: [paint, darkPaint] });
   for (const wheel of wheels) bakeVehicleMeshes(wheel.spinner);
   // El conductor se cuelga **después** de hornear: si entrara antes, el horneado recorrería su
-  // ancla y la daría por malla de carrocería. Además la moto lleva el conductor de pie encima,
-  // no sentado dentro, así que usa `standDriver`.
+  // ancla y la daría por malla de carrocería.
   const driver = withDriver ? addDriver(body, definition.width, 0.82, 0.3, 0, true) : null;
   return { group, body, wheels, driver };
 }

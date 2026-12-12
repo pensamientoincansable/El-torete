@@ -455,6 +455,12 @@ export class GameScene {
     this.input.dispose();
     this.post?.dispose();
     this.post = null;
+    // La escena del mundo libera la geometría estática, pero no los materiales **por instancia**
+    // del jugador y de los conductores: eso se libera aquí. Sin esto, cada partida dejaba un
+    // material por personaje sin soltar hasta recargar la página.
+    this.player.dispose();
+    for (const vehicle of this.vehicles) vehicle.dispose();
+    this.vehicles.length = 0;
     this.world.dispose();
     this.environmentTarget.dispose();
     this.renderer.renderLists.dispose();
@@ -1097,6 +1103,9 @@ export class GameScene {
     vehicle.setDriverActive(false);
     vehicle.setVisible(false);
     this.activeVehicle = null;
+    // El personaje entró en el coche con `setSeated(true)`, que además lo oculta: hay que soltar
+    // las dos marcas o el jugador reaparece invisible al bajar.
+    this.player.setSeated(false);
     this.player.setVisible(true);
     this.player.position.set(exit.x, 0, exit.z);
     this.player.face(Math.PI / 2);
@@ -1659,6 +1668,8 @@ export class GameScene {
         this.activeVehicle = vehicle;
         this.cameraYaw = vehicle.yaw;
         vehicle.setDriverActive(true);
+        // Partida guardada con el coche robado: el jugador viaja dentro, no solo oculto.
+        this.player.setSeated(true);
         this.player.setVisible(false);
       }
       this.world.add(vehicle.root);

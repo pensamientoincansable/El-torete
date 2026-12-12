@@ -27,6 +27,8 @@ export class PlayerEntity {
   private jumpHeight = 0;
   /** Tiempo de vuelo que queda del último salto, para no repetir el clip en el aire. */
   private jumping = false;
+  /** `true` durante el primer fotograma del salto: lanza el clip una sola vez. */
+  private jumpClipPending = false;
   private velocityX = 0;
   private velocityZ = 0;
 
@@ -103,17 +105,23 @@ export class PlayerEntity {
   /**
    * Elige el clip según el estado: salto en el aire, parado, andando o corriendo.
    *
-   * El salto es un clip de un solo disparo (`LoopOnce`): se reproduce entero y vuelve a `idle`
-   * cuando termina el vuelo. Sin eso, el ciclo de reposo se reiniciaba en mitad del salto porque
-   * la velocidad horizontal del jugador podía ser cero.
+   * El salto es un clip de un solo disparo (`LoopOnce`): se lanza **una vez** al despegar y, si el
+   * clip acaba antes de tocar el suelo, se queda sujeto en su último fotograma. Antes se llamaba a
+   * `play('jump')` en cada fotograma, lo que reiniciaba el clip sin parar y dejaba al jugador
+   * saltando en bucle; y sin `LoopOnce` el clip se repetía hasta el infinito. El avance del clip
+   * lo hace `update(delta)`, no este método: aquí solo se cambia de acción.
    */
   private animate(speed: number, running: boolean): void {
     const character = this.character;
     if (!character) return;
     if (this.jumping) {
-      character.play('jump', 0.08);
+      // El clip se lanza **una sola vez** al despegar: si se pidiera en cada fotograma se
+      // reiniciaría sin parar (y con `LoopOnce` se quedaría clavado en el primer fotograma).
+      if (this.jumpClipPending) {
+        character.play('jump', 0.08, true);
+        this.jumpClipPending = false;
+      }
       character.mixer.timeScale = 1;
-      character.update(0);
       return;
     }
     if (speed < 0.25) character.play('idle');
@@ -122,10 +130,9 @@ export class PlayerEntity {
     // correr a 6,4 m/s acelera el de carrera, en vez de patinar.
     const reference = running ? 6.4 : 3.9;
     character.mixer.timeScale = THREE.MathUtils.clamp(speed / reference, 0.55, 1.6);
-    character.update(0);
   }
 
-  /** Actualiza la animación cuando el jugador no se mueve (respiración). */
+  /** Avanza la animación. Se llama siempre, también cuando el jugador está parado. */
   update(delta: number): void {
     this.character?.update(delta);
   }
@@ -138,6 +145,7 @@ export class PlayerEntity {
     if (this.jumpHeight !== 0 || this.verticalVelocity !== 0) return;
     this.verticalVelocity = 5.2;
     this.jumping = true;
+    this.jumpClipPending = true;
   }
 
   face(yaw: number): void {
@@ -161,6 +169,7 @@ export class PlayerEntity {
       this.verticalVelocity = 0;
       // El salto dura ~0,58 s (5,2 / 18); el clip mide 0,87 s, así que se corta al aterrizar.
       this.jumping = false;
+      this.jumpClipPending = false;
     }
     this.root.position.y = this.jumpHeight;
   }

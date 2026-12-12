@@ -17,8 +17,8 @@
  * cielo nunca mostraba más de ~1 024 px de ancho, así que la mitad de esos píxeles solo costaban
  * memoria, descarga y tiempo de subida a GPU — y al cambiar de hora el juego se paraba en cada
  * carga. Servimos una copia WebP a la mitad de resolución (1 024×512 y 1 024×768), que ocupa
- * **1,1 MB en total** (un 98 % menos) y es indistinguible a pantalla completa: el error medio
- * medido contra el original reescalado es del 0,7 %.
+ * **0,62 MB en total** (un 98,7 % menos: de 49,4 MB a 0,62 MB) y es indistinguible a pantalla
+ * completa: el error medio medido contra el original reescalado es del 0,7 %.
  *
  * Los PNG originales se quedan en el repositorio como fuente de la copia (y por si algún día se
  * quiere una versión 4K para pantallas grandes), pero **no** entran en el bundle: solo se

@@ -13,8 +13,10 @@ import { CrowdSystem } from '../entities/crowd';
 import { PolicePursuitSystem } from '../entities/police-pursuit';
 import {
   CHARACTER_VARIANTS,
+  acquireCharacterAssets,
   createCharacter,
   loadCharacterAssets,
+  releaseCharacterAssets,
   type CharacterModel,
 } from '../entities/character-model';
 import { TrafficSystem } from '../entities/traffic';
@@ -164,6 +166,8 @@ export class World {
 
   constructor(settings: GraphicsSettings) {
     this.settings = settings;
+    // Este mundo va a usar malla, textura y clips del personaje: los retiene hasta su `dispose`.
+    acquireCharacterAssets();
     this.scene.background = null;
     this.scene.add(this.sky.mesh);
     this.scene.fog = new THREE.Fog(this.dayFog.clone(), 28, settings.drawDistance);
@@ -438,8 +442,13 @@ export class World {
 
   dispose(): void {
     this.treesDisposed = true;
-    this.npcs.forEach((npc) => npc.dispose());
+    for (const npc of this.npcs) {
+      npc.root.removeFromParent();
+      npc.dispose();
+    }
     this.npcs.length = 0;
+    // Suelta la referencia de módulo: si este era el último mundo, libera malla y textura.
+    releaseCharacterAssets();
     this.sky.dispose();
     this.skyEnvironment?.dispose();
     this.skyEnvironment = null;
@@ -449,6 +458,10 @@ export class World {
     const materials = new Set<THREE.Material>();
     this.scene.traverse((object) => {
       if (!(object instanceof THREE.Mesh || object instanceof THREE.Points)) return;
+      // La malla del personaje es **compartida** entre instancias y sobrevive al mundo (vive en
+      // el caché de `character-model`): liberarla aquí dejaría a los personajes del siguiente
+      // mundo sin geometría. Su dueño es ese caché, no la escena.
+      if (object.userData.sharedGeometry) return;
       geometries.add(object.geometry);
       const objectMaterials = Array.isArray(object.material) ? object.material : [object.material];
       objectMaterials.forEach((material) => materials.add(material));
@@ -457,7 +470,8 @@ export class World {
     const textures = new Set<THREE.Texture>();
     materials.forEach((material) => {
       const mapped = material as THREE.MeshStandardMaterial;
-      if (mapped.map) textures.add(mapped.map);
+      // `color.webp` es compartida por todos los personajes y vive en el caché: no se libera aquí.
+      if (mapped.map && !mapped.userData.sharedTexture) textures.add(mapped.map);
       if (mapped.bumpMap) textures.add(mapped.bumpMap);
       if (mapped.emissiveMap) textures.add(mapped.emissiveMap);
       material.dispose();
