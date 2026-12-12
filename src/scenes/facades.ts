@@ -27,10 +27,15 @@ export interface BuildingDetails {
   dispose(): void;
 }
 
-const FLOOR_HEIGHT = 3.1;
-const WINDOW_W = 1.0;
-const WINDOW_H = 1.3;
-const WINDOW_BASE = 1.75;
+/**
+ * Proporciones de fachada a escala real: planta de 2,9 m, ventanas de 1,15×1,35 m y alféizar a
+ * 0,9 m. Antes la planta era de 3,1 m y el alféizar quedaba a 1,75 m, así que el edificio medio
+ * (11,6 m) apenas tenía tres plantas y las ventanas flotaban demasiado altas.
+ */
+const FLOOR_HEIGHT = 2.9;
+const WINDOW_W = 1.15;
+const WINDOW_H = 1.35;
+const WINDOW_BASE = 1.35;
 const DOOR_COLORS = [0x3d6b6a, 0x7a2f2b, 0x2e4d3f, 0x3f4f7a, 0x5a3b2a, 0x6d5a2e];
 const TRIM = 0xe9dcc2;
 const STONE = 0x9d9a90;

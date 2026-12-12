@@ -43,7 +43,21 @@ const result = await build({
         validateAtlas,
       } from './src/scenes/cubemap-faces.ts';
       export { buildFaceCanvas } from './src/scenes/sky-environment.ts';
-      export { ROAD_HALF, ROAD_POSITIONS, ROUNDABOUTS } from './src/scenes/city-layout.ts';
+      export {
+        ROAD_HALF,
+        ROAD_POSITIONS,
+        ROAD_WIDTH,
+        ROUNDABOUTS,
+      } from './src/scenes/city-layout.ts';
+      export {
+        BUILD_LINE,
+        FRONT_GAP,
+        SIDEWALK_CENTER,
+        SIDEWALK_REACH,
+        SIDEWALK_WIDTH,
+        fillerBuildings,
+      } from './src/scenes/city-plan.ts';
+      export { HUMANOID_HEIGHT, createHumanoid } from './src/entities/humanoid.ts';
       export { roundaboutTreeSpots } from './src/scenes/tree-plan.ts';
       export { batchStaticMeshes } from './src/scenes/static-batch.ts';
       export { bakeVehicleMeshes } from './src/entities/vehicle-bake.ts';
@@ -92,7 +106,16 @@ const {
   buildFaceCanvas,
   ROAD_HALF,
   ROAD_POSITIONS,
+  ROAD_WIDTH,
   ROUNDABOUTS,
+  BUILD_LINE,
+  FRONT_GAP,
+  SIDEWALK_CENTER,
+  SIDEWALK_REACH,
+  SIDEWALK_WIDTH,
+  fillerBuildings,
+  HUMANOID_HEIGHT,
+  createHumanoid,
 } = await import(
   `data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString('base64')}`
 );
@@ -415,12 +438,57 @@ for (const spot of treeSpots) {
 // Las copias no se solapan entre sí.
 for (let i = 0; i < treeSpots.length; i += 1) {
   for (let j = i + 1; j < treeSpots.length; j += 1) {
-    const distance = Math.hypot(
-      treeSpots[i].x - treeSpots[j].x,
-      treeSpots[i].z - treeSpots[j].z,
-    );
+    const distance = Math.hypot(treeSpots[i].x - treeSpots[j].x, treeSpots[i].z - treeSpots[j].z);
     assert.ok(distance >= 2.6, `dos árboles a ${distance.toFixed(2)} m`);
   }
+}
+
+// --- aceras lisas y proporciones coherentes entre calle, acera, edificio y peatón ---------
+// La acera es una losa continua de 2,2 m: calzada (±4,75) + acera llega justo al límite de
+// edificación, sin franjas intermedias ni junquillos que dibujar.
+assert.ok(
+  SIDEWALK_WIDTH >= 2.2 && SIDEWALK_WIDTH <= 2.6,
+  `la acera debe medir entre 2,2 y 2,6 m y mide ${SIDEWALK_WIDTH}`,
+);
+assert.equal(ROAD_WIDTH, ROAD_HALF * 2, 'la calzada debe medir el doble de su semianchura');
+assert.ok(
+  Math.abs(ROAD_HALF + SIDEWALK_WIDTH - BUILD_LINE) < 0.001,
+  `calzada + acera (${(ROAD_HALF + SIDEWALK_WIDTH).toFixed(2)}) debe llegar al límite de edificación (${BUILD_LINE})`,
+);
+assert.ok(
+  Math.abs(SIDEWALK_CENTER - (ROAD_HALF + SIDEWALK_WIDTH / 2)) < 0.001,
+  'el centro de la acera debe caer en mitad de la losa',
+);
+// El punto de servicio (donde se coloca el jugador) sigue dentro de la acera, con sitio.
+assert.ok(
+  SIDEWALK_REACH > 0 && SIDEWALK_REACH < SIDEWALK_WIDTH,
+  `el punto de servicio (${SIDEWALK_REACH.toFixed(2)} m) debe quedar dentro de la acera`,
+);
+assert.ok(FRONT_GAP >= 0 && FRONT_GAP <= 0.3, 'los edificios no se retranquean de la acera');
+
+// Proporciones: un peatón mide 1,74 m, de modo que una planta (2,9 m) le dobla en altura.
+const humanoid = createHumanoid({});
+const humanoidBox = new THREE.Box3().setFromObject(humanoid.root);
+const humanoidSize = new THREE.Vector3();
+humanoidBox.getSize(humanoidSize);
+assert.ok(
+  Math.abs(humanoidSize.y - HUMANOID_HEIGHT) < 0.02,
+  `el peatón mide ${humanoidSize.y.toFixed(2)} m y debería medir ${HUMANOID_HEIGHT}`,
+);
+assert.ok(humanoidSize.x < 0.9, `el peatón mide ${humanoidSize.x.toFixed(2)} m de ancho`);
+// Los edificios de relleno: entre 3 y 6 plantas de 2,9 m, y nunca por debajo de 2 plantas.
+const fillers = fillerBuildings();
+assert.ok(fillers.length > 10, 'debería haber edificios de relleno');
+for (const building of fillers) {
+  assert.ok(
+    building.height >= 2.9 * 3 - 0.05 && building.height <= 2.9 * 6 + 0.05,
+    `altura de edificio fuera de rango: ${building.height}`,
+  );
+  assert.ok(
+    building.height / 2.9 >= 2.5,
+    `el edificio de ${building.height} m no llega ni a tres plantas`,
+  );
+  assert.ok(building.width < 9.5 && building.depth < 9.5, 'huella de edificio demasiado grande');
 }
 
 // --- fusión estática: menos llamadas de dibujo sin perder geometría ----------------------
@@ -485,8 +553,18 @@ for (let i = 0; i < treeSpots.length; i += 1) {
 {
   const body = new THREE.Group();
   const surfaces = [
-    new THREE.MeshPhysicalMaterial({ color: 0xc83e3b, roughness: 0.3, metalness: 0.24, clearcoat: 0.82 }),
-    new THREE.MeshPhysicalMaterial({ color: 0x222222, roughness: 0.4, metalness: 0.2, clearcoat: 0.45 }),
+    new THREE.MeshPhysicalMaterial({
+      color: 0xc83e3b,
+      roughness: 0.3,
+      metalness: 0.24,
+      clearcoat: 0.82,
+    }),
+    new THREE.MeshPhysicalMaterial({
+      color: 0x222222,
+      roughness: 0.4,
+      metalness: 0.2,
+      clearcoat: 0.45,
+    }),
     new THREE.MeshPhysicalMaterial({ color: 0xb9b9b1, roughness: 0.28, metalness: 0.76 }),
     new THREE.MeshPhysicalMaterial({ color: 0x202326, roughness: 0.76, metalness: 0.18 }),
   ];
@@ -555,7 +633,6 @@ assert.deepEqual(
   'el orden del cielo debe recorrer las 25 imágenes sin repetir',
 );
 
-
 // --- registro de texturas del cielo: 25 URLs reales, sin depender de import.meta.glob ----
 // (Con `import.meta.glob` + guarda `typeof`, el registro quedaba vacío en el navegador y el
 // cielo solo pintaba el degradado de reserva: un color plano que cambiaba con la hora.)
@@ -583,7 +660,10 @@ for (const [index, url] of CUBEMAP_URLS.entries()) {
 
 // --- atlas de cubemap: 6 caras de 512 px en un atlas 4x3, sin solapes --------------------
 assert.equal(CUBE_FACE_ORDER.length, 6, 'un cubo tiene seis caras');
-assert.equal(new Set(CUBE_FACE_ORDER.map((face) => faceRect(face).x + ':' + faceRect(face).y)).size, 6);
+assert.equal(
+  new Set(CUBE_FACE_ORDER.map((face) => faceRect(face).x + ':' + faceRect(face).y)).size,
+  6,
+);
 for (const face of CUBE_FACE_ORDER) {
   const rect = faceRect(face);
   assert.equal(rect.width, CUBE_FACE_SIZE);
@@ -707,7 +787,10 @@ console.log(
     return { width: 2048, height: 1536 };
   };
 
-  const env = new SkyEnvironment({}, { decode, createPmrem, urlFor: (frame) => `cubemap-${frame}.png` });
+  const env = new SkyEnvironment(
+    {},
+    { decode, createPmrem, urlFor: (frame) => `cubemap-${frame}.png` },
+  );
   assert.equal(env.texture, null, 'sin datos aún no hay textura de entorno');
   env.setFrame(4);
   await new Promise((resolve) => setTimeout(resolve, 20));

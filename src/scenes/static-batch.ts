@@ -10,6 +10,10 @@
  * conserva un volumen envolvente pequeño y el descarte por frustum sigue funcionando. Sin las
  * celdas, fusionar todo el mapa en pocas mallas dibujaría siempre la ciudad entera.
  *
+ * La celda está medida, no elegida a ojo: con 112 m el descarte deja el inventario dibujado en
+ * el 50 % (y el 34 % contando toda la escena). Celdas más pequeñas (24-64 m) suben a 47-50 %
+ * *y* añaden mallas, así que no compensan; más grandes (160-400 m) no cambian nada.
+ *
  * Reglas para no perder calidad ni romper animaciones:
  *  - Solo se fusionan mallas estáticas que comparten el **mismo material** (identidad, no color).
  *  - Se excluye todo lo que se anima o se alterna en tiempo de ejecución: esos dueños se marcan

@@ -18,7 +18,9 @@ import { buildRoundabouts, roundaboutMaterials } from './roundabouts';
 import { buildBuildingDetails, type BuildingDetails } from './facades';
 import {
   CROSSWALK_OFFSET,
+  ROAD_HALF,
   ROAD_POSITIONS,
+  ROAD_WIDTH,
   ROUNDABOUT_BLOCK,
   ROUNDABOUTS,
   RING,
@@ -28,7 +30,13 @@ import {
 import { ExhaustSmokeSystem, type ExhaustEmitterState } from '../entities/exhaust-smoke';
 import { createTrafficCar } from '../entities/vehicle';
 import { DriftTrack, buildDriftTrack, buildEastFence } from './drift-track';
-import { BUILD_LINE, SERVICE_POINTS, fillerBuildings, type BuildingRecord } from './city-plan';
+import {
+  BUILD_LINE,
+  SERVICE_POINTS,
+  SIDEWALK_WIDTH,
+  fillerBuildings,
+  type BuildingRecord,
+} from './city-plan';
 import { buildBusinesses, type SolidBox } from './city-businesses';
 import { SkyDome } from './sky-dome';
 import { SkyEnvironment } from './sky-environment';
@@ -472,38 +480,38 @@ export class World {
     const roadZMaterial = standard(0xffffff);
     roadZMaterial.map = makeAsphaltTexture(this.settings.textureQuality, false);
     roadZMaterial.roughness = 0.96;
-    const sidewalkXMaterial = standard(0xffffff);
-    sidewalkXMaterial.map = makeSidewalkTexture(this.settings.textureQuality, true);
-    const sidewalkZMaterial = standard(0xffffff);
-    sidewalkZMaterial.map = makeSidewalkTexture(this.settings.textureQuality, false);
-    const roadWidth = 9.5;
+    // Aceras: una base lisa, sin franjas ni junquillos. Antes eran dos cajas (losa + bordillo)
+    // por lado y calle, 20 mallas con sus aristas; ahora dos losas continuas de 2,2 m.
+    const sidewalkMaterial = standard(0xffffff);
+    sidewalkMaterial.map = makeSidewalkTexture(this.settings.textureQuality);
+    sidewalkMaterial.map.repeat.set(1, 1);
+    sidewalkMaterial.roughness = 0.94;
+    const curbMaterial = standard(0x8f8b83);
+    const roadWidth = ROAD_WIDTH;
+    const curbHeight = 0.14;
+    const sidewalkY = 0.09;
     for (const line of ROAD_POSITIONS) {
       addBox(this.worldRoot, [220, 0.055, roadWidth], roadXMaterial, [0, 0.005, line]);
       addBox(this.worldRoot, [roadWidth, 0.055, 220], roadZMaterial, [line, 0.005, 0]);
       for (const side of [-1, 1]) {
-        const offset = roadWidth / 2 + 1.55;
-        addBox(this.worldRoot, [220, 0.11, 2.7], sidewalkXMaterial, [
+        // Borde interior de la acera: justo al filo de la calzada, sin junta.
+        const center = line + side * (ROAD_HALF + SIDEWALK_WIDTH / 2);
+        addBox(this.worldRoot, [220, 0.11, SIDEWALK_WIDTH], sidewalkMaterial, [0, 0.025, center]);
+        addBox(this.worldRoot, [SIDEWALK_WIDTH, 0.11, 220], sidewalkMaterial, [center, 0.025, 0]);
+        // Bordillo: un único listón bajo, del mismo material en todo el perímetro.
+        addBox(this.worldRoot, [220, curbHeight, 0.14], curbMaterial, [
           0,
-          0.025,
-          line + offset * side,
+          curbHeight / 2 - 0.005,
+          line + side * (ROAD_HALF + 0.07),
         ]);
-        addBox(this.worldRoot, [2.7, 0.11, 220], sidewalkZMaterial, [
-          line + offset * side,
-          0.025,
-          0,
-        ]);
-        addBox(this.worldRoot, [220, 0.15, 0.16], standard(0x9d947f), [
-          0,
-          0.07,
-          line + side * (roadWidth / 2 + 0.12),
-        ]);
-        addBox(this.worldRoot, [0.16, 0.15, 220], standard(0x9d947f), [
-          line + side * (roadWidth / 2 + 0.12),
-          0.07,
+        addBox(this.worldRoot, [0.14, curbHeight, 220], curbMaterial, [
+          line + side * (ROAD_HALF + 0.07),
+          curbHeight / 2 - 0.005,
           0,
         ]);
       }
     }
+    void sidewalkY;
 
     const dashes: Array<{ x: number; z: number; yaw: number }> = [];
     for (const line of ROAD_POSITIONS) {
