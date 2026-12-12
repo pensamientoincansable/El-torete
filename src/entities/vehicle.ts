@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { VehicleDefinition } from '../data/vehicles';
-import type { HumanoidRig } from './humanoid';
+import { HUMANOID_SCALE, type HumanoidRig } from './humanoid';
 import { buildVehicle, type WheelRig } from './vehicle-model';
 import type { ExhaustEmitterState, ExhaustSmokeSystem } from './exhaust-smoke';
 import { instantiateVehicleModel, loadVehicleTemplate } from './vehicle-model-cache';
@@ -91,7 +91,9 @@ export class VehicleEntity {
             this.root.add(this.driverRig.root);
             this.driverRig.root.position.set(-0.34, 0.42, 0.05);
             this.driverRig.root.rotation.set(0, 0, 0);
-            this.driverRig.root.scale.setScalar(0.88);
+            // De pie y a escala real: el rig se re-engancha con su escala de referencia, no con
+            // la de sentado que traía del coche.
+            this.driverRig.root.scale.setScalar(HUMANOID_SCALE);
             this.seatDriver();
           }
           this.applyPerspectiveVisibility();

@@ -50,6 +50,7 @@ const result = await build({
         ROUNDABOUTS,
       } from './src/scenes/city-layout.ts';
       export {
+        MAP_HALF,
         BUILD_LINE,
         FRONT_GAP,
         SIDEWALK_CENTER,
@@ -57,7 +58,13 @@ const result = await build({
         SIDEWALK_WIDTH,
         fillerBuildings,
       } from './src/scenes/city-plan.ts';
-      export { HUMANOID_HEIGHT, createHumanoid } from './src/entities/humanoid.ts';
+      export {
+        HUMANOID_HEIGHT,
+        HUMANOID_SCALE,
+        createHumanoid,
+      } from './src/entities/humanoid.ts';
+      export { sidewalkLayout, SIDEWALK_THICKNESS } from './src/scenes/city-plan.ts';
+      export { buildVehicle } from './src/entities/vehicle-model.ts';
       export { roundaboutTreeSpots } from './src/scenes/tree-plan.ts';
       export { batchStaticMeshes } from './src/scenes/static-batch.ts';
       export { bakeVehicleMeshes } from './src/entities/vehicle-bake.ts';
@@ -108,6 +115,7 @@ const {
   ROAD_POSITIONS,
   ROAD_WIDTH,
   ROUNDABOUTS,
+  MAP_HALF,
   BUILD_LINE,
   FRONT_GAP,
   SIDEWALK_CENTER,
@@ -115,7 +123,11 @@ const {
   SIDEWALK_WIDTH,
   fillerBuildings,
   HUMANOID_HEIGHT,
+  HUMANOID_SCALE,
   createHumanoid,
+  sidewalkLayout,
+  SIDEWALK_THICKNESS,
+  buildVehicle,
 } = await import(
   `data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString('base64')}`
 );
@@ -489,6 +501,85 @@ for (const building of fillers) {
     `el edificio de ${building.height} m no llega ni a tres plantas`,
   );
   assert.ok(building.width < 9.5 && building.depth < 9.5, 'huella de edificio demasiado grande');
+}
+
+// --- trazado de aceras: sin solapes, sin pisar la calzada y sin huecos -------------------
+// (Antes cada acera era una caja continua de 220 m y se cruzaba con su perpendicular en cada
+// cruce: 388 pares de losas solapadas a la misma altura, es decir z-fighting, y acera flotando
+// sobre el asfalto. Y al cortarlas sin más, los cruces se quedaban sin acera.)
+const layout = sidewalkLayout();
+const walks = layout.filter((slab) => slab.kind === 'walk');
+const curbs = layout.filter((slab) => slab.kind === 'curb');
+assert.ok(walks.length > 100 && curbs.length > 100, 'el trazado de aceras está vacío');
+for (let i = 0; i < walks.length; i += 1) {
+  for (let j = i + 1; j < walks.length; j += 1) {
+    const a = walks[i];
+    const b = walks[j];
+    const overlapX = Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0);
+    const overlapZ = Math.min(a.z1, b.z1) - Math.max(a.z0, b.z0);
+    assert.ok(
+      !(overlapX > 0.01 && overlapZ > 0.01),
+      `dos losas de acera se solapan en (${a.x0.toFixed(1)}, ${a.z0.toFixed(1)})`,
+    );
+  }
+}
+const covered = (x, z) =>
+  walks.some((slab) => x >= slab.x0 - 1e-6 && x <= slab.x1 + 1e-6 && z >= slab.z0 - 1e-6 && z <= slab.z1 + 1e-6);
+// Toda la superficie de acera tiene que estar cubierta: el anillo de ROAD_HALF a la línea de
+// fachada alrededor de cada calle, salvo la parte que es calzada de una calle transversal (los
+// cruces). Antes las losas se cortaban en seco y los 20 cruces se quedaban con un hueco de
+// acera de 7 m por el que se veía el vacío bajo el asfalto.
+const nearest = (value) => Math.min(...ROAD_POSITIONS.map((road) => Math.abs(value - road)));
+const onRoad = (x, z) => nearest(x) <= ROAD_HALF || nearest(z) <= ROAD_HALF;
+const inWalkRing = (x, z) => nearest(x) <= BUILD_LINE || nearest(z) <= BUILD_LINE;
+let checked = 0;
+for (let x = -MAP_HALF + 0.25; x <= MAP_HALF; x += 0.5) {
+  for (let z = -MAP_HALF + 0.25; z <= MAP_HALF; z += 0.5) {
+    if (!inWalkRing(x, z) || onRoad(x, z)) continue;
+    checked += 1;
+    assert.ok(covered(x, z), `falta la acera en (${x.toFixed(1)}, ${z.toFixed(1)})`);
+  }
+}
+assert.ok(checked > 2000, `la comprobación de cobertura no ha mirado nada (${checked})`);
+console.log(`Aceras: ${walks.length} losas, ${checked} puntos de cobertura sin huecos.`);
+
+// Ninguna losa de acera invade la calzada: el asfalto de cada calle ocupa una banda de
+// ROAD_HALF a cada lado de su eje, así que una losa no puede solaparse con esa banda en su eje.
+for (const slab of walks) {
+  for (const road of ROAD_POSITIONS) {
+    const overlapX = Math.min(slab.x1, road + ROAD_HALF) - Math.max(slab.x0, road - ROAD_HALF);
+    const overlapZ = Math.min(slab.z1, road + ROAD_HALF) - Math.max(slab.z0, road - ROAD_HALF);
+    assert.ok(
+      overlapX <= 0.02 && overlapZ <= 0.02,
+      `la losa en (${slab.x0.toFixed(1)}, ${slab.z0.toFixed(1)}) invade la calzada de ${road}`,
+    );
+  }
+}
+// La losa y el bordillo acaban a la misma cota: la acera es una superficie, no un escalón.
+assert.equal(SIDEWALK_THICKNESS, 0.14, 'el grosor de la losa debe igualar la altura del bordillo');
+
+// --- el conductor de un coche conserva su escala al pasar al modelo GLB ----------------
+// `createHumanoid` devuelve el rig a 1,74 m; el conductor sentado se escala por fuera. Si el
+// rig se escalara por dentro y por fuera, el primer `setScalar` anularía el segundo.
+{
+  const rig = createHumanoid({});
+  // `HUMANOID_SCALE` es la única fuente de la escala del muñeco: el rig sale ya a 1,74 m y quien
+  // quiera otra escala la compone encima. Escalar otra vez dentro descuadra a todo el que lo use.
+  assert.ok(
+    Math.abs(rig.root.scale.x - HUMANOID_SCALE) < 1e-6,
+    `la escala del rig debe ser la de referencia (${HUMANOID_SCALE}), es ${rig.root.scale.x}`,
+  );
+  const built = buildVehicle(VEHICLES[0], true);
+  assert.ok(built.driver, 'el coche debe llevar conductor');
+  const seated = built.driver.root.scale.x;
+  // El conductor sentado va al 38 % de su altura de pie: 0,66 m de altura efectiva. Si la escala
+  // se sobrescribe en vez de componerse, el factor sube a 0,50 y el muñeco asoma del techo; si se
+  // compone dos veces, baja a 0,29 y desaparece bajo el salpicadero.
+  const ratio = seated / HUMANOID_SCALE;
+  assert.ok(
+    Math.abs(ratio - 0.38) < 0.02,
+    `el conductor sentado debe componer la escala de referencia (factor ${ratio.toFixed(2)})`,
+  );
 }
 
 // --- fusión estática: menos llamadas de dibujo sin perder geometría ----------------------

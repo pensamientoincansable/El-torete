@@ -162,6 +162,113 @@ export function rectClearOfRoads(rect: Rect): boolean {
   return clearX && clearZ;
 }
 
+/** Pieza horizontal del trazado de aceras: rectángulo en planta con su altura y grosor. */
+export interface SidewalkSlab {
+  x0: number;
+  x1: number;
+  z0: number;
+  z1: number;
+  /** Centro y grosor en Y. */
+  y: number;
+  height: number;
+  /** `curb` es el bordillo y `walk` la losa por la que se anda. */
+  kind: 'walk' | 'curb';
+}
+
+/** Media longitud del mapa (las calles y aceras llegan hasta aquí). */
+export const MAP_HALF = 110;
+/** Altura del bordillo sobre la calzada: la acera queda a esa cota. */
+export const CURB_HEIGHT = 0.14;
+/** Grosor de la losa de la acera. */
+export const SIDEWALK_THICKNESS = CURB_HEIGHT;
+/** Ancho del bordillo, medido desde el borde de la calzada hacia la acera. */
+export const CURB_WIDTH = 0.16;
+
+/**
+ * Trazado de aceras y bordillos de todo el mapa, calculado una sola vez.
+ *
+ * Es una rejilla de dos niveles, sin piezas que se pisen:
+ *
+ *  1. **Tramos**: a lo largo de cada calle, fuera de los cruces, con las dos aceras y sus
+ *     bordillos. Se cortan en seco al llegar a la calzada de la calle transversal.
+ *  2. **Esquinas**: cada cuadro que rodea un cruce se parte en cuatro piezas que encajan
+ *     exactamente con las anteriores: la acera de fuera, el chaflán, el bordillo recto y el
+ *     bordillo curvo. Nada se solapa, así que no hay z-fighting.
+ *
+ * En la Z del cruce no hay acera a propósito: ahí van los pasos de cebra y la calzada sigue
+ * plana en los dos sentidos.
+ */
+export function sidewalkLayout(): SidewalkSlab[] {
+  const slabs: SidewalkSlab[] = [];
+  /** Media anchura del cuadro de una esquina: de la calzada a la línea de fachada. */
+  const corner = ROAD_HALF + SIDEWALK_WIDTH;
+  const walk = (x0: number, x1: number, z0: number, z1: number): void => {
+    if (x1 - x0 < 0.01 || z1 - z0 < 0.01) return;
+    slabs.push({ x0, x1, z0, z1, y: CURB_HEIGHT / 2, height: SIDEWALK_THICKNESS, kind: 'walk' });
+  };
+  const curb = (x0: number, x1: number, z0: number, z1: number): void => {
+    if (x1 - x0 < 0.01 || z1 - z0 < 0.01) return;
+    slabs.push({ x0, x1, z0, z1, y: CURB_HEIGHT / 2, height: CURB_HEIGHT, kind: 'curb' });
+  };
+
+  /** Tramos entre calles, cortados antes de la calzada de la calle siguiente. */
+  const stretches: Array<[number, number]> = [];
+  let start = -MAP_HALF;
+  for (const road of ROAD_POSITIONS) {
+    stretches.push([start, road - corner]);
+    start = road + corner;
+  }
+  stretches.push([start, MAP_HALF]);
+
+  for (const road of ROAD_POSITIONS) {
+    for (const side of [-1, 1]) {
+      const walkOuter = road + side * corner;
+      const walkInner = road + side * ROAD_HALF;
+      const curbOuter = road + side * (ROAD_HALF + CURB_WIDTH);
+      const curbInner = road + side * ROAD_HALF;
+      const lo = Math.min(walkInner, walkOuter);
+      const hi = Math.max(walkInner, walkOuter);
+      for (const [from, to] of stretches) {
+        if (to - from < 0.5) continue;
+        // Acera paralela a Z, a los lados de la calle z = road.
+        walk(lo, hi, from, to);
+        walk(from, to, lo, hi);
+        // Bordillo contra el filo de la calzada, en los dos sentidos.
+        curb(Math.min(curbInner, curbOuter), Math.max(curbInner, curbOuter), from, to);
+        curb(from, to, Math.min(curbInner, curbOuter), Math.max(curbInner, curbOuter));
+      }
+    }
+  }
+
+  // Esquinas: cuatro piezas por vértice, encajadas sin solapes.
+  for (const x of ROAD_POSITIONS) {
+    for (const z of ROAD_POSITIONS) {
+      for (const sx of [-1, 1]) {
+        for (const sz of [-1, 1]) {
+          const xs = (distance: number) => x + sx * distance;
+          const zs = (distance: number) => z + sz * distance;
+          const seg = (a: number, b: number) => [Math.min(a, b), Math.max(a, b)];
+          // Acera de fuera: del borde exterior de la acera transversal a la línea de fachada.
+          const [fx0, fx1] = seg(xs(corner), xs(corner - SIDEWALK_WIDTH));
+          const [fz0, fz1] = seg(zs(corner), zs(corner - SIDEWALK_WIDTH));
+          walk(fx0, fx1, fz0, fz1);
+          // Chaflán del bordillo: cuadrado de CURB_WIDTH en la esquina interior.
+          const [cx0, cx1] = seg(xs(ROAD_HALF), xs(ROAD_HALF + CURB_WIDTH));
+          const [cz0, cz1] = seg(zs(ROAD_HALF), zs(ROAD_HALF + CURB_WIDTH));
+          curb(cx0, cx1, cz0, cz1);
+          // Bordillo recto de la acera de fuera (paralelo a X).
+          const [rz0, rz1] = seg(zs(corner - CURB_WIDTH), zs(corner));
+          curb(fx0, fx1, rz0, rz1);
+          // Bordillo recto de la acera de fuera (paralelo a Z).
+          const [rx0, rx1] = seg(xs(corner - CURB_WIDTH), xs(corner));
+          curb(rx0, rx1, fz0, fz1);
+        }
+      }
+    }
+  }
+  return slabs;
+}
+
 export interface BuildingRecord {
   x: number;
   z: number;

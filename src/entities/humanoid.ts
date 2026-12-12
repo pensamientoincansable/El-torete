@@ -4,10 +4,17 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 /**
  * Altura real del modelo: 1,74 m de los pies a la coronilla. Con esta misma constante se escala
  * la altura de los ojos de la cámara en primera persona, así que cambiar una cambia las dos.
+ *
+ * `createHumanoid` devuelve el rig ya a 1,74 m, escalando su raíz con `HUMANOID_SCALE`. Quien
+ * necesite otra escala —el conductor sentado, por ejemplo— **compone** la suya con esa constante:
+ * antes escalaba solo por fuera y anulaba la de dentro, así que al bajarse del coche el conductor
+ * medía 2,28 m en vez de 1,74.
  */
 export const HUMANOID_HEIGHT = 1.74;
-/** Altura que tiene el modelo con escala 1 (pies a coronilla). */
-const MODEL_UNIT_HEIGHT = 2.28;
+/** Altura que tiene el modelo recién construido, con escala 1. */
+const MODEL_HEIGHT = 2.28;
+/** Proporción del modelo (altura real / altura del modelo) para componer escalas. */
+export const HUMANOID_SCALE = HUMANOID_HEIGHT / MODEL_HEIGHT;
 
 /**
  * Funde las piezas estáticas de un grupo (las que comparten material) en una malla por material.
@@ -199,10 +206,9 @@ export function createHumanoid(
   // Se hornea el torso completo (pecho, cintura, cinturón, cuello, cabeza, pelo, rizos y ojos):
   // son estáticos entre sí. Brazos y piernas quedan fuera por sus marcas `dynamic`.
   bakeHumanoidDetails(torso);
-  // Escala global: el cuerpo se modelaba a ~2,28 m (un gigante al lado de los coches). Con esta
-  // escala mide 1,74 m y las proporciones cuadran con la calle, las puertas y los vehículos.
-  // Se aplica a la raíz, así que no añade ninguna malla ni llamada de dibujo.
-  root.scale.setScalar(HUMANOID_HEIGHT / MODEL_UNIT_HEIGHT);
+  // El modelo se construye a ~2,28 m (un gigante al lado de los coches) y se devuelve a escala
+  // real, 1,74 m. Es una escala de raíz: no añade ni una malla ni una llamada de dibujo.
+  root.scale.setScalar(HUMANOID_HEIGHT / MODEL_HEIGHT);
   return { root, leftArm, rightArm, leftLeg, rightLeg, head };
 }
 
