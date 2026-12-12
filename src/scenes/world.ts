@@ -11,7 +11,14 @@ import { WORLD_MARKERS, type WorldMarkerDefinition } from '../data/missions';
 import { VEHICLES, type VehicleDefinition } from '../data/vehicles';
 import { CrowdSystem } from '../entities/crowd';
 import { PolicePursuitSystem } from '../entities/police-pursuit';
-import { createHumanoid } from '../entities/humanoid';
+import {
+  CHARACTER_VARIANTS,
+  acquireCharacterAssets,
+  createCharacter,
+  loadCharacterAssets,
+  releaseCharacterAssets,
+  type CharacterModel,
+} from '../entities/character-model';
 import { TrafficSystem } from '../entities/traffic';
 import { TrafficSignalSystem } from './traffic-signals';
 import { buildRoundabouts, roundaboutMaterials } from './roundabouts';
@@ -34,6 +41,7 @@ import {
   MAP_HALF,
   SERVICE_POINTS,
   fillerBuildings,
+  npcYaw,
   sidewalkLayout,
   type BuildingRecord,
 } from './city-plan';
@@ -152,10 +160,14 @@ export class World {
   private readonly viewPosition = new THREE.Vector3();
   private nightness = 0;
   private batchStats = { merged: 0, meshes: 0 };
+  /** Vecinos del reparto: mismo modelo que el jugador, animados en el bucle del mundo. */
+  private readonly npcs: CharacterModel[] = [];
   private readonly sunOffset = new THREE.Vector3(-40, 62, 26);
 
   constructor(settings: GraphicsSettings) {
     this.settings = settings;
+    // Este mundo va a usar malla, textura y clips del personaje: los retiene hasta su `dispose`.
+    acquireCharacterAssets();
     this.scene.background = null;
     this.scene.add(this.sky.mesh);
     this.scene.fog = new THREE.Fog(this.dayFog.clone(), 28, settings.drawDistance);
@@ -326,6 +338,7 @@ export class World {
     this.updateRain(delta, playerPosition);
     this.updatePolice(delta, playerPosition, heat);
     this.pursuit.update(delta, playerPosition, heat);
+    for (const npc of this.npcs) npc.update(delta);
     this.exhaust.update(delta);
   }
 
@@ -429,6 +442,13 @@ export class World {
 
   dispose(): void {
     this.treesDisposed = true;
+    for (const npc of this.npcs) {
+      npc.root.removeFromParent();
+      npc.dispose();
+    }
+    this.npcs.length = 0;
+    // Suelta la referencia de módulo: si este era el último mundo, libera malla y textura.
+    releaseCharacterAssets();
     this.sky.dispose();
     this.skyEnvironment?.dispose();
     this.skyEnvironment = null;
@@ -438,6 +458,10 @@ export class World {
     const materials = new Set<THREE.Material>();
     this.scene.traverse((object) => {
       if (!(object instanceof THREE.Mesh || object instanceof THREE.Points)) return;
+      // La malla del personaje es **compartida** entre instancias y sobrevive al mundo (vive en
+      // el caché de `character-model`): liberarla aquí dejaría a los personajes del siguiente
+      // mundo sin geometría. Su dueño es ese caché, no la escena.
+      if (object.userData.sharedGeometry) return;
       geometries.add(object.geometry);
       const objectMaterials = Array.isArray(object.material) ? object.material : [object.material];
       objectMaterials.forEach((material) => materials.add(material));
@@ -446,7 +470,8 @@ export class World {
     const textures = new Set<THREE.Texture>();
     materials.forEach((material) => {
       const mapped = material as THREE.MeshStandardMaterial;
-      if (mapped.map) textures.add(mapped.map);
+      // `color.webp` es compartida por todos los personajes y vive en el caché: no se libera aquí.
+      if (mapped.map && !mapped.userData.sharedTexture) textures.add(mapped.map);
       if (mapped.bumpMap) textures.add(mapped.bumpMap);
       if (mapped.emissiveMap) textures.add(mapped.emissiveMap);
       material.dispose();
@@ -716,16 +741,29 @@ export class World {
 
   private buildMarkers(): void {
     // Vecinos que esperan en la acera de su negocio (los puntos de servicio salen del plano).
-    for (const [id, jacket] of [
-      ['courier', 0x5d6f48],
-      ['neighbor', 0x9b6550],
-    ] as Array<[string, number]>) {
-      const spot = SERVICE_POINTS[id];
-      if (!spot) continue;
-      const npc = createHumanoid({ jacket });
-      npc.root.position.set(spot.x, 0, spot.z);
-      this.worldRoot.add(npc.root);
-    }
+    // Son el mismo modelo que el jugador, con su propia paleta y hablando en bucle: antes eran
+    // muñecos de cajas y desentonaban al lado del personaje real.
+    void loadCharacterAssets()
+      .then((assets) => {
+        if (this.treesDisposed) return;
+        for (const id of ['courier', 'neighbor'] as const) {
+          const spot = SERVICE_POINTS[id];
+          if (!spot) continue;
+          const npc = createCharacter(
+            { ...CHARACTER_VARIANTS[id], id: `${CHARACTER_VARIANTS[id].id}-npc` },
+            assets,
+          );
+          npc.root.position.set(spot.x, 0, spot.z);
+          // De cara a la calle, desde la puerta de su negocio (no mirando a la pared).
+          npc.root.rotation.y = npcYaw(id);
+          npc.play('talk');
+          this.npcs.push(npc);
+          this.worldRoot.add(npc.root);
+        }
+      })
+      .catch(() => {
+        // Sin modelo, la ciudad sigue: los marcadores se ven igual.
+      });
     for (const definition of WORLD_MARKERS) {
       const root = new THREE.Group();
       // El haz, el anillo y el cono del marcador se animan cada fotograma: fuera del batcheo.
@@ -846,7 +884,13 @@ export class World {
     // (las imágenes 11–15 ya son nocturnas), así que el fondo nunca se ve negro.
     // La cúpula sigue a la cámara (no al jugador): así el horizonte siempre queda a la vista
     // aunque la cámara esté elevada en vista de coche.
-    this.sky.update(totalSeconds / 3600, 0.68 + daylight * 0.32, this.viewPosition);
+    this.sky.update(
+      totalSeconds / 3600,
+      0.68 + daylight * 0.32,
+      this.viewPosition,
+      delta,
+      this.timeScale,
+    );
     if (this.scene.fog instanceof THREE.Fog) {
       this.scene.fog.color.copy(this.nightFog).lerp(this.dayFog, daylight);
       this.scene.fog.far = this.settings.drawDistance;

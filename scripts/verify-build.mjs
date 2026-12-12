@@ -32,8 +32,8 @@ for (const [label, match] of [
 // sin cubemap: es el fallo que se colaba cuando el registro se resolvía con `import.meta.glob`.
 const assets = readdirSync(resolve('dist/assets'));
 for (const [label, pattern, expected] of [
-  ['panorámicas del cielo', /^Panorama_Sky_(\d+)-.*\.png$/, 25],
-  ['cubemaps del cielo', /^Cubemap_Sky_(\d+)-.*\.png$/, 25],
+  ['panorámicas del cielo', /^Panorama_Sky_(\d+)-.*\.webp$/, 25],
+  ['cubemaps del cielo', /^Cubemap_Sky_(\d+)-.*\.webp$/, 25],
 ]) {
   const frames = new Set(
     assets.map((name) => pattern.exec(name)?.[1]).filter((frame) => frame !== undefined),
@@ -52,8 +52,41 @@ if (skyChunk) {
   if (!code.includes('Panorama_Sky_24')) {
     problems.push(`${skyChunk} no incluye las URLs de las panorámicas del cielo.`);
   }
+  // Los PNG originales (49 MB) no deben entrar en el bundle: solo la copia WebP.
+  for (const name of assets) {
+    if (/^(Panorama|Cubemap)_Sky_\d+.*\.png$/.test(name)) {
+      problems.push(
+        `el PNG original ${name} ha entrado en el bundle: debe servirse solo la copia WebP.`,
+      );
+      break;
+    }
+  }
 } else {
   problems.push('no se encontró el chunk del juego (game-scene-*.js) en dist/assets.');
+}
+
+// --- Assets del personaje ------------------------------------------------------------------
+// Se comprueban por extensión y sin hash: Vite les añade uno (`crowd-head-Ab12Cd34.glb`), así que
+// el nombre exacto cambia en cada build y buscar la cadena literal daría falsos negativos.
+// Si falta una de las seis piezas, `loadModel` de la multitud aborta y no aparece ni un peatón,
+// que es el tipo de fallo que no se ve en desarrollo con la caché caliente.
+const characterAssets = [
+  'character',
+  'crowd-head',
+  'crowd-torso',
+  'crowd-armLeft',
+  'crowd-armRight',
+  'crowd-legLeft',
+  'crowd-legRight',
+  'animations',
+];
+for (const base of characterAssets) {
+  if (!assets.some((name) => name.startsWith(`${base}-`) && name.endsWith('.glb'))) {
+    problems.push(`falta el GLB del personaje ${base}.glb en dist/assets.`);
+  }
+}
+if (!assets.some((name) => name.startsWith('color-') && name.endsWith('.webp'))) {
+  problems.push('falta la textura del personaje color.webp en dist/assets.');
 }
 
 if (problems.length > 0) {

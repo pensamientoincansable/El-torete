@@ -3,8 +3,24 @@ import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.j
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { VehicleDefinition } from '../data/vehicles';
 import { makeVehicleShadowTexture } from '../core/procedural-textures';
-import { HUMANOID_SCALE, createHumanoid, type HumanoidRig } from './humanoid';
+import {
+  CHARACTER_VARIANTS,
+  createCharacter,
+  loadCharacterAssets,
+  type CharacterModel,
+} from './character-model';
 import { bakeVehicleMeshes } from './vehicle-bake';
+
+/** Conductor de un vehículo: un ancla que ya existe y el personaje que llega después. */
+export interface VehicleDriver {
+  root: THREE.Group;
+  character: CharacterModel | null;
+  /** Aviso de que el personaje ya está montado (para refrescar la visibilidad). */
+  onReady: (() => void) | null;
+}
+
+/** Altura de la cadera del personaje en reposo, dentro de su propio GLB (metros). */
+const HIPS_HEIGHT = 1.14;
 
 export interface WheelRig {
   pivot: THREE.Group;
@@ -17,7 +33,7 @@ export interface BuiltVehicle {
   group: THREE.Group;
   body: THREE.Group;
   wheels: WheelRig[];
-  driver: HumanoidRig | null;
+  driver: VehicleDriver | null;
   visual: THREE.LOD;
   cockpit: THREE.Group;
   eye: THREE.Vector3;
@@ -263,6 +279,17 @@ function addWheel(
   return { pivot, spinner, radius, front };
 }
 
+/**
+ * Conductor sentado en el asiento del vehículo.
+ *
+ * Es el mismo personaje que el jugador, con la variante `driver` (chaqueta gris y vaqueros) y el
+ * clip `sit` en bucle, que es la pose de sentado de Mixamo. El modelo se carga en segundo plano:
+ * hasta que llega, el asiento queda vacío y el coche se conduce exactamente igual.
+ *
+ * El asiento se ancla en la **cadera** del modelo (el hueso `Hips`, a 1,14 m en reposo) y no en
+ * su origen en los pies, para que el cuerpo quede apoyado en el asiento y no de pie dentro del
+ * techo.
+ */
 function addDriver(
   body: THREE.Group,
   width: number,
@@ -270,22 +297,37 @@ function addDriver(
   cabinHeight: number,
   cabinZ: number,
   motorcycle: boolean,
-): HumanoidRig {
-  const rig = createHumanoid({ jacket: 0x4d5a60, trousers: 0x30323a, hair: 0x29252a });
-  // El rig ya viene a 1,74 m: la proporción de sentado se compone con su escala, nunca la
-  // sustituye. El conductor sentado mide 0,66 m, la altura de un adulto con el cuerpo recogido.
-  const seatedScale = Math.min(0.58, Math.max(0.38, (bodyTop * 0.27 + cabinHeight - 0.09) / 1.92));
-  rig.root.scale.setScalar(HUMANOID_SCALE * (motorcycle ? 0.5 : seatedScale));
-  rig.root.position.set(motorcycle ? 0 : -width * 0.17, motorcycle ? 0.62 : bodyTop * 0.73, cabinZ);
-  rig.root.visible = false;
-  rig.leftArm.rotation.x = -1.08;
-  rig.rightArm.rotation.x = -1.08;
-  rig.leftArm.rotation.z = 0.34;
-  rig.rightArm.rotation.z = -0.34;
-  rig.leftLeg.rotation.x = 0.28;
-  rig.rightLeg.rotation.x = 0.28;
-  body.add(rig.root);
-  return rig;
+): VehicleDriver {
+  const seatHeight = motorcycle ? 0.92 : bodyTop * 0.73;
+  const headroom = Math.max(0.55, bodyTop * 0.27 + cabinHeight - 0.02);
+  const scale = motorcycle ? 0.5 : THREE.MathUtils.clamp(headroom / 1.9, 0.38, 0.58);
+
+  const root = new THREE.Group();
+  root.name = 'driver';
+  root.position.set(motorcycle ? 0 : -width * 0.17, seatHeight - HIPS_HEIGHT * scale, cabinZ);
+  root.visible = false;
+  body.add(root);
+
+  // `onReady` lo llama `VehicleEntity` para volver a aplicar la visibilidad cuando el personaje
+  // termina de cargar: si el jugador ya estaba conduciendo, el conductor debe aparecer solo.
+  const driver: VehicleDriver = { root, character: null, onReady: null };
+  void loadCharacterAssets()
+    .then((assets) => {
+      if (!root.parent) return; // el coche se desmontó mientras cargaba
+      const character = createCharacter(CHARACTER_VARIANTS.driver, assets);
+      character.root.scale.setScalar(scale);
+      character.play('sit');
+      root.add(character.root);
+      driver.character = character;
+      // No se toca `root.visible`: lo gobierna `applyPerspectiveVisibility` según haya conductor
+      // al volante. Poniéndolo a `true` aquí, los coches aparcados y vacíos mostraban un muñeco
+      // sentado en el asiento.
+      driver.onReady?.();
+    })
+    .catch(() => {
+      // Sin modelo, el coche se conduce sin conductor visible.
+    });
+  return driver;
 }
 
 function addShadow(group: THREE.Group, width: number, length: number): void {
@@ -381,7 +423,9 @@ function buildMotorcycle(definition: VehicleDefinition, withDriver: boolean): Ve
   // La carrocería se hornea, salvo las superficies que `setPaint` puede repintar en caliente.
   bakeVehicleMeshes(body, { preserve: [paint, darkPaint] });
   for (const wheel of wheels) bakeVehicleMeshes(wheel.spinner);
-  const driver = withDriver ? addDriver(body, definition.width, 0.96, 0.7, 0.08, true) : null;
+  // El conductor se cuelga **después** de hornear: si entrara antes, el horneado recorrería su
+  // ancla y la daría por malla de carrocería.
+  const driver = withDriver ? addDriver(body, definition.width, 0.82, 0.3, 0, true) : null;
   return { group, body, wheels, driver };
 }
 

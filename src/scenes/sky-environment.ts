@@ -20,6 +20,8 @@
 import * as THREE from 'three';
 import { CUBEMAP_URLS, SKY_FRAME_COUNT } from './sky-frames';
 import {
+  CUBEMAP_ATLAS_HEIGHT,
+  CUBEMAP_ATLAS_WIDTH,
   CUBE_FACE_ORDER,
   CUBE_FACE_SIZE,
   CUBE_FACE_TRANSFORM,
@@ -65,8 +67,17 @@ function createCanvas(width: number, height: number): Canvas2D {
 /**
  * Compone el atlas en cruz en una tira 3×2 con las caras ya orientadas según
  * `CUBE_FACE_TRANSFORM`. Devuelve el canvas listo para subir como textura.
+ *
+ * `atlasWidth`/`atlasHeight` son el tamaño **real de la imagen cargada**: el atlas se sirve a la
+ * mitad que el original (1 024×768 en vez de 2 048×1 536) y los rectángulos de cada cara se
+ * calculan por proporción. Sin pasarlos, `faceRect` usaría el tamaño del original y recortaría
+ * cada cara fuera de sitio (la mitad de la imagen vecina).
  */
-export function buildFaceCanvas(atlas: IImageBitmapSource): Canvas2D {
+export function buildFaceCanvas(
+  atlas: IImageBitmapSource,
+  atlasWidth: number = CUBEMAP_ATLAS_WIDTH,
+  atlasHeight: number = CUBEMAP_ATLAS_HEIGHT,
+): Canvas2D {
   const canvas = createCanvas(CUBE_FACE_SIZE * 3, CUBE_FACE_SIZE * 2);
   const context = canvas.getContext('2d') as
     CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
@@ -78,7 +89,7 @@ export function buildFaceCanvas(atlas: IImageBitmapSource): Canvas2D {
   const turns = ((quarterTurns % 4) + 4) % 4;
 
   CUBE_FACE_ORDER.forEach((face, index) => {
-    const rect = faceRect(face);
+    const rect = faceRect(face, atlasWidth, atlasHeight);
     const column = index % 3;
     const row = Math.floor(index / 3);
     context.save();
@@ -181,7 +192,7 @@ export class SkyEnvironment {
       const bitmap = await this.decode(this.urlFor(frame));
       const problems = validateAtlas(bitmap.width, bitmap.height);
       if (problems.length) throw new Error(problems.join(' '));
-      const canvas = buildFaceCanvas(bitmap);
+      const canvas = buildFaceCanvas(bitmap, bitmap.width, bitmap.height);
       const texture = new THREE.CubeTexture();
       const source = canvas as unknown as { width: number; height: number };
       const cell = CUBE_FACE_SIZE;

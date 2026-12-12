@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import type { VehicleDefinition } from '../data/vehicles';
-import { HUMANOID_SCALE, type HumanoidRig } from './humanoid';
-import { buildVehicle, type WheelRig } from './vehicle-model';
+import { buildVehicle, type VehicleDriver, type WheelRig } from './vehicle-model';
 import type { ExhaustEmitterState, ExhaustSmokeSystem } from './exhaust-smoke';
 import { instantiateVehicleModel, loadVehicleTemplate } from './vehicle-model-cache';
 
@@ -15,7 +14,7 @@ export class VehicleEntity {
   readonly definition: VehicleDefinition;
   readonly root = new THREE.Group();
   readonly wheels: WheelRig[];
-  readonly driverRig: HumanoidRig | null;
+  readonly driverRig: VehicleDriver | null;
   private readonly body: THREE.Group;
   private readonly visual: THREE.LOD;
   private readonly cockpit: THREE.Group;
@@ -34,12 +33,13 @@ export class VehicleEntity {
   private bodyPitch = 0;
   private elapsed = 0;
   private lastDamageAt = -10;
-  private driverPhase = 0;
   private driverActive = false;
   private firstPerson = false;
   private lastThrottle = 0;
   private readonly exhaust: ExhaustEmitterState = { accumulator: 0 };
   private glbModel: THREE.Group | null = null;
+  /** Altura de asiento del ancla del conductor, sin el ajuste de techo (para no acumular). */
+  private seatHeight = 0;
   private glbPaintable: THREE.MeshStandardMaterial[] = [];
   private disposed = false;
 
@@ -65,6 +65,15 @@ export class VehicleEntity {
     this.root.add(built.group);
     this.wheels = built.wheels;
     this.driverRig = built.driver;
+    if (this.driverRig) {
+      this.seatHeight = this.driverRig.root.position.y;
+      // El personaje del conductor carga en segundo plano: cuando llega, se reaplica la
+      // visibilidad (si el jugador ya iba al volante, aparece; si no, sigue oculto).
+      this.driverRig.onReady = () => {
+        this.seatDriver();
+        this.applyPerspectiveVisibility();
+      };
+    }
     this.body = built.body;
     this.visual = built.visual;
     this.cockpit = built.cockpit;
@@ -90,10 +99,9 @@ export class VehicleEntity {
             this.driverRig.root.removeFromParent();
             this.root.add(this.driverRig.root);
             this.driverRig.root.position.set(-0.34, 0.42, 0.05);
-            this.driverRig.root.rotation.set(0, 0, 0);
-            // De pie y a escala real: el rig se re-engancha con su escala de referencia, no con
-            // la de sentado que traía del coche.
-            this.driverRig.root.scale.setScalar(HUMANOID_SCALE);
+            // La altura de asiento pasa a ser la del GLB: `seatDriver` la usa como base para no
+            // acumular el ajuste de techo entre llamadas.
+            this.seatHeight = this.driverRig.root.position.y;
             this.seatDriver();
           }
           this.applyPerspectiveVisibility();
@@ -107,15 +115,24 @@ export class VehicleEntity {
   /**
    * En coches con techo el conductor se sienta dentro: la cabeza no sobresale del techo.
    * Solo baja al conductor; los coches sin techo y las motos lo dejan como está.
+   *
+   * Necesita las **dos** cajas: la del techo del modelo y la del personaje. Si el personaje aún
+   * no ha cargado, la caja del conductor sale vacía (min > max) y el ajuste lo mandaría al suelo;
+   * el `onReady` aporta esa mitad y vuelve a llamar aquí.
    */
   private seatDriver(): void {
-    if (!this.driverRig || !this.glbModel) return;
+    const driver = this.driverRig;
+    if (!driver || !this.glbModel || !driver.character) return;
     if (this.definition.driverOpen || this.definition.bodyStyle === 'motorcycle') return;
+    // Idempotente: se llama al llegar el GLB y otra vez al cargar el personaje. El desplazamiento
+    // se calcula siempre desde la altura de asiento original, no acumulando sobre la anterior.
+    driver.root.position.y = this.seatHeight;
     this.root.updateMatrixWorld(true);
     const roofY = new THREE.Box3().setFromObject(this.glbModel).max.y;
-    const headY = new THREE.Box3().setFromObject(this.driverRig.root).max.y;
+    const headY = new THREE.Box3().setFromObject(driver.root).max.y;
+    if (!Number.isFinite(roofY) || !Number.isFinite(headY)) return;
     const clearance = 0.12;
-    this.driverRig.root.position.y += Math.min(0, roofY - clearance - headY);
+    driver.root.position.y += Math.min(0, roofY - clearance - headY);
   }
 
   get position(): THREE.Vector3 {
@@ -157,17 +174,13 @@ export class VehicleEntity {
     if (this.driverRig) this.driverRig.root.visible = this.driverActive && !this.firstPerson;
   }
 
-  animateDriver(delta: number, steering: number): void {
-    if (!this.driverRig) return;
-    this.driverPhase += delta;
-    const breathe = Math.sin(this.driverPhase * 4) * 0.018;
-    // Brazos estirados hacia el frente (-Z, donde miran los ojos del conductor), hacia el volante.
-    this.driverRig.leftArm.rotation.x = 1.08 + breathe;
-    this.driverRig.rightArm.rotation.x = 1.08 + breathe;
-    this.driverRig.leftArm.rotation.z = 0.34 + steering * 0.16;
-    this.driverRig.rightArm.rotation.z = -0.34 + steering * 0.16;
-    this.driverRig.leftLeg.rotation.x = 0.28;
-    this.driverRig.rightLeg.rotation.x = 0.28;
+  /**
+   * El conductor ya no se anima girando brazos de un muñeco de cajas: lleva el clip `sit` de
+   * Mixamo, que es la pose de sentado con las manos al volante. Aquí solo se avanza su mezclador
+   * (el mismo `update` que usan todos los personajes).
+   */
+  animateDriver(delta: number): void {
+    this.driverRig?.character?.update(delta);
   }
 
   /**

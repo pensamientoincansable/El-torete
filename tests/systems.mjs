@@ -59,10 +59,14 @@ const result = await build({
         fillerBuildings,
       } from './src/scenes/city-plan.ts';
       export {
-        HUMANOID_HEIGHT,
-        HUMANOID_SCALE,
-        createHumanoid,
-      } from './src/entities/humanoid.ts';
+        CHARACTER_HEIGHT,
+        MODEL_HEIGHT,
+        CHARACTER_VARIANTS,
+        CHARACTER_REGIONS,
+        acquireCharacterAssets,
+        releaseCharacterAssets,
+        characterAssetsInUse,
+      } from './src/entities/character-model.ts';
       export { sidewalkLayout, SIDEWALK_THICKNESS } from './src/scenes/city-plan.ts';
       export { buildVehicle } from './src/entities/vehicle-model.ts';
       export { roundaboutTreeSpots } from './src/scenes/tree-plan.ts';
@@ -78,7 +82,7 @@ const result = await build({
   write: false,
   // Los assets de Vite (`?url`) se resuelven como data URLs para poder probar en Node:
   // así `sky-frames.ts` y `trees.ts` reciben cadenas reales en vez de romper el bundle.
-  loader: { '.glb': 'dataurl', '.png': 'dataurl' },
+  loader: { '.glb': 'dataurl', '.png': 'dataurl', '.webp': 'dataurl' },
 });
 const {
   SaveManager,
@@ -122,9 +126,13 @@ const {
   SIDEWALK_REACH,
   SIDEWALK_WIDTH,
   fillerBuildings,
-  HUMANOID_HEIGHT,
-  HUMANOID_SCALE,
-  createHumanoid,
+  CHARACTER_HEIGHT,
+  MODEL_HEIGHT,
+  acquireCharacterAssets,
+  releaseCharacterAssets,
+  characterAssetsInUse,
+  CHARACTER_VARIANTS,
+  CHARACTER_REGIONS,
   sidewalkLayout,
   SIDEWALK_THICKNESS,
   buildVehicle,
@@ -251,6 +259,24 @@ for (let i = 0; i < 100; i++) {
 }
 assert.ok(maxHeight > 0.5 && maxHeight < 1);
 assert.ok(player.position.y < 0.001, 'jump returns to ground');
+// Un segundo salto en el aire no debe reiniciar el vuelo (subiría a más de 1 m).
+player.jump();
+for (let i = 0; i < 3; i++) player.move(0.016, { x: 0, z: 0 }, 0, false, () => true);
+player.jump();
+let doubleJump = 0;
+for (let i = 0; i < 100; i++) {
+  player.move(0.016, { x: 0, z: 0 }, 0, false, () => true);
+  doubleJump = Math.max(doubleJump, player.position.y);
+}
+assert.ok(doubleJump < 1.1, 'no se puede saltar dos veces en el aire');
+// Y tras aterrizar se puede volver a saltar.
+player.jump();
+let secondJump = 0;
+for (let i = 0; i < 100; i++) {
+  player.move(0.016, { x: 0, z: 0 }, 0, false, () => true);
+  secondJump = Math.max(secondJump, player.position.y);
+}
+assert.ok(secondJump > 0.5, 'se vuelve a saltar tras aterrizar');
 for (let i = 0; i < 30; i++) player.move(0.016, { x: 1, z: 0 }, 0, false, () => false);
 assert.equal(player.position.x, 0, 'collision blocks movement');
 player.dispose();
@@ -479,15 +505,26 @@ assert.ok(
 assert.ok(FRONT_GAP >= 0 && FRONT_GAP <= 0.3, 'los edificios no se retranquean de la acera');
 
 // Proporciones: un peatón mide 1,74 m, de modo que una planta (2,9 m) le dobla en altura.
-const humanoid = createHumanoid({});
-const humanoidBox = new THREE.Box3().setFromObject(humanoid.root);
-const humanoidSize = new THREE.Vector3();
-humanoidBox.getSize(humanoidSize);
+// El modelo se mide como el juego lo escala (altura de la variante / altura del GLB), no con una
+// caja de muñeco procedural: el personaje es ahora la malla real del repositorio.
+assert.equal(CHARACTER_HEIGHT, 1.74, `el peatón debe medir 1,74 m (mide ${CHARACTER_HEIGHT})`);
 assert.ok(
-  Math.abs(humanoidSize.y - HUMANOID_HEIGHT) < 0.02,
-  `el peatón mide ${humanoidSize.y.toFixed(2)} m y debería medir ${HUMANOID_HEIGHT}`,
+  MODEL_HEIGHT > 4 && MODEL_HEIGHT < 5.2,
+  `el modelo original debe medir ~4,87 (mide ${MODEL_HEIGHT})`,
 );
-assert.ok(humanoidSize.x < 0.9, `el peatón mide ${humanoidSize.x.toFixed(2)} m de ancho`);
+for (const [id, variant] of Object.entries(CHARACTER_VARIANTS)) {
+  const scale = variant.height / MODEL_HEIGHT;
+  assert.ok(
+    variant.height >= 1.6 && variant.height <= 1.85,
+    `la variante ${id} mide ${variant.height} m`,
+  );
+  // A 1,74 m de alto, el personaje mide 0,55 m de ancho en T: cabe en una acera de 2,2 m.
+  assert.ok(
+    scale * 1.7 < 0.9,
+    `la variante ${id} sería demasiado ancha (${(scale * 1.7).toFixed(2)} m)`,
+  );
+}
+assert.deepEqual([...CHARACTER_REGIONS], ['head', 'torso', 'legs']);
 // Los edificios de relleno: entre 3 y 6 plantas de 2,9 m, y nunca por debajo de 2 plantas.
 const fillers = fillerBuildings();
 assert.ok(fillers.length > 10, 'debería haber edificios de relleno');
@@ -524,7 +561,10 @@ for (let i = 0; i < walks.length; i += 1) {
   }
 }
 const covered = (x, z) =>
-  walks.some((slab) => x >= slab.x0 - 1e-6 && x <= slab.x1 + 1e-6 && z >= slab.z0 - 1e-6 && z <= slab.z1 + 1e-6);
+  walks.some(
+    (slab) =>
+      x >= slab.x0 - 1e-6 && x <= slab.x1 + 1e-6 && z >= slab.z0 - 1e-6 && z <= slab.z1 + 1e-6,
+  );
 // Toda la superficie de acera tiene que estar cubierta: el anillo de ROAD_HALF a la línea de
 // fachada alrededor de cada calle, salvo la parte que es calzada de una calle transversal (los
 // cruces). Antes las losas se cortaban en seco y los 20 cruces se quedaban con un hueco de
@@ -558,28 +598,31 @@ for (const slab of walks) {
 // La losa y el bordillo acaban a la misma cota: la acera es una superficie, no un escalón.
 assert.equal(SIDEWALK_THICKNESS, 0.14, 'el grosor de la losa debe igualar la altura del bordillo');
 
-// --- el conductor de un coche conserva su escala al pasar al modelo GLB ----------------
-// `createHumanoid` devuelve el rig a 1,74 m; el conductor sentado se escala por fuera. Si el
-// rig se escalara por dentro y por fuera, el primer `setScalar` anularía el segundo.
+// --- el conductor de un coche: ancla en el asiento y hueco bajo el techo ----------------
+// El conductor es el personaje real con el clip `sit`. Su ancla existe desde que se construye el
+// coche (aunque el modelo llegue después) y se apoya en la cadera, no en los pies: si se anclara
+// en los pies, el cuerpo quedaría de pie a través del techo.
 {
-  const rig = createHumanoid({});
-  // `HUMANOID_SCALE` es la única fuente de la escala del muñeco: el rig sale ya a 1,74 m y quien
-  // quiera otra escala la compone encima. Escalar otra vez dentro descuadra a todo el que lo use.
-  assert.ok(
-    Math.abs(rig.root.scale.x - HUMANOID_SCALE) < 1e-6,
-    `la escala del rig debe ser la de referencia (${HUMANOID_SCALE}), es ${rig.root.scale.x}`,
-  );
   const built = buildVehicle(VEHICLES[0], true);
   assert.ok(built.driver, 'el coche debe llevar conductor');
-  const seated = built.driver.root.scale.x;
-  // El conductor sentado va al 38 % de su altura de pie: 0,66 m de altura efectiva. Si la escala
-  // se sobrescribe en vez de componerse, el factor sube a 0,50 y el muñeco asoma del techo; si se
-  // compone dos veces, baja a 0,29 y desaparece bajo el salpicadero.
-  const ratio = seated / HUMANOID_SCALE;
+  assert.ok(built.driver.root.parent, 'el ancla del conductor debe colgar del coche');
+  assert.equal(built.driver.character, null, 'el personaje llega después (carga en segundo plano)');
+  // El ancla se apoya en la cadera (~1,14 m en el modelo a escala 1) y el asiento queda por
+  // encima del suelo y por debajo del techo. Se comprueba contra la caja real del coche.
+  const carBox = new THREE.Box3().setFromObject(built.group);
+  const chest = built.driver.root.position.y + 1.14 * 0.5;
+  assert.ok(chest > 0.5, `el pecho del conductor queda a ${chest.toFixed(2)} m`);
   assert.ok(
-    Math.abs(ratio - 0.38) < 0.02,
-    `el conductor sentado debe componer la escala de referencia (factor ${ratio.toFixed(2)})`,
+    chest < carBox.max.y + 0.4,
+    `el conductor asoma por encima del techo (${chest.toFixed(2)} > ${carBox.max.y.toFixed(2)})`,
   );
+  assert.ok(Math.abs(built.driver.root.position.x) < 0.5, 'el conductor debe ir centrado');
+  // Sin conductor no hay ninguna malla nueva colgando del coche.
+  let driverMeshes = 0;
+  built.driver.root.traverse((object) => {
+    if (object.isMesh) driverMeshes += 1;
+  });
+  assert.equal(driverMeshes, 0, 'el ancla vacía no debe traer mallas');
 }
 
 // --- fusión estática: menos llamadas de dibujo sin perder geometría ----------------------
@@ -760,8 +803,20 @@ for (const face of CUBE_FACE_ORDER) {
   assert.equal(rect.width, CUBE_FACE_SIZE);
   assert.equal(rect.height, CUBE_FACE_SIZE);
 }
-assert.deepEqual(validateAtlas(2048, 1536), [], 'el atlas real debe ser 2048x1536');
+assert.deepEqual(validateAtlas(2048, 1536), [], 'el atlas original debe ser 2048x1536');
+// El juego sirve una copia a la mitad: el mismo código de recorte debe servir para ella.
+assert.deepEqual(validateAtlas(1024, 768), [], 'la copia servida (1024x768) también es válida');
 assert.ok(validateAtlas(2048, 1024).length > 0, 'un atlas mal dimensionado debe avisar');
+assert.ok(validateAtlas(1001, 750).length > 0, 'un atlas que no es rejilla entera debe avisar');
+// Los recortes de la copia caen justo en la mitad de los del original.
+for (const face of CUBE_FACE_ORDER) {
+  const full = faceRect(face);
+  const half = faceRect(face, 1024, 768);
+  assert.equal(half.x, full.x / 2);
+  assert.equal(half.y, full.y / 2);
+  assert.equal(half.width, full.width / 2);
+  assert.equal(half.height, full.height / 2);
+}
 // Las caras laterales van en la fila central y el cenit/nadir en la columna central.
 assert.deepEqual(CUBE_FACE_RECTS.pz, { column: 1, row: 1 });
 assert.deepEqual(CUBE_FACE_RECTS.nz, { column: 3, row: 1 });
@@ -805,10 +860,34 @@ assert.equal(CUBE_FACE_RECTS.ny.row, 2);
   assert.equal(sources.size, 6, 'cada cara sale de una tesela distinta');
   // Giro de +90 grados medido contra la panorámica equivalente.
   assert.ok(calls.some((call) => call[0] === 'rotate' && Math.abs(call[1] - Math.PI / 2) < 1e-9));
+
+  // El atlas se sirve a la mitad (1 024×768): el recorte debe usar el tamaño de la imagen
+  // cargada, no el del original. Con el tamaño fijo de 2 048×1 536, cada cara se pedía a 512 px
+  // desde una posición del doble de escala y se salía de la imagen.
+  calls.length = 0;
+  buildFaceCanvas({ width: 1024, height: 768 }, 1024, 768);
+  const halfDraws = calls.filter((call) => call[0] === 'draw');
+  assert.equal(halfDraws.length, 6);
+  for (const [, sx, sy, sw, sh] of halfDraws) {
+    assert.ok(sx >= 0 && sy >= 0 && sx + sw <= 1024 && sy + sh <= 768, 'recorte dentro del atlas');
+    assert.equal(sw, 256, 'con el atlas a la mitad, cada tesela mide 256 px');
+  }
+  // Y las dos tablas (original y mitad) reparten las caras en las mismas celdas relativas.
+  assert.equal(faceRect('px', 1024, 768).x / 1024, faceRect('px').x / 2048);
   delete globalThis.OffscreenCanvas;
 }
 
 world.dispose();
+// Ciclo menú → partida → menú → partida: el segundo mundo debe encontrar los assets vivos. El
+// bug original soltaba la textura del personaje en el primer `dispose`, y el segundo mundo se
+// quedaba con personajes sin textura (y un aviso de GL a mitad de partida).
+assert.equal(characterAssetsInUse(), 0, 'el primer mundo suelta su retención al cerrarse');
+{
+  const second = new World({ ...DEFAULT_SETTINGS, trafficDensity: 0, pedestrianDensity: 0 });
+  assert.equal(characterAssetsInUse(), 1, 'el segundo mundo retiene los assets mientras vive');
+  second.dispose();
+  assert.equal(characterAssetsInUse(), 0, 'y los suelta al cerrarse');
+}
 driver.dispose();
 testCar.dispose();
 console.log(
@@ -831,7 +910,7 @@ console.log(
             platform: 'node',
             format: 'esm',
             write: false,
-            loader: { '.png': 'dataurl' },
+            loader: { '.png': 'dataurl', '.webp': 'dataurl' },
           })
         ).outputFiles[0].text,
       ).toString('base64')
@@ -905,3 +984,20 @@ console.log(
   assert.ok(disposed.length > 0, 'al liberar se destruyen los mapas prefiltrtados');
   delete globalThis.OffscreenCanvas;
 }
+
+// --- Retención de los assets del personaje ---------------------------------------------------
+// El `dispose` del mundo libera la escena; los assets del personaje (malla, esqueleto y textura)
+// están en un caché de módulo y los comparten todos los mundos. Si el primero que se cierra los
+// liberase, volver al menú y entrar otra vez dejaría a todos los personajes sin textura.
+// Este test fija el contrato: solo el último mundo que se va los suelta.
+assert.equal(characterAssetsInUse(), 0, 'sin mundos abiertos no hay retenciones');
+acquireCharacterAssets();
+acquireCharacterAssets();
+assert.equal(characterAssetsInUse(), 2, 'dos mundos retienen los assets dos veces');
+releaseCharacterAssets();
+assert.equal(characterAssetsInUse(), 1, 'cerrar un mundo deja el otro como dueño');
+releaseCharacterAssets();
+assert.equal(characterAssetsInUse(), 0, 'al cerrar el último mundo la retención vuelve a cero');
+// Un `release` de más no deja el contador en negativo (rompería todos los recuentos posteriores).
+releaseCharacterAssets();
+assert.equal(characterAssetsInUse(), 0, 'soltar de más no baja de cero');

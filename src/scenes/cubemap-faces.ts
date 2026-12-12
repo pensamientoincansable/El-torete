@@ -54,10 +54,20 @@ export const CUBE_FACE_RECTS: Readonly<Record<CubeFace, FaceRect>> = {
   nz: { column: 3, row: 1 },
 };
 
-/** Lado de una tesela del atlas (px) y tamaño del atlas completo. */
+/**
+ * Lado de una tesela del atlas original (2048×1536 = 4×3 teselas de 512 px).
+ *
+ * No es el tamaño de lo que se sirve: el atlas se sirve a la mitad (1024×768) y `faceRect` mide
+ * la imagen cargada y reparte por columnas y filas, así que el recorte cuadra con el atlas que
+ * llegue. Esta constante solo fija el canvas del cubemap que se genera a partir de él.
+ */
 export const CUBE_FACE_SIZE = 512;
-export const CUBEMAP_ATLAS_WIDTH = 4 * CUBE_FACE_SIZE;
-export const CUBEMAP_ATLAS_HEIGHT = 3 * CUBE_FACE_SIZE;
+/** Columnas y filas de teselas del atlas en cruz. */
+export const CUBEMAP_ATLAS_COLUMNS = 4;
+export const CUBEMAP_ATLAS_ROWS = 3;
+/** Tamaño del atlas original (el que se mide con `validateAtlas`). */
+export const CUBEMAP_ATLAS_WIDTH = CUBEMAP_ATLAS_COLUMNS * CUBE_FACE_SIZE;
+export const CUBEMAP_ATLAS_HEIGHT = CUBEMAP_ATLAS_ROWS * CUBE_FACE_SIZE;
 
 /**
  * Transformación medida entre la convención de ejes de `three` y los datos del atlas.
@@ -65,19 +75,30 @@ export const CUBEMAP_ATLAS_HEIGHT = 3 * CUBE_FACE_SIZE;
  */
 export const CUBE_FACE_TRANSFORM = { flipS: true, quarterTurns: 1 } as const;
 
-/** Rectángulo en píxeles de una cara dentro del atlas. */
-export function faceRect(face: CubeFace): {
+/**
+ * Rectángulo en píxeles de una cara dentro del atlas.
+ *
+ * `atlasWidth`/`atlasHeight` son el tamaño real de la imagen cargada: el recorte se calcula por
+ * proporción (columnas y filas fijas), de modo que el mismo código sirve para el atlas original
+ * de 2048×1536 y para la copia servida de 1024×768.
+ */
+export function faceRect(
+  face: CubeFace,
+  atlasWidth: number = CUBEMAP_ATLAS_WIDTH,
+  atlasHeight: number = CUBEMAP_ATLAS_HEIGHT,
+): {
   x: number;
   y: number;
   width: number;
   height: number;
 } {
   const tile = CUBE_FACE_RECTS[face];
+  const cell = Math.min(atlasWidth / CUBEMAP_ATLAS_COLUMNS, atlasHeight / CUBEMAP_ATLAS_ROWS);
   return {
-    x: tile.column * CUBE_FACE_SIZE,
-    y: tile.row * CUBE_FACE_SIZE,
-    width: CUBE_FACE_SIZE,
-    height: CUBE_FACE_SIZE,
+    x: Math.round(tile.column * cell),
+    y: Math.round(tile.row * cell),
+    width: Math.round(cell),
+    height: Math.round(cell),
   };
 }
 
@@ -87,14 +108,25 @@ export function faceRect(face: CubeFace): {
  */
 export function validateAtlas(width: number, height: number): string[] {
   const problems: string[] = [];
-  if (width !== CUBEMAP_ATLAS_WIDTH || height !== CUBEMAP_ATLAS_HEIGHT) {
+  // Proporción 4:3 y teselas cuadradas de lado entero: vale tanto el original (2048×1536) como
+  // la copia servida (1024×768).
+  const cell = width / CUBEMAP_ATLAS_COLUMNS;
+  if (
+    width <= 0 ||
+    height <= 0 ||
+    height !== cell * CUBEMAP_ATLAS_ROWS ||
+    height % CUBEMAP_ATLAS_ROWS !== 0 ||
+    cell < 64
+  ) {
     problems.push(
-      `El atlas mide ${width}×${height}; se esperaban ${CUBEMAP_ATLAS_WIDTH}×${CUBEMAP_ATLAS_HEIGHT}.`,
+      `El atlas mide ${width}×${height}; se esperaba una rejilla ${CUBEMAP_ATLAS_COLUMNS}×${CUBEMAP_ATLAS_ROWS} ` +
+        `de teselas cuadradas (2048×1536 o su mitad, 1024×768).`,
     );
+    return problems;
   }
   const used = new Set<string>();
   for (const face of CUBE_FACE_ORDER) {
-    const { x, y, width: w, height: h } = faceRect(face);
+    const { x, y, width: w, height: h } = faceRect(face, width, height);
     if (x + w > width || y + h > height) {
       problems.push(`La cara ${face} (${x},${y}) se sale del atlas.`);
     }
