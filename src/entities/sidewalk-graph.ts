@@ -192,6 +192,15 @@ export function buildSidewalkGraph(): SidewalkGraph {
 
   void CROSSWALK_OFFSET;
 
+  /**
+   * Salvaguarda: una red sin nodos (por ejemplo, si un cambio de geometría dejara el mapa vacío)
+   * haría que los peatones pidieran `nodes[-1]`. Con este nodo de emergencia en el origen, el
+   * juego sigue y la multitud simplemente se queda quieta en el centro, sin errores en consola.
+   */
+  if (nodes.length === 0) {
+    nodes.push({ x: 0, z: 0, links: [] });
+  }
+
   return {
     nodes,
     nearest(x, z): number {

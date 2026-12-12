@@ -581,10 +581,13 @@ export class GameScene {
         this.cameraYaw,
         this.input.isDown('run'),
         (x, z) =>
-          this.world.canMoveTo(x, z, 0.38) &&
-          !this.parkedVehicleCollision(x, z, 0.38, null) &&
-          (!this.world.crowd.collides(x, z, 0.38) ||
-            this.world.crowd.collides(this.player.position.x, this.player.position.z, 0.38)),
+          (this.world.canMoveTo(x, z, 0.38) &&
+            !this.parkedVehicleCollision(x, z, 0.38, null) &&
+            // Los peatones bloquean el paso mientras se les pueda esquivar: el jugador no los
+            // atraviesa. Solo si ya está encima de uno (empujado por un coche, o porque el peatón
+            // se ha metido debajo) se le deja moverse, para no quedarse atrapado.
+            !this.world.crowd.collides(x, z, 0.38)) ||
+          this.world.crowd.underfoot(0.38),
       );
       this.player.update(delta);
       this.controlledMotion = Math.min(1, Math.hypot(movement.x, movement.z));

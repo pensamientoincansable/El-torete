@@ -323,10 +323,11 @@ export class TrafficSignalSystem {
   /** Avanza los relojes de los cruces; se llama una vez por fotograma. */
   update(delta: number, nightness: number, brightness = 1): void {
     this.nightness = nightness;
-    if (brightness !== this.brightness) {
-      this.brightness = brightness;
-      this.applyColors(false);
-    }
+    this.brightness = brightness;
+    // La clave incluye la noche y el brillo, no solo la fase: antes, al mover el control de
+    // brillo en Ajustes, `applyColors` se lo saltaba porque los semáforos no habían cambiado de
+    // estado y el halo se quedaba con la intensidad anterior.
+    this.applyColors(false);
     for (const controller of this.controllers) {
       controller.timer += delta;
       for (const axis of ['x', 'z'] as const) {
@@ -433,7 +434,7 @@ export class TrafficSignalSystem {
   }
 
   private applyColors(force: boolean): void {
-    const key = this.controllers.map((controller) => controller.state).join('|');
+    const key = `${this.controllers.map((controller) => controller.state).join('|')}|${this.nightness.toFixed(2)}|${this.brightness.toFixed(2)}`;
     if (!force && key === this.appliedKey) return;
     this.appliedKey = key;
     // De día el halo casi no se ve; de noche brilla, y siempre con el brillo que pide el jugador.

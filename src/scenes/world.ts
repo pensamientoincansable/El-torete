@@ -10,7 +10,7 @@ import {
 import { WORLD_MARKERS, type WorldMarkerDefinition } from '../data/missions';
 import { VEHICLES, type VehicleDefinition } from '../data/vehicles';
 import { CrowdSystem } from '../entities/crowd';
-import { buildSidewalkGraph, SIDEWALK_LANE } from '../entities/sidewalk-graph';
+import { buildSidewalkGraph } from '../entities/sidewalk-graph';
 import { PolicePursuitSystem } from '../entities/police-pursuit';
 import {
   CHARACTER_VARIANTS,
@@ -38,7 +38,6 @@ import { ExhaustSmokeSystem, type ExhaustEmitterState } from '../entities/exhaus
 import { createTrafficCar } from '../entities/vehicle';
 import { DriftTrack, buildDriftTrack, buildEastFence } from './drift-track';
 import {
-  BUILD_LINE,
   MAP_HALF,
   SERVICE_POINTS,
   fillerBuildings,
@@ -50,6 +49,7 @@ import { buildBusinesses, type SolidBox } from './city-businesses';
 import { SkyDome } from './sky-dome';
 import { SkyEnvironment } from './sky-environment';
 import { planTreeSpots } from './tree-plan';
+import { lampFootprints, planLampSpots } from './street-lamps';
 import { loadTreeTemplate, plantTrees, treeTrunkRadius, type PlantedTrees } from './trees';
 import { batchStaticMeshes } from './static-batch';
 
@@ -160,6 +160,13 @@ export class World {
   private lampMaterial: THREE.MeshStandardMaterial | null = null;
   /** Material del charco de luz de las farolas (aditivo, se enciende de noche). */
   private lampGlowMaterial: THREE.MeshBasicMaterial | null = null;
+  /** Posiciones de las farolas, para que los peatones no las atraviesen. */
+  private lampSpots: Array<{ x: number; z: number }> = [];
+  /**
+   * Las farolas indexadas en una rejilla de 8 m: comprobar la colisión contra 120 mástiles en
+   * cada fotograma sería un desperdicio, y así solo se mira la celda en la que está el jugador.
+   */
+  private readonly lampGrid = new Map<string, Array<{ x: number; z: number }>>();
   private readonly follow = new THREE.Vector3();
   /** Posición de la cámara del juego, actualizada desde la escena (para la cúpula del cielo). */
   private readonly viewPosition = new THREE.Vector3();
@@ -225,6 +232,8 @@ export class World {
     this.scene.add(this.pursuit.root);
     this.crowd = new CrowdSystem(this.signals, buildSidewalkGraph());
     this.scene.add(this.crowd.root);
+    // Las farolas ya están colocadas antes que la multitud, así que se le pasan ahora.
+    this.refreshCrowdObstacles();
     this.setSettings(settings);
     this.sky.preload(START_HOUR);
     this.rain = this.createRain();
@@ -412,6 +421,18 @@ export class World {
     }
     for (const tree of this.treeBounds) {
       if (Math.hypot(x - tree.x, z - tree.z) < radius + tree.radius) return false;
+    }
+    // Los mástiles de las farolas también son sólidos, pero solo se miran las de la celda.
+    const cellX = Math.floor(x / LAMP_CELL);
+    const cellZ = Math.floor(z / LAMP_CELL);
+    for (let dx = -1; dx <= 1; dx += 1) {
+      for (let dz = -1; dz <= 1; dz += 1) {
+        const nearby = this.lampGrid.get(`${cellX + dx},${cellZ + dz}`);
+        if (!nearby) continue;
+        for (const lamp of nearby) {
+          if (Math.hypot(x - lamp.x, z - lamp.z) < radius + 0.16) return false;
+        }
+      }
     }
     return true;
   }
@@ -683,6 +704,18 @@ export class World {
   }
 
   /**
+   * Recalcula lo que los peatones tienen que esquivar en la acera: farolas y troncos de árbol.
+   * Se llama al colocar cada grupo, porque las farolas están desde el principio pero los árboles
+   * llegan por red y pueden aparecer más tarde.
+   */
+  private refreshCrowdObstacles(): void {
+    this.crowd?.setObstacles([
+      ...this.lampSpots.map((spot) => ({ x: spot.x, z: spot.z, radius: 0.2 })),
+      ...this.treeBounds.map((tree) => ({ x: tree.x, z: tree.z, radius: tree.radius })),
+    ]);
+  }
+
+  /**
    * Carga el modelo de árbol y planta las copias instanciadas. Si el GLB no se puede cargar
    * (por ejemplo, sin red), la ciudad sigue funcionando sin vegetación.
    */
@@ -691,7 +724,8 @@ export class World {
       const template = await loadTreeTemplate();
       if (this.treesDisposed) return;
       const spots = planTreeSpots({
-        blocked: [...this.buildingBounds, ...this.solidBounds],
+        // Las farolas también bloquean: sin esto, 40 de las 120 farolas salían dentro de un árbol.
+        blocked: [...this.buildingBounds, ...this.solidBounds, ...lampFootprints()],
         driftContains: (x, z, radius) => this.driftTrack.contains(x, z, radius),
       });
       this.treeBounds.length = 0;
@@ -702,6 +736,9 @@ export class World {
           radius: treeTrunkRadius(spot, template),
         });
       }
+      // Los árboles llegan por red después que la multitud: cuando están, se le pasan como
+      // obstáculos para que los peatones los rodeen en vez de pasar por dentro del tronco.
+      this.refreshCrowdObstacles();
       this.plantedTrees = plantTrees(this.worldRoot, template, spots);
       this.plantedTrees.update(this.follow);
     } catch (error) {
@@ -724,19 +761,16 @@ export class World {
      * cada 28): la calle tiene que verse iluminada de forma continua, sin tramos negros entre
      * farola y farola.
      */
-    const lampSpots: Array<{ x: number; z: number; yaw: number }> = [];
-    const spacing = 18;
-    for (const road of ROAD_POSITIONS) {
-      for (let position = -90; position <= 90; position += spacing) {
-        if (nearRoundabout(position, road, 11)) continue;
-        if (ROAD_POSITIONS.some((cross) => Math.abs(position - cross) < BUILD_LINE + 0.9)) continue;
-        // Los dos lados de la calle, con el brazo metido hacia la calzada.
-        lampSpots.push({ x: position, z: road - SIDEWALK_LANE, yaw: 0 });
-        lampSpots.push({ x: position, z: road + SIDEWALK_LANE, yaw: Math.PI });
-        lampSpots.push({ x: road - SIDEWALK_LANE, z: position, yaw: -Math.PI / 2 });
-        lampSpots.push({ x: road + SIDEWALK_LANE, z: position, yaw: Math.PI / 2 });
-      }
+    const lampSpots = planLampSpots();
+    this.lampSpots = lampSpots.map((spot) => ({ x: spot.x, z: spot.z }));
+    this.lampGrid.clear();
+    for (const lamp of this.lampSpots) {
+      const cell = `${Math.floor(lamp.x / LAMP_CELL)},${Math.floor(lamp.z / LAMP_CELL)}`;
+      const bucket = this.lampGrid.get(cell);
+      if (bucket) bucket.push(lamp);
+      else this.lampGrid.set(cell, [lamp]);
     }
+    this.refreshCrowdObstacles();
     const poleMaterial = standard(0x39413f, 0.58);
     const MAST = 5.2;
     const poles = new THREE.InstancedMesh(
@@ -814,7 +848,6 @@ export class World {
         transparent: true,
         depthWrite: false,
         blending: THREE.AdditiveBlending,
-        opacity: 0,
       }),
       lampSpots.length,
     );
@@ -964,7 +997,13 @@ export class World {
     const hour = this.clockLabel.hours;
     const hasMoon = hour >= 23 || hour < 5;
     const moonlight = hasMoon ? 1 : 0;
-    this.moonlight = this.moonlight + (moonlight - this.moonlight) * Math.min(1, delta * 0.6);
+    // El suavizado es para que el cambio de luz no dé un salto al ver la escena. Pero con el reloj
+    // acelerado (hasta 360×) el reloj pasa de hora más rápido que este filtro, y la luna se
+    // encendía con retraso. Si la diferencia es grande (o el salto de tiempo es brutal), se aplica
+    // de golpe: es lo que corresponde, porque el jugador ha saltado a otra hora.
+    const jump = Math.abs(moonlight - this.moonlight);
+    const smoothing = jump > 0.6 || delta * this.timeScale > 120 ? 1 : Math.min(1, delta * 0.6);
+    this.moonlight = this.moonlight + (moonlight - this.moonlight) * smoothing;
     const moonBoost = 1 + this.moonlight * 0.45;
     this.ambient.intensity = (0.3 + daylight * 0.82) * brightness * moonBoost;
     this.ambient.color.setHex(hasMoon ? 0xb9c9e8 : 0xd5e4df);
@@ -982,7 +1021,10 @@ export class World {
     }
     // Anochecer: las ventanas y farolas se encienden de forma gradual.
     this.nightness = THREE.MathUtils.clamp(1 - daylight * 1.6, 0, 1);
-    this.facadeDetails?.update(this.nightness * (this.weather === 'rain' ? 1.15 : 1));
+    this.facadeDetails?.update(
+      this.nightness * (this.weather === 'rain' ? 1.15 : 1),
+      this.settings.brightness,
+    );
     this.signals.update(delta, this.nightness, brightness);
     if (this.lampMaterial) {
       this.lampMaterial.emissiveIntensity = THREE.MathUtils.clamp(
@@ -1000,12 +1042,11 @@ export class World {
     this.streetLight.target.position.copy(this.follow);
     // Charcos de luz de las farolas: aparecen al encenderse las lentes, y nunca ciegan de día.
     if (this.lampGlowMaterial) {
-      this.lampGlowMaterial.opacity = THREE.MathUtils.clamp(
-        this.nightness * 0.85 * brightness,
-        0,
-        0.95,
-      );
-      this.lampGlowMaterial.color.setHex(0xffb86a);
+      // En blending aditivo `opacity` no modula nada: lo que suma es el color. Se escala el ámbar
+      // por la noche y el brillo, así que de día el charco no existe (antes se dibujaba siempre,
+      // también a mediodía, porque la opacidad no tenía efecto).
+      const glow = THREE.MathUtils.clamp(this.nightness * 0.85 * brightness, 0, 1.1);
+      this.lampGlowMaterial.color.setRGB(1 * glow, 0.72 * glow, 0.42 * glow);
     }
     // Cielo de 360º: 25 panorámicas repartidas en el día. El brillo solo baja hasta el 68 %
     // (las imágenes 11–15 ya son nocturnas), así que el fondo nunca se ve negro.
@@ -1128,3 +1169,6 @@ function radialTexture(size = 64, power = 2.2): THREE.DataTexture {
   texture.needsUpdate = true;
   return texture;
 }
+
+/** Lado de la celda de la rejilla con la que se buscan farolas cercanas. */
+const LAMP_CELL = 8;

@@ -25,6 +25,20 @@ const CROSSWALK_PENALTY = 70;
 /** Cada cuánto, como mucho, se replantea el rumbo para apartarse de otro peatón. */
 const AVOID_SECONDS = 0.9;
 
+/** Un obstáculo de la acera (farola, árbol) que los peatones no deben atravesar. */
+export interface CrowdObstacle {
+  x: number;
+  z: number;
+  radius: number;
+}
+
+/** Lado de la celda de la rejilla de obstáculos de la acera. */
+const OBSTACLE_CELL = 6;
+/** Cuánto se aparta un peatón para dejar pasar al jugador cuando se le acerca. */
+const YIELD_DISTANCE = 1.9;
+/** Tiempo que tarda en rendirse y esquivarlo de verdad si el jugador insiste. */
+const YIELD_PATIENCE = 1.6;
+
 interface PedestrianAgent {
   x: number;
   z: number;
@@ -33,6 +47,8 @@ interface PedestrianAgent {
   /** Posición dentro de la ruta. */
   step: number;
   speed: number;
+  /** Velocidad de paseo, sin el pico de la huida: se usa para volver a su ritmo. */
+  baseSpeed: number;
   phase: number;
   clothing: number;
   trousers: number;
@@ -49,6 +65,15 @@ interface PedestrianAgent {
   avoidTimer: number;
   /** Mientras el reloj no llegue aquí, huye del jugador (le han asustado). */
   fleeUntil: number;
+  /** De dónde viene el susto, para huir hacia el lado contrario. */
+  fleeFromX: number;
+  fleeFromZ: number;
+  /** Segundos que lleva el jugador pegado sin dejarlo avanzar. */
+  blockTimer: number;
+  /** Enfriamiento del atropello: cuánto tarda en contar otro toque del jugador. */
+  hitCooldown: number;
+  /** Mientras el reloj no llegue aquí, rodea al jugador en vez de esperar. */
+  slipUntil: number;
 }
 
 /** Nombre de las piezas del LOD de multitud, en el orden que escribe `build-character-mesh.mjs`. */
@@ -157,6 +182,56 @@ export class CrowdSystem {
     }
   }
 
+  /**
+   * Fija los obstáculos de las aceras (farolas y troncos de árbol). Se llama al arrancar y cuando
+   * terminan de planificarse los árboles, que llegan por red.
+   */
+  setObstacles(obstacles: CrowdObstacle[]): void {
+    this.obstacleGrid = new Map();
+    for (const obstacle of obstacles) {
+      const cell = `${Math.floor(obstacle.x / OBSTACLE_CELL)},${Math.floor(obstacle.z / OBSTACLE_CELL)}`;
+      const bucket = this.obstacleGrid.get(cell);
+      if (bucket) bucket.push(obstacle);
+      else this.obstacleGrid.set(cell, [obstacle]);
+    }
+  }
+
+  /**
+   * Empuja al peatón fuera de las farolas y los troncos que tenga al alcance. Se trabaja celda a
+   * celda sin montar una lista con todos los obstáculos cercanos: eso creaba un array por peatón y
+   * fotograma, y en un móvil la basura del recolector se nota.
+   */
+  private pushOutOfObstacles(
+    step: { x: number; z: number },
+    targetX: number,
+    targetZ: number,
+  ): void {
+    let stepX = targetX;
+    let stepZ = targetZ;
+    if (this.obstacleGrid.size === 0) return;
+    const cellX = Math.floor(stepX / OBSTACLE_CELL);
+    const cellZ = Math.floor(stepZ / OBSTACLE_CELL);
+    for (let dx = -1; dx <= 1; dx += 1) {
+      for (let dz = -1; dz <= 1; dz += 1) {
+        const bucket = this.obstacleGrid.get(`${cellX + dx},${cellZ + dz}`);
+        if (!bucket) continue;
+        for (let index = 0; index < bucket.length; index += 1) {
+          const obstacle = bucket[index];
+          const gapX = stepX - obstacle.x;
+          const gapZ = stepZ - obstacle.z;
+          const gap = Math.hypot(gapX, gapZ);
+          const clearance = obstacle.radius + 0.32;
+          if (gap >= clearance || gap < 0.001) continue;
+          const push = (clearance - gap) * 0.9;
+          stepX += (gapX / gap) * push;
+          stepZ += (gapZ / gap) * push;
+        }
+      }
+    }
+    step.x = stepX;
+    step.z = stepZ;
+  }
+
   /** El mundo avisa aquí de cada atropello mortal (para la puntuación). */
   setOnPedestrianKilled(callback: (() => void) | null): void {
     this.onPedestrianKilled = callback;
@@ -186,9 +261,22 @@ export class CrowdSystem {
     // ruta desde donde está, sale corriendo en dirección contraria, que es lo que se espera.
     nearest.path = [];
     nearest.step = 0;
-    nearest.speed = Math.min(1.8, nearest.speed + 0.4);
+    // El pico de la huida no se acumula: se mide desde su paso normal, y al acabar vuelve a él.
+    nearest.speed = Math.min(2.2, nearest.baseSpeed + 0.7);
     nearest.fleeUntil = this.clock + 6;
+    // Se guarda de dónde viene el susto: `repath` elegirá un destino **al otro lado** del mapa.
+    nearest.fleeFromX = x;
+    nearest.fleeFromZ = z;
     return true;
+  }
+
+  /**
+   * ¿Hay un peatón pisando al jugador? Se usa para no dejarlo atrapado entre dos: si ya está
+   * encima de uno, se le permite moverse para salir, aunque su destino quede ocupado.
+   */
+  underfoot(radius: number): boolean {
+    if (!this.playerPosition) return false;
+    return this.collides(this.playerPosition.x, this.playerPosition.z, radius);
   }
 
   collides(x: number, z: number, radius: number): boolean {
@@ -204,6 +292,7 @@ export class CrowdSystem {
   ): void {
     void canMoveTo;
     this.clock += delta;
+    this.playerPosition = player ? { x: player.x, z: player.z } : null;
     const colliderRadius = player?.radius ?? 0.55;
     for (let index = 0; index < this.activeCount; index += 1) {
       const agent = this.agents[index];
@@ -216,6 +305,7 @@ export class CrowdSystem {
         !!player && Math.hypot(agent.x - player.x, agent.z - player.z) < colliderRadius + 0.35;
 
       if (isColliding) {
+        agent.hitCooldown = 0.45;
         if (!agent.squashed) {
           agent.squashed = true;
           agent.squashCount += 1;
@@ -229,7 +319,11 @@ export class CrowdSystem {
         }
         agent.squashFactor = Math.min(1, agent.squashFactor + delta * 14);
       } else {
-        agent.squashed = false;
+        // Se cuenta como "ya no está aplastado" solo cuando el jugador lleva un rato sin tocarlo:
+        // con un margen corto, un coche que pasa por encima contaba un solo toque aunque lo
+        // hubiera pillado tres veces seguidas.
+        agent.hitCooldown = Math.max(0, (agent.hitCooldown ?? 0) - delta);
+        if (agent.hitCooldown <= 0) agent.squashed = false;
         agent.squashFactor = Math.max(0, agent.squashFactor - delta * 8);
       }
 
@@ -275,10 +369,60 @@ export class CrowdSystem {
         moveZ /= length;
       }
 
+      /**
+       * El jugador está delante: el peatón se aparta a un lado para dejarle pasar, en vez de
+       * seguir de frente y chocar (que es lo que hacía, y con el jugador bloqueado por los
+       * peatones se quedaban los dos trabados como dos coches de choque).
+       *
+       * Si el jugador insiste durante más de un segundo y medio sin moverse, el peatón se rinde y
+       * le rodea: nadie se queda atascado en una acera por un peatón que no se aparta.
+       */
+      const playerDistance = player ? Math.hypot(agent.x - player.x, agent.z - player.z) : 99;
+      let towardsPlayerX = 0;
+      let towardsPlayerZ = 0;
+      if (player && playerDistance < YIELD_DISTANCE) {
+        agent.blockTimer += delta;
+        towardsPlayerX = (player.x - agent.x) / (playerDistance || 1);
+        towardsPlayerZ = (player.z - agent.z) / (playerDistance || 1);
+        const approaching = agent.headingX * towardsPlayerX + agent.headingZ * towardsPlayerZ;
+        // Se aparta hacia el lado contrario al jugador (perpendicular a la marcha).
+        agent.avoidX = -towardsPlayerZ;
+        agent.avoidZ = towardsPlayerX;
+        agent.avoidTimer = AVOID_SECONDS;
+        // Rodear al jugador es el último recurso y solo para no quedarse trabado: si se rindiera
+        // siempre, el peatón esquivaría al coche que lo va a atropellar y no habría atropellos
+        // (era el fallo: el muñeco se escabullía justo antes del golpe).
+        if (agent.blockTimer > YIELD_PATIENCE && approaching > 0.3) {
+          agent.slipUntil = this.clock + 1.2;
+          agent.blockTimer = 0;
+        }
+      } else {
+        agent.blockTimer = Math.max(0, agent.blockTimer - delta * 1.5);
+      }
+
       const fleeing = this.clock < agent.fleeUntil;
+      // Se le pasa el susto: recupera su paso de paseo (sin bajar de su velocidad base).
+      if (!fleeing && agent.speed > agent.baseSpeed) {
+        agent.speed = Math.max(agent.baseSpeed, agent.speed - delta * 0.6);
+      }
       const step = agent.speed * (fleeing ? 1.7 : 1) * delta;
       let nextX = agent.x + moveX * step;
       let nextZ = agent.z + moveZ * step;
+      // Rodea el mobiliario de la acera: si el paso siguiente cae dentro de una farola o de un
+      // tronco, se aparta hacia un lado. Es un empuje suave, no un choque, para que la marcha
+      // siga viéndose natural y nadie se quede clavado contra un poste.
+      this.pushed.x = nextX;
+      this.pushed.z = nextZ;
+      this.pushOutOfObstacles(this.pushed, nextX, nextZ);
+      nextX = this.pushed.x;
+      nextZ = this.pushed.z;
+
+      // Si se ha rendido a rodear al jugador, se le deja acercarse: si no, seguiría apartándose
+      // en el sitio y el atasco no se resolvería nunca.
+      if (this.clock < agent.slipUntil && player && playerDistance < YIELD_DISTANCE) {
+        nextX = agent.x + (agent.headingX * 0.9 + -towardsPlayerZ * 0.45) * step;
+        nextZ = agent.z + (agent.headingZ * 0.9 + towardsPlayerX * 0.45) * step;
+      }
       // Regla dura: fuera de un paso de cebra, el peatón no puede pisar la calzada. Si el desvío
       // lo saca, se vuelve a la línea del tramo. Es lo que garantiza el requisito del juego: los
       // peatones se ven por la acera y solo pisan asfalto donde está pintada la banda.
@@ -344,6 +488,18 @@ export class CrowdSystem {
   private sweep = 0;
   /** Callback de atropello, fijado por `world` en el constructor. */
   private onPedestrianKilled: (() => void) | null = null;
+  /** Última posición del jugador: se guarda para saber si un peatón le está pisando. */
+  private playerPosition: { x: number; z: number } | null = null;
+  /**
+   * Farolas y árboles de las aceras. Los peatones los rodean: sin esto, van pegados a la línea
+   * de la acera y los atraviesan, porque están plantados justo en esa línea.
+   *
+   * Se guardan en una rejilla de 6 m para no recorrer los ~300 obstáculos de cada peatón en cada
+   * fotograma: solo se miran los de su celda y las vecinas.
+   */
+  private obstacleGrid = new Map<string, CrowdObstacle[]>();
+  /** Vector reutilizado para el empuje de obstáculos (no se crea uno por peatón y fotograma). */
+  private readonly pushed = { x: 0, z: 0 };
 
   /**
    * Calcula una ruta nueva para el agente desde su nodo actual hasta un destino elegido al azar.
@@ -352,20 +508,35 @@ export class CrowdSystem {
    */
   private repath(agent: PedestrianAgent): void {
     const start = this.graph.nearest(agent.x, agent.z);
+    const startNode = this.graph.nodes[start];
     let best: number[] | null = null;
+    const fleeing = this.clock < agent.fleeUntil;
     // Se prueban varios destinos al azar y se queda con la ruta más larga que encuentre.
     for (let attempt = 0; attempt < 6; attempt += 1) {
       const goal = Math.floor(Math.random() * this.graph.nodes.length);
+      // El destino no puede ser el nodo en el que ya está: una ruta de un solo punto lo dejaría
+      // girando en el sitio sin avanzar (y repitiendo el cálculo en cada fotograma).
+      if (goal === start) continue;
       const goalNode = this.graph.nodes[goal];
       if (Math.hypot(goalNode.x - agent.x, goalNode.z - agent.z) < 45) continue;
+      // Huyendo: el destino tiene que estar más lejos del susto que el propio peatón, o volvería
+      // a pasar por delante del jugador que lo ha espantado.
+      if (
+        fleeing &&
+        Math.hypot(goalNode.x - agent.fleeFromX, goalNode.z - agent.fleeFromZ) <
+          Math.hypot(agent.x - agent.fleeFromX, agent.z - agent.fleeFromZ) + 20
+      ) {
+        continue;
+      }
       const path = this.findPath(start, goal);
-      if (!path) continue;
+      // Una ruta de menos de dos nodos no lleva a ninguna parte.
+      if (!path || path.length < 2) continue;
       if (!best || path.length > best.length) best = path;
       if (best.length > 6) break;
     }
     if (!best) {
       // Sin destino lejano (por ejemplo, en una esquina aislada), se va al nodo de al lado.
-      const neighbours = this.graph.nodes[start].links;
+      const neighbours = startNode.links;
       const pick = neighbours[Math.floor(Math.random() * neighbours.length)];
       best = pick ? [start, pick.to] : [start];
     }
@@ -502,6 +673,7 @@ export class CrowdSystem {
           path: [],
           step: 0,
           speed: 1.3 + (index % 4) * 0.12,
+          baseSpeed: 1.3 + (index % 4) * 0.12,
           phase: index * 0.65,
           clothing: clothes[index % clothes.length],
           trousers: trousers[index % trousers.length],
@@ -515,6 +687,11 @@ export class CrowdSystem {
           avoidZ: 0,
           avoidTimer: 0,
           fleeUntil: 0,
+          blockTimer: 0,
+          hitCooldown: 0,
+          slipUntil: 0,
+          fleeFromX: 0,
+          fleeFromZ: 0,
         });
       }
     }
