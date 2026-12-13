@@ -2,6 +2,9 @@ import * as THREE from 'three';
 import concreteTextureUrl from '../assets/texturas/Concrete/PTP-Concrete_03-512x512.png';
 import pavingTextureUrl from '../assets/texturas/Floor/PTP-Floor_04-512x512.png';
 import brickTextureUrl from '../assets/texturas/Bricks/Bricks_06-512x512.png';
+import grassTextureUrl from '../assets/texturas/Grass/Grass_07-512x512.png';
+import foliageTextureUrl from '../assets/texturas/Foliage/PTP-Foliage_04-512x512.png';
+import stoneTextureUrl from '../assets/texturas/Stone/PTP-Stone_03-512x512.png';
 
 export type TextureQuality = 'low' | 'high';
 
@@ -194,6 +197,44 @@ export function makeSidewalkTexture(quality: TextureQuality): THREE.CanvasTextur
   return texture;
 }
 
+export function makeWaterTexture(): THREE.CanvasTexture {
+  const texture = canvasTexture(128, 128, (context, width, height) => {
+    context.fillStyle = '#347d88';
+    context.fillRect(0, 0, width, height);
+    for (let row = 0; row < 18; row += 1) {
+      const y = row * 8 + 3;
+      context.strokeStyle = `rgba(190,225,218,${0.12 + (row % 3) * 0.05})`;
+      context.lineWidth = 1.5;
+      context.beginPath();
+      context.moveTo(0, y);
+      for (let x = 0; x <= width; x += 12) context.lineTo(x, y + Math.sin(x * 0.09 + row) * 2);
+      context.stroke();
+    }
+  });
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  texture.repeat.set(2, 2);
+  return texture;
+}
+
+export function makeStoneTexture(): THREE.CanvasTexture {
+  const texture = canvasTexture(128, 128, (context, width, height) => {
+    context.fillStyle = '#8b887e';
+    context.fillRect(0, 0, width, height);
+  });
+  overlayTexture(texture, stoneTextureUrl, 0.58);
+  return texture;
+}
+
+export function makeFoliageTexture(): THREE.CanvasTexture {
+  const texture = canvasTexture(128, 128, (context, width, height) => {
+    context.fillStyle = '#3f6b3a';
+    context.fillRect(0, 0, width, height);
+  });
+  overlayTexture(texture, foliageTextureUrl, 0.72);
+  texture.repeat.set(2, 1);
+  return texture;
+}
+
 export function makeGroundTexture(quality: TextureQuality): THREE.CanvasTexture {
   const size = quality === 'high' ? 256 : 96;
   const texture = canvasTexture(size, size, (context, width, height) => {
@@ -209,6 +250,7 @@ export function makeGroundTexture(quality: TextureQuality): THREE.CanvasTexture 
     }
   });
   texture.repeat.set(28, 28);
+  overlayTexture(texture, grassTextureUrl, 0.34);
   return texture;
 }
 

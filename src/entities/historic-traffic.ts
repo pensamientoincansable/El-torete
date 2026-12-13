@@ -110,22 +110,7 @@ export class HistoricTrafficSystem {
       const loop = [...forward, ...forward.slice(1, -1).reverse(), forward[0]];
       return { id: route.id, points: detourRoundabouts(loop) };
     });
-    const fleet = [
-      VEHICLES[0],
-      VEHICLES[1],
-      VEHICLES[8],
-      VEHICLES[6],
-      VEHICLES[2],
-      VEHICLES[7],
-      VEHICLES[9],
-      VEHICLES[4],
-      VEHICLES[3],
-      VEHICLES[5],
-      VEHICLES[2],
-      VEHICLES[8],
-      VEHICLES[1],
-      VEHICLES[0],
-    ];
+    const fleet = Array.from({ length: 14 }, (_, index) => VEHICLES[index % VEHICLES.length]);
     fleet.forEach((definition, index) => {
       const lane = routes[index % routes.length];
       const group = createTrafficCar(definition);

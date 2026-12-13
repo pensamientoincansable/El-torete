@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { makeFoliageTexture, makeStoneTexture, makeWaterTexture } from '../core/procedural-textures';
 import { RING, ROUNDABOUTS, type RoundaboutDefinition } from './city-layout';
 import { createOrganicCrownGeometry } from './world-geometry';
 
@@ -16,12 +17,19 @@ export function roundaboutMaterials(base: {
   asphalt: THREE.Material;
   stone: THREE.Material;
 }): RoundaboutMaterials {
+  const stone = base.stone.clone() as THREE.MeshStandardMaterial;
+  stone.map = makeStoneTexture();
+  stone.needsUpdate = true;
   return {
     asphalt: base.asphalt,
-    curb: base.stone,
+    curb: stone,
     grass: new THREE.MeshStandardMaterial({ color: 0x5b7b48, roughness: 0.95 }),
-    stone: base.stone,
-    foliage: new THREE.MeshStandardMaterial({ color: 0x3f6b3a, roughness: 0.96 }),
+    stone,
+    foliage: new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: makeFoliageTexture(),
+      roughness: 0.96,
+    }),
   };
 }
 
@@ -121,8 +129,9 @@ function buildFountain(group: THREE.Group, materials: RoundaboutMaterials): void
   const water = new THREE.Mesh(
     new THREE.CylinderGeometry(1.55, 1.55, 0.05, 32),
     new THREE.MeshPhysicalMaterial({
-      color: 0x3f8e96,
-      roughness: 0.08,
+      color: 0xffffff,
+      map: makeWaterTexture(),
+      roughness: 0.18,
       metalness: 0.1,
       clearcoat: 1,
       transparent: true,
