@@ -28,7 +28,7 @@ import { buildRoundabouts, roundaboutMaterials } from './roundabouts';
 import { buildHistoricStreetSurfaces } from './street-geometry';
 import { buildParkingLots } from './parking-lots';
 import { buildBuildingDetails, type BuildingDetails } from './facades';
-import { ROUNDABOUT_BLOCK, ROUNDABOUTS, RING, nearRoundabout } from './city-layout';
+import { ROUNDABOUT_BLOCK, ROUNDABOUTS, RING, SIGNAL_INTERSECTIONS, nearRoundabout } from './city-layout';
 import { ExhaustSmokeSystem, type ExhaustEmitterState } from '../entities/exhaust-smoke';
 import { createTrafficCar } from '../entities/vehicle';
 import { DriftTrack, buildDriftTrack, buildEastFence } from './drift-track';
@@ -590,7 +590,11 @@ export class World {
     for (let from = 0; from < walkGraph.nodes.length; from += 1) {
       const start = walkGraph.nodes[from];
       for (const link of start.links) {
-        if (!link.crosswalk || from >= link.to) continue;
+        if (!link.crosswalk || from >= link.to || !link.crossing) continue;
+        // Cebra solo en intersecciones semaforizadas (las glorietas y calles secundarias quedan
+        // limpias); routing conserva los cruces peatonales lógicos aunque no tengan pintura.
+        const crossing = link.crossing;
+        if (!SIGNAL_INTERSECTIONS.some((signal) => Math.hypot(signal.x - crossing.x, signal.z - crossing.z) < 8)) continue;
         const end = walkGraph.nodes[link.to];
         const dx = end.x - start.x;
         const dz = end.z - start.z;

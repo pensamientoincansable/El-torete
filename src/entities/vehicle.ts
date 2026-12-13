@@ -108,7 +108,7 @@ export class VehicleEntity {
             const size = bounds.getSize(new THREE.Vector3());
             const seatY = bounds.min.y + size.y * (this.definition.bodyStyle === 'motorcycle' ? 0.44 : 0.34);
             const seatX = this.definition.bodyStyle === 'motorcycle' ? 0 : -this.definition.width * 0.17;
-            const seatZ = this.definition.bodyStyle === 'motorcycle' ? -0.18 : 0.05;
+            const seatZ = this.definition.bodyStyle === 'motorcycle' ? 0.1 : 0.05;
             this.driverRig.root.position.set(seatX, seatY, seatZ);
             this.driverRig.root.rotation.y = Math.PI; // frente del pasajero hacia el morro (-Z).
             // El ancla de la animación está en la cadera; la cadera se apoya en el sillín, no los

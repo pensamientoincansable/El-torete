@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import polygonClipping, { type Polygon } from 'polygon-clipping';
+import { ROUNDABOUTS } from './city-layout';
 import { MADRID_STREETS, streetJunction } from '../data/madrid-street-plan';
 
 export interface StreetSurfaceOptions {
@@ -99,7 +100,19 @@ export function buildHistoricStreetSurfaces(options: StreetSurfaceOptions): THRE
   // recortados, no varias losas coplanares superpuestas.
   if (sidewalkPolygons.length) {
     const [firstPolygon, ...remainingPolygons] = sidewalkPolygons;
-    const merged = polygonClipping.union(firstPolygon, ...remainingPolygons);
+    const unioned = polygonClipping.union(firstPolygon, ...remainingPolygons);
+    // Las aceras de cada vial no deben cubrir el anillo ni su bordillo. Se recorta un disco
+    // completo alrededor de cada glorieta antes de triangular las superficies.
+    const roundaboutMasks: Polygon[] = ROUNDABOUTS.map((roundabout) => {
+      const ring: Array<[number, number]> = [];
+      for (let i = 0; i < 48; i += 1) {
+        const angle = (i / 48) * Math.PI * 2;
+        ring.push([roundabout.x + Math.cos(angle) * 8.45, roundabout.z + Math.sin(angle) * 8.45]);
+      }
+      ring.push([...ring[0]] as [number, number]);
+      return [ring];
+    });
+    const merged = polygonClipping.difference(unioned, ...roundaboutMasks);
     for (const polygon of merged) {
       const outer = polygon[0];
       const shape = new THREE.Shape(outer.slice(0, -1).map(([x, z]) => new THREE.Vector2(x, z)));

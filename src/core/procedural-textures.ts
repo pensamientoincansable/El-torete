@@ -4,7 +4,7 @@ import pavingTextureUrl from '../assets/texturas/Floor/PTP-Floor_04-512x512.png'
 import brickTextureUrl from '../assets/texturas/Bricks/Bricks_06-512x512.png';
 import grassTextureUrl from '../assets/texturas/Grass/Grass_07-512x512.png';
 import foliageTextureUrl from '../assets/texturas/Foliage/PTP-Foliage_04-512x512.png';
-import stoneTextureUrl from '../assets/texturas/Stone/PTP-Stone_03-512x512.png';
+import stoneTextureUrl from '../assets/texturas/Stone/PTP-Stone_01-512x512.png';
 
 export type TextureQuality = 'low' | 'high';
 
