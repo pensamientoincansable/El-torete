@@ -12,6 +12,7 @@
  */
 
 import { ROAD_HALF, ROAD_POSITIONS } from './city-layout';
+import { MADRID_STREETS, isMadridRoad, streetJunction } from '../data/madrid-street-plan';
 
 /** Distancia del eje de una calle al límite de edificación (calzada + acera). */
 export const BUILD_LINE = 7.15;
@@ -144,22 +145,53 @@ export function exteriorRects(): Array<{ side: 'N' | 'S' | 'W'; rect: Rect }> {
 
 /** Cruces de calle: cualquier punto dentro de la calzada o de la acera de una calle. */
 export function inRoadCorridor(x: number, z: number, margin = 0): boolean {
-  const limit = BUILD_LINE + margin;
-  return (
-    ROAD_POSITIONS.some((road) => Math.abs(x - road) < limit) ||
-    ROAD_POSITIONS.some((road) => Math.abs(z - road) < limit)
-  );
+  // Incluye la acera además del asfalto para que parcelas y mobiliario respeten la línea de calle.
+  return isMadridRoad(x, z, BUILD_LINE - ROAD_HALF + margin);
 }
 
-/** Comprueba que un rectángulo no toca la calzada ni la acera de ninguna calle. */
+function segmentIntersectsRect(
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  rect: Rect,
+): boolean {
+  const dx = bx - ax;
+  const dz = bz - az;
+  let lower = 0;
+  let upper = 1;
+  const p = [-dx, dx, -dz, dz];
+  const q = [ax - rect.x0, rect.x1 - ax, az - rect.z0, rect.z1 - az];
+  for (let index = 0; index < 4; index += 1) {
+    if (Math.abs(p[index]) < 1e-9) {
+      if (q[index] < 0) return false;
+      continue;
+    }
+    const ratio = q[index] / p[index];
+    if (p[index] < 0) lower = Math.max(lower, ratio);
+    else upper = Math.min(upper, ratio);
+    if (lower > upper) return false;
+  }
+  return true;
+}
+
+/** Comprueba que una parcela deja libre calzada, bordillo y acera del trazado vectorial. */
 export function rectClearOfRoads(rect: Rect): boolean {
-  const clearX = ROAD_POSITIONS.every(
-    (road) => road + BUILD_LINE <= rect.x0 || road - BUILD_LINE >= rect.x1,
-  );
-  const clearZ = ROAD_POSITIONS.every(
-    (road) => road + BUILD_LINE <= rect.z0 || road - BUILD_LINE >= rect.z1,
-  );
-  return clearX && clearZ;
+  return MADRID_STREETS.every((route) => {
+    const clearance = route.width / 2 + SIDEWALK_WIDTH;
+    const expanded = {
+      x0: rect.x0 - clearance,
+      x1: rect.x1 + clearance,
+      z0: rect.z0 - clearance,
+      z1: rect.z1 + clearance,
+    };
+    for (let index = 1; index < route.points.length; index += 1) {
+      const a = streetJunction(route.points[index - 1]);
+      const b = streetJunction(route.points[index]);
+      if (segmentIntersectsRect(a.x, a.z, b.x, b.z, expanded)) return false;
+    }
+    return true;
+  });
 }
 
 /** Pieza horizontal del trazado de aceras: rectángulo en planta con su altura y grosor. */
@@ -554,13 +586,53 @@ export function fillerBuildings(): BuildingRecord[] {
     }
     const width = 8.6 + random() * 0.8;
     const depth = 8.6 + random() * 0.8;
+    const candidateRect = {
+      x0: lot.x - width / 2,
+      x1: lot.x + width / 2,
+      z0: lot.z - depth / 2,
+      z1: lot.z + depth / 2,
+    };
+    if (!rectClearOfRoads(candidateRect)) continue;
     records.push({
       x: lot.x,
       z: lot.z,
       width,
       depth,
-      // Plantas de 2,9 m: de tres a seis alturas (9 a 15 m), como las manzanas del barrio.
       height: 8.7 + Math.floor(random() * 4) * 2.9,
+      color: records.length % 7,
+    });
+  }
+
+  // Viviendas de las afueras: parcelas sencillas y separadas en los bordes del mapa,
+  // fuera de las calles del casco y del circuito de derrape.
+  const outerHomes = [-60, -40, -20, 0, 20, 40, 60].flatMap((along) => [
+    { x: along, z: -96 },
+    { x: along, z: 96 },
+    { x: -96, z: along },
+    { x: 96, z: along },
+  ]);
+  for (const home of outerHomes) {
+    const width = 8.8;
+    const depth = 8.8;
+    const footprint = {
+      x0: home.x - width / 2,
+      x1: home.x + width / 2,
+      z0: home.z - depth / 2,
+      z1: home.z + depth / 2,
+    };
+    if (!rectClearOfRoads(footprint)) continue;
+    const overlaps = records.some(
+      (record) =>
+        Math.abs(record.x - home.x) < (record.width + width) / 2 &&
+        Math.abs(record.z - home.z) < (record.depth + depth) / 2,
+    );
+    if (overlaps) continue;
+    records.push({
+      x: home.x,
+      z: home.z,
+      width,
+      depth,
+      height: 8.7 + Math.floor(random() * 3) * 2.9,
       color: records.length % 7,
     });
   }

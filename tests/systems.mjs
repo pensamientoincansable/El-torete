@@ -64,6 +64,7 @@ const result = await build({
         SIDEWALK_REACH,
         SIDEWALK_WIDTH,
         fillerBuildings,
+        rectClearOfRoads,
       } from './src/scenes/city-plan.ts';
       export {
         CHARACTER_HEIGHT,
@@ -149,6 +150,7 @@ const {
   SIDEWALK_REACH,
   SIDEWALK_WIDTH,
   fillerBuildings,
+  rectClearOfRoads,
   CHARACTER_HEIGHT,
   MODEL_HEIGHT,
   acquireCharacterAssets,
@@ -210,10 +212,7 @@ const historicalSegmentCount = MADRID_STREETS.reduce(
 assert.equal(historicSurfaces.children.length, historicalSegmentCount * 5);
 assert.ok(historicSurfaces.children.every((mesh) => mesh.userData.streetSurface));
 const lampSpots = planLampSpots();
-assert.ok(
-  lampSpots.length >= 30,
-  'el plan vectorial debe mantener farolas en las calles',
-);
+assert.ok(lampSpots.length >= 30, 'el plan vectorial debe mantener farolas en las calles');
 assert.ok(
   lampSpots.every((spot) => !isMadridRoad(spot.x, spot.z)),
   'farola colocada sobre calzada',
@@ -610,6 +609,15 @@ for (const building of fillers) {
     `el edificio de ${building.height} m no llega ni a tres plantas`,
   );
   assert.ok(building.width < 9.5 && building.depth < 9.5, 'huella de edificio demasiado grande');
+  assert.ok(
+    rectClearOfRoads({
+      x0: building.x - building.width / 2,
+      x1: building.x + building.width / 2,
+      z0: building.z - building.depth / 2,
+      z1: building.z + building.depth / 2,
+    }),
+    `edificio de relleno invade una calle: ${building.x}, ${building.z}`,
+  );
 }
 
 // --- trazado de aceras: sin solapes, sin pisar la calzada y sin huecos -------------------
