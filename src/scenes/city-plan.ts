@@ -474,7 +474,9 @@ export function fillerBuildings(): BuildingRecord[] {
       random();
       continue;
     }
-    if (random() < 0.12) {
+    // El plano de 1985 era mucho más compacto: dejamos pocos solares vacíos y
+    // completamos las manzanas residenciales sin tocar los corredores de calle.
+    if (random() < 0.045) {
       random();
       continue;
     }

@@ -8,6 +8,7 @@ import {
   makeSidewalkTexture,
 } from '../core/procedural-textures';
 import { WORLD_MARKERS, type WorldMarkerDefinition } from '../data/missions';
+import { MADRID_LANDMARKS, type LandmarkDefinition } from '../data/landmarks';
 import { VEHICLES, type VehicleDefinition } from '../data/vehicles';
 import { CrowdSystem } from '../entities/crowd';
 import { buildSidewalkGraph } from '../entities/sidewalk-graph';
@@ -132,6 +133,7 @@ export class World {
   private readonly solidBounds: SolidBox[] = [];
   private readonly treeBounds: Array<{ x: number; z: number; radius: number }> = [];
   private readonly markerVisuals = new Map<string, MarkerVisual>();
+  private readonly landmarkSprites = new Map<string, THREE.Sprite>();
   private readonly policeCars: PoliceCar[] = [];
   private readonly rain: RainData;
   private readonly sun: THREE.DirectionalLight;
@@ -386,6 +388,15 @@ export class World {
     for (const marker of WORLD_MARKERS) {
       const distance = Math.hypot(marker.x - position.x, marker.z - position.z);
       if (!nearest || distance < nearest.distance) nearest = { marker, distance };
+    }
+    return nearest;
+  }
+
+  nearestLandmark(position: THREE.Vector3): { landmark: LandmarkDefinition; distance: number } | null {
+    let nearest: { landmark: LandmarkDefinition; distance: number } | null = null;
+    for (const landmark of MADRID_LANDMARKS) {
+      const distance = Math.hypot(landmark.x - position.x, landmark.z - position.z);
+      if (!nearest || distance < nearest.distance) nearest = { landmark, distance };
     }
     return nearest;
   }
@@ -921,6 +932,36 @@ export class World {
       root.add(beam, ring, inner);
       this.worldRoot.add(root);
       this.markerVisuals.set(definition.id, { definition, root, ring, beamMaterial });
+    }
+    for (const landmark of MADRID_LANDMARKS) {
+      // Headless layout tests provide only a small canvas shim, not the full DOM/SVG API.
+      if (typeof document.createElementNS !== 'function') continue;
+      const canvas = document.createElement('canvas');
+      canvas.width = 128;
+      canvas.height = 128;
+      const context = canvas.getContext('2d');
+      if (context) {
+        context.fillStyle = 'rgba(28, 32, 35, 0.92)';
+        context.beginPath();
+        context.arc(64, 64, 48, 0, Math.PI * 2);
+        context.fill();
+        context.strokeStyle = '#f2d49b';
+        context.lineWidth = 7;
+        context.stroke();
+        context.fillStyle = '#f2d49b';
+        context.font = 'bold 76px Georgia, serif';
+        context.textAlign = 'center';
+        context.textBaseline = 'middle';
+        context.fillText('i', 64, 63);
+      }
+      const texture = new THREE.CanvasTexture(canvas);
+      texture.colorSpace = THREE.SRGBColorSpace;
+      const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, depthTest: false }));
+      sprite.position.set(landmark.x, 3.4, landmark.z);
+      sprite.scale.set(1.7, 1.7, 1);
+      sprite.renderOrder = 10;
+      this.worldRoot.add(sprite);
+      this.landmarkSprites.set(landmark.id, sprite);
     }
     this.setActiveMarker(this.activeMarker);
   }
