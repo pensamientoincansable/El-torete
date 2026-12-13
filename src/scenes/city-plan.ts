@@ -530,7 +530,7 @@ export function isYardLot(lot: Lot): boolean {
   return lot.blockX === YARD_BLOCK.x && lot.blockZ === YARD_BLOCK.z;
 }
 
-/** Punto de servicio de un negocio: justo en la acera, delante de su puerta. */
+/** Punto de servicio de un negocio, en la acera de la fachada. */
 export function serviceFrontOf(business: BusinessDefinition): { x: number; z: number } {
   if (business.kind === 'yard') {
     // Puerta del recinto: borde oeste de la manzana, junto a la acera de la calle x = 36.
