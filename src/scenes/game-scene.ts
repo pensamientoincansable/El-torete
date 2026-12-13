@@ -971,6 +971,11 @@ export class GameScene {
       void this.persistQuick();
       return;
     }
+    const landmark = this.world.nearestLandmark?.(position) ?? null;
+    if (landmark && landmark.distance <= 2.8) {
+      this.hud.showToast(landmark.landmark.note, 5000);
+      return;
+    }
     const nearbyVehicle = this.nearestUsableVehicle(position, 'stolen');
     const nearest = this.world.nearestMarker(position);
     const markerInRange = nearest && nearest.distance <= nearest.marker.radius + 2;

@@ -1,4 +1,7 @@
 import * as THREE from 'three';
+import concreteTextureUrl from '../assets/texturas/Concrete/PTP-Concrete_03-512x512.png';
+import pavingTextureUrl from '../assets/texturas/Floor/PTP-Floor_04-512x512.png';
+import brickTextureUrl from '../assets/texturas/Bricks/Bricks_06-512x512.png';
 
 export type TextureQuality = 'low' | 'high';
 
@@ -11,6 +14,23 @@ function randomGenerator(seed: number): Random {
     value = (value * 16807) % 2147483647;
     return (value - 1) / 2147483646;
   };
+}
+
+function overlayTexture(texture: THREE.CanvasTexture, url: string, alpha: number): void {
+  // World/layout tests run against a minimal DOM shim; skip browser image loading there.
+  if (typeof document.createElementNS !== 'function') return;
+  new THREE.TextureLoader().load(url, (source) => {
+    const canvas = texture.image as HTMLCanvasElement;
+    const context = canvas.getContext('2d');
+    if (!context) return;
+    context.save();
+    context.globalAlpha = alpha;
+    context.globalCompositeOperation = 'multiply';
+    context.drawImage(source.image, 0, 0, canvas.width, canvas.height);
+    context.restore();
+    texture.needsUpdate = true;
+    source.dispose();
+  });
 }
 
 function canvasTexture(
@@ -49,7 +69,7 @@ const FACADES = [
 export function makeFacadeTexture(quality: TextureQuality, variant: number): THREE.CanvasTexture {
   const size = quality === 'high' ? 512 : 192;
   const palette = FACADES[Math.abs(variant) % FACADES.length];
-  return canvasTexture(size, size, (context, width, height) => {
+  const texture = canvasTexture(size, size, (context, width, height) => {
     const random = randomGenerator(85 + variant * 97);
     context.fillStyle = palette.base;
     context.fillRect(0, 0, width, height);
@@ -77,6 +97,9 @@ export function makeFacadeTexture(quality: TextureQuality, variant: number): THR
 
     // Las ventanas son geometría (scenes/facades.ts) y quedan alineadas con su hueco.
   });
+  // Ladrillo rojizo discreto en algunas fachadas, como edificios de barrio madrileño.
+  if (Math.abs(variant) % 3 === 0) overlayTexture(texture, brickTextureUrl, 0.16);
+  return texture;
 }
 
 export function makeAsphaltTexture(quality: TextureQuality, alongX: boolean): THREE.CanvasTexture {
@@ -123,6 +146,8 @@ export function makeAsphaltTexture(quality: TextureQuality, alongX: boolean): TH
     }
   });
   texture.repeat.set(alongX ? 20 : 2, alongX ? 2 : 20);
+  // Asfalto urbano gastado: el concreto aporta grano y parches discretos, no un patrón de losas.
+  overlayTexture(texture, concreteTextureUrl, 0.13);
   return texture;
 }
 
@@ -164,6 +189,8 @@ export function makeSidewalkTexture(quality: TextureQuality): THREE.CanvasTextur
   });
   // Una repetición por losa: la textura cubre la acera entera sin baldosas visibles.
   texture.repeat.set(6, 1);
+  // Losetas de acera sobrias, propias de una calle residencial de los ochenta.
+  overlayTexture(texture, pavingTextureUrl, 0.22);
   return texture;
 }
 
