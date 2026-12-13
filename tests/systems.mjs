@@ -76,6 +76,7 @@ const result = await build({
       } from './src/entities/character-model.ts';
       export { sidewalkLayout, SIDEWALK_THICKNESS } from './src/scenes/city-plan.ts';
       export { MADRID_JUNCTIONS, MADRID_STREETS, validateMadridStreetPlan } from './src/data/madrid-street-plan.ts';
+      export { buildHistoricStreetSurfaces } from './src/scenes/street-geometry.ts';
       export { buildVehicle } from './src/entities/vehicle-model.ts';
       export { roundaboutTreeSpots } from './src/scenes/tree-plan.ts';
       export { batchStaticMeshes } from './src/scenes/static-batch.ts';
@@ -157,6 +158,7 @@ const {
   MADRID_JUNCTIONS,
   MADRID_STREETS,
   validateMadridStreetPlan,
+  buildHistoricStreetSurfaces,
   buildVehicle,
 } = await import(
   `data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString('base64')}`
@@ -191,6 +193,17 @@ assert.ok(
   MADRID_STREETS.some((street) => street.points.length > 2),
   'plan includes bent streets',
 );
+const historicSurfaces = buildHistoricStreetSurfaces({
+  asphalt: new THREE.MeshBasicMaterial(),
+  sidewalk: new THREE.MeshBasicMaterial(),
+  curb: new THREE.MeshBasicMaterial(),
+});
+const historicalSegmentCount = MADRID_STREETS.reduce(
+  (sum, street) => sum + street.points.length - 1,
+  0,
+);
+assert.equal(historicSurfaces.children.length, historicalSegmentCount * 5);
+assert.ok(historicSurfaces.children.every((mesh) => mesh.userData.streetSurface));
 
 const storage = new Map();
 globalThis.localStorage = {
