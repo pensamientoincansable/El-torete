@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { ROAD_POSITIONS } from './city-layout';
+import { MADRID_STREETS, streetJunction } from '../data/madrid-street-plan';
 
 export interface FacadeRecord {
   x: number;
@@ -111,12 +111,22 @@ function frontIndexOf(faces: Face[]): number {
   let best = 0;
   let bestDistance = Number.POSITIVE_INFINITY;
   faces.forEach((face, index) => {
-    const coordinate = face.nz !== 0 ? face.cz : face.cx;
-    for (const road of ROAD_POSITIONS) {
-      const distance = Math.abs(coordinate - road);
-      if (distance < bestDistance) {
-        bestDistance = distance;
-        best = index;
+    for (const route of MADRID_STREETS) {
+      for (let segment = 1; segment < route.points.length; segment += 1) {
+        const a = streetJunction(route.points[segment - 1]);
+        const b = streetJunction(route.points[segment]);
+        const dx = b.x - a.x;
+        const dz = b.z - a.z;
+        const lengthSq = dx * dx + dz * dz;
+        const t = Math.max(
+          0,
+          Math.min(1, ((face.cx - a.x) * dx + (face.cz - a.z) * dz) / lengthSq),
+        );
+        const distance = Math.hypot(face.cx - a.x - dx * t, face.cz - a.z - dz * t);
+        if (distance < bestDistance) {
+          bestDistance = distance;
+          best = index;
+        }
       }
     }
   });

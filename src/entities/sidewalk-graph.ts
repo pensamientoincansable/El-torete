@@ -1,220 +1,225 @@
-/**
- * Red de aceras por la que caminan los peatones.
- *
- * Los peatones **no pisan la calzada**: su mundo es la red de aceras, y la calzada solo se cruza
- * por las bandas de cebra. Este módulo construye esa red y marca qué tramos son pasos de cebra.
- *
- * ## Geometría
- *
- * La acera de cada calle es una franja de 4,95 a 7,15 m del eje, y en la esquina se ensancha hasta
- * 3,25 m. Los peatones caminan por su línea central (`SIDEWALK_LANE`, 6,05 m), que es además la
- * distancia a la que el mundo pone las puertas de los negocios.
- *
- * Un cruce de dos calles tiene **cuatro esquinas**, en `(road ± lane, crossing ± lane)`. Cada
- * esquina es un nodo. Las aceras que llegan a ella la enlazan con la esquina siguiente de su misma
- * calle, y las cuatro esquinas del cruce se enlazan entre sí en cuadrado. Los lados del cuadrado
- * que caen sobre una calzada son los pasos de cebra: van de esquina a esquina justo por donde está
- * pintada la banda (de 4,05 a 6,95 m del eje), así que el peatón pisa pintura, no asfalto suelto.
- *
- * ## Por qué una red y no "camina recto y rebota"
- *
- * El código anterior movía a cada peatón en línea recta por su acera, hacia delante y hacia atrás.
- * Se veía al jugar: peatones **parados con la animación de andar** (chocaban contra el borde del
- * mapa y la dirección cambiaba cada fotograma sin que se movieran) y nunca cambiaban de calle, así
- * que la ciudad era un decorado quieto. Con la red, cada peatón recorre el barrio entero y solo
- * cruza por las cebras.
- *
- * Las rotondas se comen la esquina: sus nodos y tramos no existen, así que se rodean por las
- * aceras que quedan.
- */
-
-import {
-  CROSSWALK_OFFSET,
-  ROAD_HALF,
-  ROAD_POSITIONS,
-  ROUNDABOUT_BLOCK,
-  ROUNDABOUTS,
-} from '../scenes/city-layout';
-import { BUILD_LINE, MAP_HALF } from '../scenes/city-plan';
-
-/** Distancia del eje de la calle a la línea por la que caminan los peatones (centro de la losa). */
-export const SIDEWALK_LANE = (ROAD_HALF + BUILD_LINE) / 2;
-/** Punta de la acera contra el borde del mapa. */
-const MAP_EDGE = MAP_HALF - SIDEWALK_LANE;
-/** La calzada, con el bordillo: un tramo cuyo centro cae por debajo de esto cruza asfalto. */
-const ROAD_EDGE = ROAD_HALF + 0.2;
+/** Red peatonal topológica generada desde las calles vectoriales de Madrid. */
+import { MADRID_STREETS, streetJunction } from '../data/madrid-street-plan';
+import { RING, ROUNDABOUTS } from '../scenes/city-layout';
 
 export interface WalkLink {
   to: number;
-  /** Longitud del tramo en metros. */
   length: number;
-  /** `true` si el tramo es un paso de cebra (pisa la calzada). */
   crosswalk: boolean;
+  crossing?: { x: number; z: number };
 }
-
 export interface WalkNode {
   x: number;
   z: number;
   links: WalkLink[];
 }
-
 export interface SidewalkGraph {
   nodes: WalkNode[];
-  /** Índice del nodo más cercano a una posición. */
   nearest(x: number, z: number): number;
-  /** ¿El punto cae dentro de una rotonda, donde no hay acera? */
   blocks(x: number, z: number): boolean;
+  isRoad(x: number, z: number): boolean;
 }
 
-const key = (x: number, z: number): string => `${x.toFixed(2)},${z.toFixed(2)}`;
-const round = (value: number): number => Math.round(value * 100) / 100;
+export const SIDEWALK_LANE = 4.15;
+const SIDEWALK_HALF = 1.2;
+const ROUND = (value: number): number => Math.round(value * 100) / 100;
+const pointKey = (x: number, z: number): string => `${ROUND(x)},${ROUND(z)}`;
 
-/** ¿El punto cae dentro de una rotonda (donde no hay acera que pisar)? */
-function inRoundabout(x: number, z: number): boolean {
-  return ROUNDABOUTS.some(
-    (roundabout) => Math.hypot(x - roundabout.x, z - roundabout.z) < ROUNDABOUT_BLOCK,
-  );
+interface Endpoint {
+  junction: string;
+  route: string;
+  left: number;
+  right: number;
 }
 
-/** ¿El tramo atraviesa la calzada de alguna calle? Se mira su punto medio y los dos extremos. */
-function crossesRoadway(ax: number, az: number, bx: number, bz: number): boolean {
-  const midX = (ax + bx) / 2;
-  const midZ = (az + bz) / 2;
-  for (const road of ROAD_POSITIONS) {
-    if (Math.abs(midX - road) < ROAD_EDGE) {
-      const sideA = Math.sign(ax - road);
-      const sideB = Math.sign(bx - road);
-      if (sideA !== 0 && sideB !== 0 && sideA !== sideB) return true;
+/** Offset por vértice con unión a inglete; evita huecos en los quiebros de una misma calle. */
+function offsetRoute(points: Array<{ x: number; z: number }>, side: 1 | -1, distance: number) {
+  return points.map((point, index) => {
+    const previous = points[Math.max(0, index - 1)];
+    const next = points[Math.min(points.length - 1, index + 1)];
+    const beforeLength = Math.hypot(point.x - previous.x, point.z - previous.z) || 1;
+    const afterLength = Math.hypot(next.x - point.x, next.z - point.z) || 1;
+    const n1 = {
+      x: -(point.z - previous.z) / beforeLength,
+      z: (point.x - previous.x) / beforeLength,
+    };
+    const n2 = { x: -(next.z - point.z) / afterLength, z: (next.x - point.x) / afterLength };
+    let mx = n1.x + n2.x;
+    let mz = n1.z + n2.z;
+    const length = Math.hypot(mx, mz);
+    if (length < 1e-4) {
+      mx = n2.x;
+      mz = n2.z;
+    } else {
+      mx /= length;
+      mz /= length;
     }
-    if (Math.abs(midZ - road) < ROAD_EDGE) {
-      const sideA = Math.sign(az - road);
-      const sideB = Math.sign(bz - road);
-      if (sideA !== 0 && sideB !== 0 && sideA !== sideB) return true;
-    }
-  }
-  return false;
+    const denominator = Math.max(0.45, Math.abs(mx * n2.x + mz * n2.z));
+    const miter = Math.min(distance / denominator, distance * 2.2) * side;
+    return { x: ROUND(point.x + mx * miter), z: ROUND(point.z + mz * miter) };
+  });
 }
 
-/**
- * Construye la red. Es barata (unas decenas de nodos) y se hace una vez al arrancar.
- */
 export function buildSidewalkGraph(): SidewalkGraph {
   const nodes: WalkNode[] = [];
-  const indexByKey = new Map<string, number>();
+  const indices = new Map<string, number>();
+  const routeEdges: Array<{ a: number; b: number; length: number }> = [];
+  const endpoints: Endpoint[] = [];
+  const roads: Array<{ a: { x: number; z: number }; b: { x: number; z: number }; half: number }> =
+    [];
 
   const addNode = (x: number, z: number): number => {
-    const nodeKey = key(x, z);
-    const existing = indexByKey.get(nodeKey);
+    const key = pointKey(x, z);
+    const existing = indices.get(key);
     if (existing !== undefined) return existing;
     const index = nodes.length;
-    nodes.push({ x: round(x), z: round(z), links: [] });
-    indexByKey.set(nodeKey, index);
+    nodes.push({ x: ROUND(x), z: ROUND(z), links: [] });
+    indices.set(key, index);
     return index;
   };
 
-  /**
-   * Enlaza dos nodos. El tramo se marca como paso de cebra si su recta atraviesa una calzada.
-   */
-  const connect = (a: number, b: number): void => {
-    if (a === b) return;
-    const pa = nodes[a];
-    const pb = nodes[b];
-    const length = Math.hypot(pb.x - pa.x, pb.z - pa.z);
-    if (length < 0.2) return;
-    if (pa.links.some((link) => link.to === b)) return;
-    const crosswalk = crossesRoadway(pa.x, pa.z, pb.x, pb.z);
-    pa.links.push({ to: b, length, crosswalk });
-    pb.links.push({ to: a, length, crosswalk });
-  };
-
-  /**
-   * Recorre una acera recta y la enlaza en cadena. `road` es el eje de su calle, `side` el lado y
-   * `vertical` el eje del recorrido. Las paradas son los extremos del mapa y las esquinas de cada
-   * cruce, que quedan a `SIDEWALK_LANE` del centro del cruce en ambos ejes.
-   */
-  const buildSidewalk = (road: number, side: 1 | -1, vertical: boolean): void => {
-    const point = (lateral: number, along: number): [number, number] =>
-      vertical ? [road + lateral, along] : [along, road + lateral];
-    const stops: number[] = [-MAP_EDGE, MAP_EDGE];
-    for (const crossing of ROAD_POSITIONS) {
-      for (const dir of [-1, 1] as const) {
-        const along = round(crossing + dir * SIDEWALK_LANE);
-        if (Math.abs(along) <= MAP_EDGE + 0.01) stops.push(along);
-      }
+  for (const route of MADRID_STREETS) {
+    const center = route.points.map((id) => streetJunction(id));
+    for (let i = 1; i < center.length; i += 1)
+      roads.push({ a: center[i - 1], b: center[i], half: route.width / 2 });
+    const sidewalkOffset = route.width / 2 + SIDEWALK_HALF + 0.35;
+    const left = offsetRoute(center, 1, sidewalkOffset);
+    const right = offsetRoute(center, -1, sidewalkOffset);
+    const leftIds = left.map((point) => addNode(point.x, point.z));
+    const rightIds = right.map((point) => addNode(point.x, point.z));
+    for (let i = 1; i < center.length; i += 1) {
+      routeEdges.push({
+        a: leftIds[i - 1],
+        b: leftIds[i],
+        length: Math.hypot(left[i].x - left[i - 1].x, left[i].z - left[i - 1].z),
+      });
+      routeEdges.push({
+        a: rightIds[i - 1],
+        b: rightIds[i],
+        length: Math.hypot(right[i].x - right[i - 1].x, right[i].z - right[i - 1].z),
+      });
     }
-    const ordered = [...new Set(stops.map(round))].sort((a, b) => a - b);
-    let previous: number | null = null;
-    for (const along of ordered) {
-      const [x, z] = point(side * SIDEWALK_LANE, along);
-      if (inRoundabout(x, z)) {
-        previous = null;
-        continue;
-      }
-      const index = addNode(x, z);
-      if (previous !== null) connect(previous, index);
-      previous = index;
-    }
-  };
+    route.points.forEach((junction, index) => {
+      endpoints.push({ junction, route: route.id, left: leftIds[index], right: rightIds[index] });
+    });
+  }
 
-  for (const road of ROAD_POSITIONS) {
-    for (const side of [-1, 1] as const) {
-      // Una acera corre en Z (calle con eje x = road) y la de la calle perpendicular en X.
-      buildSidewalk(road, side, true);
-      buildSidewalk(road, side, false);
+  function isRoad(x: number, z: number): boolean {
+    const onRoundabout = ROUNDABOUTS.some((roundabout) => {
+      const radius = Math.hypot(x - roundabout.x, z - roundabout.z);
+      return radius >= RING.inner - 0.05 && radius <= RING.outer + 0.05;
+    });
+    return (
+      onRoundabout ||
+      roads.some(({ a, b, half }) => {
+        const dx = b.x - a.x;
+        const dz = b.z - a.z;
+        const t = Math.max(0, Math.min(1, ((x - a.x) * dx + (z - a.z) * dz) / (dx * dx + dz * dz)));
+        return Math.hypot(x - (a.x + dx * t), z - (a.z + dz * t)) < half + 0.05;
+      })
+    );
+  }
+  // En algunos nudos oblicuos la acera de una calle cae dentro de la calzada de otra. Desplaza
+  // esos vértices al punto libre más cercano antes de enlazar la red; así no nacen peatones sobre
+  // el asfalto y tampoco se abren aristas por el centro de un cruce.
+  for (const node of nodes) {
+    if (!isRoad(node.x, node.z)) continue;
+    let found = false;
+    for (let radius = 0.4; radius <= 6 && !found; radius += 0.4) {
+      for (let angle = 0; angle < Math.PI * 2; angle += Math.PI / 16) {
+        const x = node.x + Math.cos(angle) * radius;
+        const z = node.z + Math.sin(angle) * radius;
+        if (isRoad(x, z)) continue;
+        node.x = ROUND(x);
+        node.z = ROUND(z);
+        found = true;
+        break;
+      }
     }
   }
 
-  // Cuadrado de cada cruce: las cuatro esquinas se enlazan dos a dos. Los lados que caen sobre una
-  // calzada acaban marcados como paso de cebra por `connect`.
-  for (const road of ROAD_POSITIONS) {
-    for (const crossing of ROAD_POSITIONS) {
-      const corners: number[] = [];
-      for (const sx of [-1, 1] as const) {
-        for (const sz of [-1, 1] as const) {
-          const index = indexByKey.get(
-            key(round(road + sx * SIDEWALK_LANE), round(crossing + sz * SIDEWALK_LANE)),
-          );
-          if (index !== undefined) corners.push(index);
-        }
+  const addLink = (
+    a: number,
+    b: number,
+    requestedCrosswalk = false,
+    requestedCrossing?: { x: number; z: number },
+  ): void => {
+    if (a === b || nodes[a].links.some((link) => link.to === b)) return;
+    const from = nodes[a];
+    const to = nodes[b];
+    const length = Math.hypot(from.x - to.x, from.z - to.z);
+    if (length < 0.25) return;
+    const middle = { x: (from.x + to.x) / 2, z: (from.z + to.z) / 2 };
+    const sampleCount = Math.max(2, Math.ceil(length / 0.35));
+    let crossesStreet = false;
+    for (let sample = 1; sample < sampleCount; sample += 1) {
+      const t = sample / sampleCount;
+      if (isRoad(from.x + (to.x - from.x) * t, from.z + (to.z - from.z) * t)) {
+        crossesStreet = true;
+        break;
       }
-      for (let i = 0; i < corners.length; i += 1) {
-        for (let j = i + 1; j < corners.length; j += 1) {
-          const a = nodes[corners[i]];
-          const b = nodes[corners[j]];
-          // Solo los lados del cuadrado (comparten fila o columna), nunca las diagonales.
-          if (Math.abs(a.x - b.x) < 0.01 || Math.abs(a.z - b.z) < 0.01) {
-            connect(corners[i], corners[j]);
+    }
+    const crosswalk = requestedCrosswalk || crossesStreet;
+    const crossing = requestedCrossing ?? (crosswalk ? middle : undefined);
+    nodes[a].links.push({ to: b, length, crosswalk, crossing });
+    nodes[b].links.push({ to: a, length, crosswalk, crossing });
+  };
+  for (const edge of routeEdges) addLink(edge.a, edge.b);
+
+  const byJunction = new Map<string, Endpoint[]>();
+  for (const endpoint of endpoints) {
+    const group = byJunction.get(endpoint.junction) ?? [];
+    group.push(endpoint);
+    byJunction.set(endpoint.junction, group);
+    const junction = streetJunction(endpoint.junction);
+    // Cruce de cebra mínimo entre las dos esquinas de cada calle que desemboca en la plaza.
+    addLink(endpoint.left, endpoint.right, true, { x: junction.x, z: junction.z });
+  }
+  for (const [junctionId, group] of byJunction) {
+    // Unen las esquinas peatonales que quedan contiguas en la misma plaza; la cebra propia de
+    // cada calle es la única conexión que cruza su calzada.
+    for (let a = 0; a < group.length; a += 1) {
+      for (let b = a + 1; b < group.length; b += 1) {
+        if (group[a].route === group[b].route) continue;
+        const candidates = [
+          [group[a].left, group[b].left],
+          [group[a].left, group[b].right],
+          [group[a].right, group[b].left],
+          [group[a].right, group[b].right],
+        ] as const;
+        let best: readonly [number, number] | null = null;
+        let distance = 18;
+        for (const pair of candidates) {
+          const length = Math.hypot(
+            nodes[pair[0]].x - nodes[pair[1]].x,
+            nodes[pair[0]].z - nodes[pair[1]].z,
+          );
+          if (length > 0.3 && length < distance) {
+            distance = length;
+            best = pair;
           }
         }
+        if (best) addLink(best[0], best[1]);
       }
     }
-  }
-
-  void CROSSWALK_OFFSET;
-
-  /**
-   * Salvaguarda: una red sin nodos (por ejemplo, si un cambio de geometría dejara el mapa vacío)
-   * haría que los peatones pidieran `nodes[-1]`. Con este nodo de emergencia en el origen, el
-   * juego sigue y la multitud simplemente se queda quieta en el centro, sin errores en consola.
-   */
-  if (nodes.length === 0) {
-    nodes.push({ x: 0, z: 0, links: [] });
+    void junctionId;
   }
 
   return {
     nodes,
     nearest(x, z): number {
-      let best = 0;
-      let bestDistance = Number.POSITIVE_INFINITY;
+      let closest = 0;
+      let closestDistance = Infinity;
       nodes.forEach((node, index) => {
         const distance = Math.hypot(node.x - x, node.z - z);
-        if (distance < bestDistance) {
-          bestDistance = distance;
-          best = index;
+        if (distance < closestDistance) {
+          closest = index;
+          closestDistance = distance;
         }
       });
-      return best;
+      return closest;
     },
-    blocks: inRoundabout,
+    blocks: (x, z) => isRoad(x, z),
+    isRoad,
   };
 }

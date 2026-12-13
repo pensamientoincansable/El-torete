@@ -14,9 +14,7 @@
  * farola y farola.
  */
 
-import { ROAD_POSITIONS, nearRoundabout } from './city-layout';
-import { BUILD_LINE } from './city-plan';
-import { SIDEWALK_LANE } from '../entities/sidewalk-graph';
+import { MADRID_STREETS, isMadridRoad, streetJunction } from '../data/madrid-street-plan';
 
 /** Distancia entre farolas de la misma calle. */
 export const LAMP_SPACING = 18;
@@ -39,16 +37,29 @@ export interface LampSpot {
  */
 export function planLampSpots(): LampSpot[] {
   const spots: LampSpot[] = [];
-  for (const road of ROAD_POSITIONS) {
-    for (let position = -90; position <= 90; position += LAMP_SPACING) {
-      if (nearRoundabout(position, road, 11)) continue;
-      if (ROAD_POSITIONS.some((cross) => Math.abs(position - cross) < BUILD_LINE + 0.9)) continue;
-      // Los dos lados de la calle que corre en X, con el brazo hacia el asfalto.
-      spots.push({ x: position, z: road - SIDEWALK_LANE, yaw: 0 });
-      spots.push({ x: position, z: road + SIDEWALK_LANE, yaw: Math.PI });
-      // Y los dos lados de la que corre en Z.
-      spots.push({ x: road - SIDEWALK_LANE, z: position, yaw: -Math.PI / 2 });
-      spots.push({ x: road + SIDEWALK_LANE, z: position, yaw: Math.PI / 2 });
+  for (const route of MADRID_STREETS) {
+    for (let segment = 1; segment < route.points.length; segment += 1) {
+      const a = streetJunction(route.points[segment - 1]);
+      const b = streetJunction(route.points[segment]);
+      const dx = b.x - a.x;
+      const dz = b.z - a.z;
+      const length = Math.hypot(dx, dz);
+      if (length < LAMP_SPACING) continue;
+      const nx = -dz / length;
+      const nz = dx / length;
+      const offset = route.width / 2 + 2.15;
+      for (let along = 7; along < length - 5; along += LAMP_SPACING) {
+        const t = along / length;
+        for (const side of [-1, 1] as const) {
+          const towardRoadX = -side * nx;
+          const towardRoadZ = -side * nz;
+          const x = a.x + dx * t + side * nx * offset;
+          const z = a.z + dz * t + side * nz * offset;
+          // En intersecciones oblicuas puede pasar otra calzada por la acera de esta ruta.
+          if (isMadridRoad(x, z, 0.1)) continue;
+          spots.push({ x, z, yaw: Math.atan2(towardRoadX, towardRoadZ) });
+        }
+      }
     }
   }
   return spots;

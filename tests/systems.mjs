@@ -55,6 +55,7 @@ const result = await build({
         ROAD_POSITIONS,
         ROAD_WIDTH,
         ROUNDABOUTS,
+        RING,
       } from './src/scenes/city-layout.ts';
       export {
         MAP_HALF,
@@ -64,6 +65,9 @@ const result = await build({
         SIDEWALK_REACH,
         SIDEWALK_WIDTH,
         fillerBuildings,
+        LOTS,
+        rectClearOfRoads,
+        YARD_BLOCK,
       } from './src/scenes/city-plan.ts';
       export {
         CHARACTER_HEIGHT,
@@ -75,6 +79,9 @@ const result = await build({
         characterAssetsInUse,
       } from './src/entities/character-model.ts';
       export { sidewalkLayout, SIDEWALK_THICKNESS } from './src/scenes/city-plan.ts';
+      export { MADRID_JUNCTIONS, MADRID_STREETS, isMadridRoad, validateMadridStreetPlan } from './src/data/madrid-street-plan.ts';
+      export { buildHistoricStreetSurfaces } from './src/scenes/street-geometry.ts';
+      export { planLampSpots } from './src/scenes/street-lamps.ts';
       export { buildVehicle } from './src/entities/vehicle-model.ts';
       export { roundaboutTreeSpots } from './src/scenes/tree-plan.ts';
       export { batchStaticMeshes } from './src/scenes/static-batch.ts';
@@ -82,6 +89,7 @@ const result = await build({
       export { buildSidewalkGraph as buildCrowdGraph } from './src/entities/sidewalk-graph.ts';
       export { CrowdSystem as CrowdSystemForTest } from './src/entities/crowd.ts';
       export { TrafficSignalSystem as TrafficSignalSystemForTest } from './src/scenes/traffic-signals.ts';
+      export { HistoricTrafficSystem as HistoricTrafficSystemForTest } from './src/entities/historic-traffic.ts';
       export * as THREE from 'three';`,
     resolveDir: process.cwd(),
     loader: 'ts',
@@ -135,8 +143,10 @@ const {
   buildCrowdGraph,
   CrowdSystemForTest,
   TrafficSignalSystemForTest,
+  HistoricTrafficSystemForTest,
   ROAD_WIDTH,
   ROUNDABOUTS,
+  RING,
   MAP_HALF,
   BUILD_LINE,
   FRONT_GAP,
@@ -144,6 +154,9 @@ const {
   SIDEWALK_REACH,
   SIDEWALK_WIDTH,
   fillerBuildings,
+  LOTS,
+  rectClearOfRoads,
+  YARD_BLOCK,
   CHARACTER_HEIGHT,
   MODEL_HEIGHT,
   acquireCharacterAssets,
@@ -153,9 +166,105 @@ const {
   CHARACTER_REGIONS,
   sidewalkLayout,
   SIDEWALK_THICKNESS,
+  MADRID_JUNCTIONS,
+  MADRID_STREETS,
+  isMadridRoad,
+  validateMadridStreetPlan,
+  buildHistoricStreetSurfaces,
+  planLampSpots,
   buildVehicle,
 } = await import(
   `data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString('base64')}`
+);
+
+assert.deepEqual(
+  validateMadridStreetPlan(),
+  [],
+  'the vector street plan has valid vertex references',
+);
+for (const roundabout of ROUNDABOUTS) {
+  const junction = MADRID_JUNCTIONS.find(
+    (candidate) => candidate.x === roundabout.x && candidate.z === roundabout.z,
+  );
+  assert.ok(junction, `roundabout ${roundabout.x},${roundabout.z} must match a named junction`);
+  assert.ok(!junction.signal, `roundabout ${junction.id} cannot also be signal-controlled`);
+  assert.ok(
+    MADRID_STREETS.filter((route) => route.points.includes(junction.id)).length >= 3,
+    `roundabout ${junction.id} needs at least three connecting streets`,
+  );
+}
+assert.equal(LOTS.length, 64, 'lot keys remain stable after physical parcel relocation');
+assert.ok(
+  rectClearOfRoads({
+    x0: YARD_BLOCK.x - 10.35,
+    x1: YARD_BLOCK.x + 10.35,
+    z0: YARD_BLOCK.z - 10.35,
+    z1: YARD_BLOCK.z + 10.35,
+  }),
+  'scrapyard parcel overlaps a historic street',
+);
+for (let index = 0; index < LOTS.length; index += 1) {
+  const lot = LOTS[index];
+  assert.ok(
+    rectClearOfRoads({
+      x0: lot.x - 4.75,
+      x1: lot.x + 4.75,
+      z0: lot.z - 4.75,
+      z1: lot.z + 4.75,
+    }),
+    `parcel ${lot.key} overlaps a vector road`,
+  );
+  for (const other of LOTS.slice(index + 1)) {
+    assert.ok(
+      Math.abs(lot.x - other.x) >= 10 || Math.abs(lot.z - other.z) >= 10,
+      `parcel footprints overlap: ${lot.key} (${lot.x},${lot.z}) and ${other.key} (${other.x},${other.z})`,
+    );
+  }
+}
+for (const [service, point] of Object.entries(SERVICE_POINTS)) {
+  if (service === 'scrapyard') continue;
+  assert.ok(!isMadridRoad(point.x, point.z), `servicio ${service} no debe quedar sobre la calzada`);
+}
+const streetAdjacency = new Map(MADRID_JUNCTIONS.map(({ id }) => [id, new Set()]));
+for (const street of MADRID_STREETS) {
+  for (let index = 1; index < street.points.length; index += 1) {
+    streetAdjacency.get(street.points[index - 1]).add(street.points[index]);
+    streetAdjacency.get(street.points[index]).add(street.points[index - 1]);
+  }
+}
+const connectedStreetNodes = new Set();
+const streetQueue = [MADRID_JUNCTIONS[0].id];
+while (streetQueue.length) {
+  const current = streetQueue.shift();
+  if (connectedStreetNodes.has(current)) continue;
+  connectedStreetNodes.add(current);
+  streetQueue.push(...streetAdjacency.get(current));
+}
+assert.equal(
+  connectedStreetNodes.size,
+  MADRID_JUNCTIONS.length,
+  'Madrid street graph is connected',
+);
+assert.ok(
+  MADRID_STREETS.some((street) => street.points.length > 2),
+  'plan includes bent streets',
+);
+const historicSurfaces = buildHistoricStreetSurfaces({
+  asphalt: new THREE.MeshBasicMaterial(),
+  sidewalk: new THREE.MeshBasicMaterial(),
+  curb: new THREE.MeshBasicMaterial(),
+});
+const historicalSegmentCount = MADRID_STREETS.reduce(
+  (sum, street) => sum + street.points.length - 1,
+  0,
+);
+assert.equal(historicSurfaces.children.length, historicalSegmentCount * 5);
+assert.ok(historicSurfaces.children.every((mesh) => mesh.userData.streetSurface));
+const lampSpots = planLampSpots();
+assert.ok(lampSpots.length >= 30, 'el plan vectorial debe mantener farolas en las calles');
+assert.ok(
+  lampSpots.every((spot) => !isMadridRoad(spot.x, spot.z)),
+  'farola colocada sobre calzada',
 );
 
 const storage = new Map();
@@ -384,7 +493,7 @@ for (const marker of WORLD_MARKERS) {
   assert.ok(reachable, `${marker.id} must have space for an interaction`);
   assert.ok(
     queue.some(([x, z]) => Math.hypot(marker.x - x, marker.z - z) <= marker.radius + 1),
-    `${marker.id} must be reachable from the starting area`,
+    `${marker.id} must be reachable from the starting area: ${marker.x}, ${marker.z}`,
   );
 }
 
@@ -475,14 +584,7 @@ for (const spot of treeSpots) {
     assert.ok(spot.scale * 27.46 * 0.34 < 3.4, 'la copa del árbol de rotonda invade el anillo');
     continue;
   }
-  assert.ok(
-    ROAD_POSITIONS.every((road) => Math.abs(spot.x - road) >= ROAD_HALF),
-    `árbol sobre la calzada en x=${spot.x}, z=${spot.z}`,
-  );
-  assert.ok(
-    ROAD_POSITIONS.every((road) => Math.abs(spot.z - road) >= ROAD_HALF),
-    `árbol sobre la calzada en x=${spot.x}, z=${spot.z}`,
-  );
+  assert.ok(!isMadridRoad(spot.x, spot.z), `árbol sobre la calzada en x=${spot.x}, z=${spot.z}`);
   for (const roundabout of ROUNDABOUTS) {
     assert.ok(
       Math.hypot(spot.x - roundabout.x, spot.z - roundabout.z) > 8.2,
@@ -556,6 +658,15 @@ for (const building of fillers) {
     `el edificio de ${building.height} m no llega ni a tres plantas`,
   );
   assert.ok(building.width < 9.5 && building.depth < 9.5, 'huella de edificio demasiado grande');
+  assert.ok(
+    rectClearOfRoads({
+      x0: building.x - building.width / 2,
+      x1: building.x + building.width / 2,
+      z0: building.z - building.depth / 2,
+      z1: building.z + building.depth / 2,
+    }),
+    `edificio de relleno invade una calle: ${building.x}, ${building.z}`,
+  );
 }
 
 // --- trazado de aceras: sin solapes, sin pisar la calzada y sin huecos -------------------
@@ -1142,12 +1253,7 @@ globalThis.document ??= {
 if (typeof TrafficSignalSystemForTest === 'function') {
   const testSignals = new TrafficSignalSystemForTest();
   const testCrowd = new CrowdSystemForTest(testSignals, sidewalkGraph);
-  const onRoadway = (x, z) =>
-    ROAD_POSITIONS.some(
-      (road) =>
-        (Math.abs(x - road) < ROAD_HALF && Math.abs(z) < 110) ||
-        (Math.abs(z - road) < ROAD_HALF && Math.abs(x) < 110),
-    );
+  const onRoadway = (x, z) => sidewalkGraph.isRoad(x, z);
   let asphaltFrames = 0;
   const startPositions = testCrowd.agents.slice(0, 17).map((agent) => ({ x: agent.x, z: agent.z }));
   for (let frame = 0; frame < 60 * 60; frame += 1) {
@@ -1177,4 +1283,30 @@ if (typeof TrafficSignalSystemForTest === 'function') {
   console.log(
     `Multitud: red de ${sidewalkGraph.nodes.length} nodos conectada, peatones sin pisar calzada y en movimiento.`,
   );
+}
+if (
+  typeof HistoricTrafficSystemForTest === 'function' &&
+  typeof TrafficSignalSystemForTest === 'function'
+) {
+  const traffic = new HistoricTrafficSystemForTest(new TrafficSignalSystemForTest());
+  traffic.setDensity(1);
+  for (let frame = 0; frame < 3600; frame += 1) {
+    traffic.update(1 / 60);
+    if (frame % 30 !== 0) continue;
+    for (const vehicle of traffic.root.children) {
+      assert.ok(
+        isMadridRoad(vehicle.position.x, vehicle.position.z, 0.5) ||
+          ROUNDABOUTS.some((roundabout) => {
+            const radius = Math.hypot(
+              vehicle.position.x - roundabout.x,
+              vehicle.position.z - roundabout.z,
+            );
+            return radius >= RING.inner - 0.1 && radius <= RING.outer + 0.1;
+          }),
+        `vehículo fuera de calzada vectorial: ${vehicle.position.x.toFixed(2)}, ${vehicle.position.z.toFixed(2)}`,
+      );
+    }
+  }
+  traffic.dispose();
+  console.log('Tráfico: flota vectorial y rotondas probadas durante 60 s.');
 }
