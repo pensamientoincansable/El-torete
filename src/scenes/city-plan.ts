@@ -11,7 +11,7 @@
  * - cada manzana libre ocupa ±10.35 alrededor de su centro (ver BLOCK_CENTERS).
  */
 
-import { ROAD_HALF, ROAD_POSITIONS } from './city-layout';
+import { ROAD_HALF, ROAD_POSITIONS, RING, ROUNDABOUTS } from './city-layout';
 import { MADRID_STREETS, isMadridRoad, streetJunction } from '../data/madrid-street-plan';
 import { VEHICLES } from '../data/vehicles';
 
@@ -331,7 +331,7 @@ function segmentIntersectsRect(
 
 /** Comprueba que una parcela deja libre calzada, bordillo y acera del trazado vectorial. */
 export function rectClearOfRoads(rect: Rect): boolean {
-  return MADRID_STREETS.every((route) => {
+  const clearOfStreets = MADRID_STREETS.every((route) => {
     const clearance = route.width / 2 + SIDEWALK_WIDTH;
     const expanded = {
       x0: rect.x0 - clearance,
@@ -345,6 +345,12 @@ export function rectClearOfRoads(rect: Rect): boolean {
       if (segmentIntersectsRect(a.x, a.z, b.x, b.z, expanded)) return false;
     }
     return true;
+  });
+  if (!clearOfStreets) return false;
+  return ROUNDABOUTS.every((roundabout) => {
+    const x = Math.max(rect.x0, Math.min(roundabout.x, rect.x1));
+    const z = Math.max(rect.z0, Math.min(roundabout.z, rect.z1));
+    return Math.hypot(x - roundabout.x, z - roundabout.z) >= RING.outer + SIDEWALK_WIDTH;
   });
 }
 

@@ -31,11 +31,11 @@ export const MADRID_JUNCTIONS: readonly StreetJunction[] = [
   { id: 'callao', x: -18, z: 58, place: 'Callao', signal: true },
   { id: 'granvia-east', x: 20, z: 51 },
   { id: 'alcala-west', x: 42, z: 35 },
-  { id: 'cibeles', x: 69, z: 17, place: 'Cibeles', signal: true },
-  { id: 'sol', x: 0, z: 0, place: 'Puerta del Sol', signal: true },
+  { id: 'cibeles', x: 69, z: 17, place: 'Cibeles' },
+  { id: 'sol', x: 0, z: 0, place: 'Puerta del Sol' },
   { id: 'plaza-mayor', x: -27, z: -20, place: 'Plaza Mayor' },
   { id: 'atocha-north', x: 16, z: -24 },
-  { id: 'atocha-south', x: 36, z: -62, place: 'Atocha' },
+  { id: 'atocha-south', x: 36, z: -62, place: 'Atocha', signal: true },
   { id: 'latin-west', x: -47, z: -38 },
   { id: 'segovia', x: -67, z: -22 },
   { id: 'lavapies-north', x: -12, z: -42 },
@@ -50,7 +50,7 @@ export const MADRID_JUNCTIONS: readonly StreetJunction[] = [
   { id: 'embajadores', x: -25, z: -74 },
   { id: 'arguelles', x: -73, z: 64 },
   { id: 'granvia-north', x: 1, z: 77 },
-  { id: 'recoletos', x: 80, z: 48 },
+  { id: 'recoletos', x: 80, z: 48, signal: true },
   { id: 'atocha-east', x: 74, z: -67 },
 ];
 

@@ -1,5 +1,6 @@
 /** Red peatonal topológica generada desde las calles vectoriales de Madrid. */
 import { MADRID_STREETS, streetJunction } from '../data/madrid-street-plan';
+import { RING, ROUNDABOUTS } from '../scenes/city-layout';
 
 export interface WalkLink {
   to: number;
@@ -104,12 +105,19 @@ export function buildSidewalkGraph(): SidewalkGraph {
   }
 
   function isRoad(x: number, z: number): boolean {
-    return roads.some(({ a, b, half }) => {
-      const dx = b.x - a.x;
-      const dz = b.z - a.z;
-      const t = Math.max(0, Math.min(1, ((x - a.x) * dx + (z - a.z) * dz) / (dx * dx + dz * dz)));
-      return Math.hypot(x - (a.x + dx * t), z - (a.z + dz * t)) < half + 0.05;
+    const onRoundabout = ROUNDABOUTS.some((roundabout) => {
+      const radius = Math.hypot(x - roundabout.x, z - roundabout.z);
+      return radius >= RING.inner - 0.05 && radius <= RING.outer + 0.05;
     });
+    return (
+      onRoundabout ||
+      roads.some(({ a, b, half }) => {
+        const dx = b.x - a.x;
+        const dz = b.z - a.z;
+        const t = Math.max(0, Math.min(1, ((x - a.x) * dx + (z - a.z) * dz) / (dx * dx + dz * dz)));
+        return Math.hypot(x - (a.x + dx * t), z - (a.z + dz * t)) < half + 0.05;
+      })
+    );
   }
   // En algunos nudos oblicuos la acera de una calle cae dentro de la calzada de otra. Desplaza
   // esos vértices al punto libre más cercano antes de enlazar la red; así no nacen peatones sobre

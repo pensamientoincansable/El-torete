@@ -3,9 +3,9 @@ import { MADRID_JUNCTIONS, MADRID_STREETS, streetJunction } from '../data/madrid
 import { VEHICLES, type VehicleDefinition } from '../data/vehicles';
 import { createTrafficCar } from './vehicle';
 import type { ExhaustEmitterState, ExhaustSmokeSystem } from './exhaust-smoke';
+import { LANE_OFFSET, RING, ROUNDABOUTS } from '../scenes/city-layout';
 import type { TrafficSignalSystem } from '../scenes/traffic-signals';
 
-const LANE_OFFSET = 2.15;
 const BRAKE = 6.5;
 const ACCELERATION = 2.8;
 const SAFE_GAP = 5;
@@ -29,6 +29,67 @@ interface VehicleAgent {
   exhaust: ExhaustEmitterState;
 }
 
+/** Recorre las islas de una rotonda en el sentido de circulación por la derecha. */
+function detourRoundabouts(points: RouteLane['points']): RouteLane['points'] {
+  const result: RouteLane['points'] = [];
+  for (let index = 0; index < points.length; index += 1) {
+    const junction = points[index];
+    const roundabout = ROUNDABOUTS.find(
+      (entry) => Math.hypot(entry.x - junction.x, entry.z - junction.z) < 0.01,
+    );
+    if (!roundabout || index === 0 || index === points.length - 1) {
+      result.push(junction);
+      continue;
+    }
+
+    const previous = points[index - 1];
+    const next = points[index + 1];
+    const inX = junction.x - previous.x;
+    const inZ = junction.z - previous.z;
+    const outX = next.x - junction.x;
+    const outZ = next.z - junction.z;
+    const inLength = Math.hypot(inX, inZ) || 1;
+    const outLength = Math.hypot(outX, outZ) || 1;
+    const entryTangent = { x: inX / inLength, z: inZ / inLength };
+    const exitTangent = { x: outX / outLength, z: outZ / outLength };
+    const entryRight = { x: entryTangent.z, z: -entryTangent.x };
+    const exitRight = { x: exitTangent.z, z: -exitTangent.x };
+    const approach = Math.sqrt(Math.max(0, RING.lane * RING.lane - LANE_OFFSET * LANE_OFFSET));
+    const entry = {
+      x: junction.x - entryTangent.x * approach + entryRight.x * LANE_OFFSET,
+      z: junction.z - entryTangent.z * approach + entryRight.z * LANE_OFFSET,
+    };
+    const exit = {
+      x: junction.x + exitTangent.x * approach + exitRight.x * LANE_OFFSET,
+      z: junction.z + exitTangent.z * approach + exitRight.z * LANE_OFFSET,
+    };
+    result.push({
+      x: junction.x - entryTangent.x * approach,
+      z: junction.z - entryTangent.z * approach,
+      signal: false,
+    });
+    const thetaIn = Math.atan2(entry.z - junction.z, entry.x - junction.x);
+    const thetaOut = Math.atan2(exit.z - junction.z, exit.x - junction.x);
+    const arc = (((thetaIn - thetaOut) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+    const radius = RING.lane + LANE_OFFSET;
+    const steps = Math.max(2, Math.ceil((arc * radius) / 3));
+    for (let step = 0; step <= steps; step += 1) {
+      const theta = thetaIn - (arc * step) / steps;
+      result.push({
+        x: junction.x + Math.cos(theta) * radius,
+        z: junction.z + Math.sin(theta) * radius,
+        signal: false,
+      });
+    }
+    result.push({
+      x: junction.x + exitTangent.x * approach,
+      z: junction.z + exitTangent.z * approach,
+      signal: false,
+    });
+  }
+  return result;
+}
+
 /** Tráfico sobre las polilíneas del plan urbano, con detención en cruces señalizados. */
 export class HistoricTrafficSystem {
   readonly root = new THREE.Group();
@@ -45,8 +106,9 @@ export class HistoricTrafficSystem {
           signal: Boolean(MADRID_JUNCTIONS.find((item) => item.id === id)?.signal),
         };
       });
-      // Continua por el mismo trazado en sentido contrario y vuelve al inicio sin teletransportes.
-      return { id: route.id, points: [...forward, ...forward.slice(1, -1).reverse(), forward[0]] };
+      // Circula en ambos sentidos y enlaza el retorno al inicio con la misma red, sin teletransporte.
+      const loop = [...forward, ...forward.slice(1, -1).reverse(), forward[0]];
+      return { id: route.id, points: detourRoundabouts(loop) };
     });
     const fleet = [
       VEHICLES[0],
@@ -122,7 +184,6 @@ export class HistoricTrafficSystem {
         if (phase === 'red')
           targetSpeed = Math.min(targetSpeed, Math.sqrt(2 * BRAKE * Math.max(0, remaining - 2.2)));
       }
-      // Sigue al vehículo precedente que comparte exactamente la misma polilínea y tramo.
       for (const other of this.agents) {
         if (
           other === agent ||

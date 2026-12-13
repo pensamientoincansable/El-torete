@@ -55,6 +55,7 @@ const result = await build({
         ROAD_POSITIONS,
         ROAD_WIDTH,
         ROUNDABOUTS,
+        RING,
       } from './src/scenes/city-layout.ts';
       export {
         MAP_HALF,
@@ -145,6 +146,7 @@ const {
   HistoricTrafficSystemForTest,
   ROAD_WIDTH,
   ROUNDABOUTS,
+  RING,
   MAP_HALF,
   BUILD_LINE,
   FRONT_GAP,
@@ -180,6 +182,17 @@ assert.deepEqual(
   [],
   'the vector street plan has valid vertex references',
 );
+for (const roundabout of ROUNDABOUTS) {
+  const junction = MADRID_JUNCTIONS.find(
+    (candidate) => candidate.x === roundabout.x && candidate.z === roundabout.z,
+  );
+  assert.ok(junction, `roundabout ${roundabout.x},${roundabout.z} must match a named junction`);
+  assert.ok(!junction.signal, `roundabout ${junction.id} cannot also be signal-controlled`);
+  assert.ok(
+    MADRID_STREETS.filter((route) => route.points.includes(junction.id)).length >= 3,
+    `roundabout ${junction.id} needs at least three connecting streets`,
+  );
+}
 assert.equal(LOTS.length, 64, 'lot keys remain stable after physical parcel relocation');
 assert.ok(
   rectClearOfRoads({
@@ -1277,17 +1290,23 @@ if (
 ) {
   const traffic = new HistoricTrafficSystemForTest(new TrafficSignalSystemForTest());
   traffic.setDensity(1);
-  const graph = buildCrowdGraph();
-  for (let frame = 0; frame < 600; frame += 1) {
+  for (let frame = 0; frame < 3600; frame += 1) {
     traffic.update(1 / 60);
     if (frame % 30 !== 0) continue;
     for (const vehicle of traffic.root.children) {
       assert.ok(
-        graph.isRoad(vehicle.position.x, vehicle.position.z),
+        isMadridRoad(vehicle.position.x, vehicle.position.z, 0.5) ||
+          ROUNDABOUTS.some((roundabout) => {
+            const radius = Math.hypot(
+              vehicle.position.x - roundabout.x,
+              vehicle.position.z - roundabout.z,
+            );
+            return radius >= RING.inner - 0.1 && radius <= RING.outer + 0.1;
+          }),
         `vehículo fuera de calzada vectorial: ${vehicle.position.x.toFixed(2)}, ${vehicle.position.z.toFixed(2)}`,
       );
     }
   }
   traffic.dispose();
-  console.log('Tráfico: flota sobre trazados vectoriales durante 10 s, sin salirse de calzada.');
+  console.log('Tráfico: flota vectorial y rotondas probadas durante 60 s.');
 }

@@ -26,14 +26,21 @@ export interface RoundaboutDefinition {
   kind: 'fountain' | 'garden';
 }
 
-/** Cinco rotondas: las cuatro esquinas del mapa y el centro. */
-export const ROUNDABOUTS: readonly RoundaboutDefinition[] = [
-  { x: 0, z: 0, kind: 'fountain' },
-  { x: -72, z: -72, kind: 'garden' },
-  { x: 72, z: -72, kind: 'garden' },
-  { x: -72, z: 72, kind: 'garden' },
-  { x: 72, z: 72, kind: 'garden' },
-];
+/** Plazas ajardinadas y glorietas situadas en intersecciones nombradas del plan vectorial. */
+const roundaboutJunctions = [
+  { id: 'cibeles', kind: 'fountain' },
+  { id: 'sol', kind: 'garden' },
+  { id: 'plaza-mayor', kind: 'garden' },
+  { id: 'plaza-villa', kind: 'garden' },
+  { id: 'cortes', kind: 'garden' },
+] as const;
+export const ROUNDABOUTS: readonly RoundaboutDefinition[] = roundaboutJunctions.map(
+  ({ id, kind }) => {
+    const junction = MADRID_JUNCTIONS.find((candidate) => candidate.id === id);
+    if (!junction) throw new Error(`Glorieta sin intersección en el plan: ${id}`);
+    return { x: junction.x, z: junction.z, kind };
+  },
+);
 
 /** Cruces con semáforo: solo 4 de los 20 cruces posibles, en el anillo interior de la ciudad. */
 export const SIGNAL_INTERSECTIONS: ReadonlyArray<{ x: number; z: number }> =
