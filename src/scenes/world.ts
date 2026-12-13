@@ -12,6 +12,7 @@ import { MADRID_LANDMARKS, type LandmarkDefinition } from '../data/landmarks';
 import { VEHICLES, type VehicleDefinition } from '../data/vehicles';
 import { CrowdSystem } from '../entities/crowd';
 import { buildSidewalkGraph } from '../entities/sidewalk-graph';
+import { MADRID_STREETS, streetJunction } from '../data/madrid-street-plan';
 import { PolicePursuitSystem } from '../entities/police-pursuit';
 import {
   CHARACTER_VARIANTS,
@@ -27,23 +28,15 @@ import { buildRoundabouts, roundaboutMaterials } from './roundabouts';
 import { buildHistoricStreetSurfaces } from './street-geometry';
 import { buildBuildingDetails, type BuildingDetails } from './facades';
 import {
-  CROSSWALK_OFFSET,
-  ROAD_POSITIONS,
   ROUNDABOUT_BLOCK,
   ROUNDABOUTS,
   RING,
-  isRoundabout,
   nearRoundabout,
 } from './city-layout';
 import { ExhaustSmokeSystem, type ExhaustEmitterState } from '../entities/exhaust-smoke';
 import { createTrafficCar } from '../entities/vehicle';
 import { DriftTrack, buildDriftTrack, buildEastFence } from './drift-track';
-import {
-  SERVICE_POINTS,
-  fillerBuildings,
-  npcYaw,
-  type BuildingRecord,
-} from './city-plan';
+import { SERVICE_POINTS, fillerBuildings, npcYaw, type BuildingRecord } from './city-plan';
 import { buildBusinesses, type SolidBox } from './city-businesses';
 import { buildCivicBuildings } from './civic-buildings';
 import { SkyDome } from './sky-dome';
@@ -561,61 +554,80 @@ export class World {
       }),
     );
 
+    // Marcas de carril muestreadas a lo largo de las polilíneas históricas, no sobre ejes globales.
     const dashes: Array<{ x: number; z: number; yaw: number }> = [];
-    for (const line of ROAD_POSITIONS) {
-      for (let offset = -104; offset < 104; offset += 8) {
-        if (ROAD_POSITIONS.some((cross) => Math.abs(offset - cross) < 8)) continue;
-        dashes.push({ x: offset, z: line, yaw: 0 });
-        dashes.push({ x: line, z: offset, yaw: Math.PI / 2 });
-      }
-    }
-    const dashMesh = new THREE.InstancedMesh(
-      new THREE.BoxGeometry(2.8, 0.025, 0.11),
-      standard(0xd8cda9),
-      dashes.length,
-    );
-    const dashObject = new THREE.Object3D();
-    dashes.forEach((dash, index) => {
-      dashObject.position.set(dash.x, 0.055, dash.z);
-      dashObject.rotation.y = dash.yaw;
-      dashObject.updateMatrix();
-      dashMesh.setMatrixAt(index, dashObject.matrix);
-    });
-    dashMesh.receiveShadow = true;
-    dashMesh.frustumCulled = true;
-    this.worldRoot.add(dashMesh);
-
-    // Pasos de cebra en los 20 cruces con semáforo: bandas sobre cada calle, en el carril de los peatones.
-    const crosswalkBars: Array<{ x: number; z: number; yaw: number }> = [];
-    for (const x of ROAD_POSITIONS) {
-      for (const z of ROAD_POSITIONS) {
-        if (isRoundabout(x, z)) continue;
-        for (const side of [-1, 1]) {
-          for (let k = -7; k <= 7; k += 1) {
-            crosswalkBars.push({ x: x + side * CROSSWALK_OFFSET, z: z + k * 0.6, yaw: 0 });
-            crosswalkBars.push({
-              x: x + k * 0.6,
-              z: z + side * CROSSWALK_OFFSET,
-              yaw: Math.PI / 2,
-            });
-          }
+    for (const route of MADRID_STREETS) {
+      for (let segment = 1; segment < route.points.length; segment += 1) {
+        const a = streetJunction(route.points[segment - 1]);
+        const b = streetJunction(route.points[segment]);
+        const dx = b.x - a.x;
+        const dz = b.z - a.z;
+        const length = Math.hypot(dx, dz);
+        const yaw = Math.atan2(-dz, dx);
+        for (let distance = 8; distance < length - 8; distance += 8) {
+          const t = distance / length;
+          dashes.push({ x: a.x + dx * t, z: a.z + dz * t, yaw });
         }
       }
     }
-    const crosswalks = new THREE.InstancedMesh(
-      new THREE.BoxGeometry(2.9, 0.025, 0.28),
-      standard(0xd7d3bd),
-      crosswalkBars.length,
-    );
-    crosswalkBars.forEach((entry, index) => {
-      dashObject.position.set(entry.x, 0.062, entry.z);
-      dashObject.rotation.y = entry.yaw;
-      dashObject.updateMatrix();
-      crosswalks.setMatrixAt(index, dashObject.matrix);
-    });
-    crosswalks.receiveShadow = true;
-    this.worldRoot.add(crosswalks);
-    this.worldRoot.add(crosswalks);
+    const dashObject = new THREE.Object3D();
+    if (dashes.length) {
+      const dashMesh = new THREE.InstancedMesh(
+        new THREE.BoxGeometry(2.8, 0.025, 0.11),
+        standard(0xd8cda9),
+        dashes.length,
+      );
+      dashes.forEach((dash, index) => {
+        dashObject.position.set(dash.x, 0.055, dash.z);
+        dashObject.rotation.y = dash.yaw;
+        dashObject.updateMatrix();
+        dashMesh.setMatrixAt(index, dashObject.matrix);
+      });
+      dashMesh.receiveShadow = true;
+      this.worldRoot.add(dashMesh);
+    }
+
+    // Bandas de paso generadas desde los enlaces de cruce del grafo peatonal.
+    const walkGraph = buildSidewalkGraph();
+    const crosswalkBars: Array<{ x: number; z: number; yaw: number }> = [];
+    for (let from = 0; from < walkGraph.nodes.length; from += 1) {
+      const start = walkGraph.nodes[from];
+      for (const link of start.links) {
+        if (!link.crosswalk || from >= link.to) continue;
+        const end = walkGraph.nodes[link.to];
+        const dx = end.x - start.x;
+        const dz = end.z - start.z;
+        const length = Math.hypot(dx, dz) || 1;
+        const yaw = Math.atan2(-dz, dx);
+        const across = Math.min(3.6, length * 0.72);
+        const count = Math.max(3, Math.floor(across / 0.55));
+        const midpointX = (start.x + end.x) / 2;
+        const midpointZ = (start.z + end.z) / 2;
+        for (let stripe = 0; stripe < count; stripe += 1) {
+          const offset = (stripe - (count - 1) / 2) * 0.55;
+          crosswalkBars.push({
+            x: midpointX - (dz / length) * offset,
+            z: midpointZ + (dx / length) * offset,
+            yaw,
+          });
+        }
+      }
+    }
+    if (crosswalkBars.length) {
+      const crosswalks = new THREE.InstancedMesh(
+        new THREE.BoxGeometry(2.9, 0.025, 0.28),
+        standard(0xd7d3bd),
+        crosswalkBars.length,
+      );
+      crosswalkBars.forEach((entry, index) => {
+        dashObject.position.set(entry.x, 0.062, entry.z);
+        dashObject.rotation.y = entry.yaw;
+        dashObject.updateMatrix();
+        crosswalks.setMatrixAt(index, dashObject.matrix);
+      });
+      crosswalks.receiveShadow = true;
+      this.worldRoot.add(crosswalks);
+    }
 
     buildRoundabouts(
       this.worldRoot,
