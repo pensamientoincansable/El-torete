@@ -335,15 +335,25 @@ export function buildBuildingDetails(
   }
 
   const frameMaterial = new THREE.MeshStandardMaterial({ color: TRIM, roughness: 0.7 });
-  const glassMaterial = new THREE.MeshStandardMaterial({
-    color: 0x1d2e36,
-    roughness: 0.22,
-    metalness: 0.25,
+  const glassMaterial = new THREE.MeshPhysicalMaterial({
+    color: 0x9db5bf,
+    roughness: 0.12,
+    metalness: 0.08,
+    transmission: 0.42,
+    transparent: true,
+    opacity: 0.72,
+    envMapIntensity: 1.35,
+    depthWrite: false,
   });
-  const litMaterial = new THREE.MeshStandardMaterial({
-    color: 0x1d2e36,
-    roughness: 0.22,
-    metalness: 0.25,
+  const litMaterial = new THREE.MeshPhysicalMaterial({
+    color: 0xb5c7cc,
+    roughness: 0.16,
+    metalness: 0.06,
+    transmission: 0.28,
+    transparent: true,
+    opacity: 0.78,
+    envMapIntensity: 1.2,
+    depthWrite: false,
     emissive: 0xffb866,
     emissiveIntensity: 0,
   });
