@@ -151,6 +151,12 @@ export class CrowdSystem {
         map: texture,
         roughness: 0.9,
         metalness: 0,
+        // El atlas de piel/ropa tiene transparencia en píxeles de borde; el blending
+        // transparent hacía que el cuerpo perdiera densidad al renderizar instancias.
+        transparent: false,
+        depthWrite: true,
+        alphaTest: 0.12,
+        side: THREE.DoubleSide,
       });
       const models = await Promise.all(PIECES.map((piece) => loader.loadAsync(PIECE_URLS[piece])));
       models.forEach((model, index) => {

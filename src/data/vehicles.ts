@@ -28,7 +28,7 @@ export interface VehicleDefinition {
   driverOpen?: boolean;
 }
 
-export const VEHICLES: VehicleDefinition[] = [
+const VEHICLE_CATALOG: VehicleDefinition[] = [
   {
     id: 'personal-car',
     nameKey: 'vehicle.sedan',
@@ -197,6 +197,23 @@ export const VEHICLES: VehicleDefinition[] = [
     modelUrl: 'models/personal-car.glb',
   },
 ];
+
+// Solo vehículos con modelo texturizado realmente versionado en el repositorio. Si una clase
+// todavía no tiene GLB propio, se añadirá aquí cuando se incorpore su asset (no usar siluetas).
+const supportedModels = new Set([
+  'models/personal-car.glb',
+  'models/1992_volkswagen_golf_gti_mk2.glb',
+  'models/1972_nissan_fairlady_240zg_s30.glb',
+  'models/hotrod_texture_baked.glb',
+  'models/shelby_cobra__www.vecarz.com.glb',
+  'models/vespa.glb',
+]);
+export const VEHICLES = VEHICLE_CATALOG.filter(
+  (vehicle, index) =>
+    vehicle.modelUrl &&
+    supportedModels.has(vehicle.modelUrl) &&
+    (vehicle.modelUrl !== 'models/personal-car.glb' || index === 0),
+);
 
 export function vehicleValue(
   vehicle: VehicleDefinition,

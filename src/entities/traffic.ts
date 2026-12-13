@@ -83,22 +83,7 @@ export class TrafficSystem {
   private density = 0.5;
 
   constructor(private readonly signals: TrafficSignalSystem) {
-    const definitions = [
-      VEHICLES[0],
-      VEHICLES[1],
-      VEHICLES[8],
-      VEHICLES[6],
-      VEHICLES[2],
-      VEHICLES[0],
-      VEHICLES[7],
-      VEHICLES[1],
-      VEHICLES[9],
-      VEHICLES[2],
-      VEHICLES[4],
-      VEHICLES[8],
-      VEHICLES[3],
-      VEHICLES[5],
-    ];
+    const definitions = Array.from({ length: 14 }, (_, index) => VEHICLES[index % VEHICLES.length]);
     AGENT_SPECS.forEach((spec, index) => {
       const group = createTrafficCar(definitions[index % definitions.length]);
       this.root.add(group);

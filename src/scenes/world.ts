@@ -26,6 +26,7 @@ import { HistoricTrafficSystem as TrafficSystem } from '../entities/historic-tra
 import { TrafficSignalSystem } from './traffic-signals';
 import { buildRoundabouts, roundaboutMaterials } from './roundabouts';
 import { buildHistoricStreetSurfaces } from './street-geometry';
+import { buildParkingLots } from './parking-lots';
 import { buildBuildingDetails, type BuildingDetails } from './facades';
 import { ROUNDABOUT_BLOCK, ROUNDABOUTS, RING, nearRoundabout } from './city-layout';
 import { ExhaustSmokeSystem, type ExhaustEmitterState } from '../entities/exhaust-smoke';
@@ -532,6 +533,7 @@ export class World {
     eastGround.receiveShadow = true;
     this.worldRoot.add(eastGround);
     this.worldRoot.add(buildDriftTrack(this.driftTrack));
+    this.worldRoot.add(buildParkingLots());
     this.worldRoot.add(buildEastFence(CITY_EAST_EDGE));
 
     const asphaltMaterial = standard(0xffffff);

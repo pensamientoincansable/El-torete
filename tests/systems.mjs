@@ -81,6 +81,7 @@ const result = await build({
       export { sidewalkLayout, SIDEWALK_THICKNESS } from './src/scenes/city-plan.ts';
       export { MADRID_JUNCTIONS, MADRID_STREETS, isMadridRoad, validateMadridStreetPlan } from './src/data/madrid-street-plan.ts';
       export { buildHistoricStreetSurfaces } from './src/scenes/street-geometry.ts';
+      export { PARKING_LOTS, PARKING_SPOTS } from './src/scenes/parking-lots.ts';
       export { planLampSpots } from './src/scenes/street-lamps.ts';
       export { buildVehicle } from './src/entities/vehicle-model.ts';
       export { roundaboutTreeSpots } from './src/scenes/tree-plan.ts';
@@ -171,6 +172,8 @@ const {
   isMadridRoad,
   validateMadridStreetPlan,
   buildHistoricStreetSurfaces,
+  PARKING_LOTS,
+  PARKING_SPOTS,
   planLampSpots,
   buildVehicle,
 } = await import(
@@ -270,6 +273,13 @@ assert.ok(
   lampSpots.every((spot) => !isMadridRoad(spot.x, spot.z)),
   'farola colocada sobre calzada',
 );
+
+assert.equal(PARKING_LOTS.length, 4, 'deben existir cuatro aparcamientos');
+assert.equal(PARKING_SPOTS.length, 16, 'cada aparcamiento debe tener cuatro plazas');
+assert.equal(new Set(PARKING_SPOTS.map((spot) => `${spot.x},${spot.z}`)).size, 16);
+
+assert.equal(VEHICLES.length, 6, 'solo se publican modelos texturizados incluidos en el repositorio');
+assert.ok(VEHICLES.every((vehicle) => vehicle.modelUrl), 'ningún vehículo jugable es low-poly sin asset');
 
 const storage = new Map();
 globalThis.localStorage = {

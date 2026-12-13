@@ -14,6 +14,7 @@ import { CHAPTERS, WORLD_MARKERS, type WorldMarkerDefinition } from '../data/mis
 import { TIME_SCALE_DEFAULT, TIME_SCALE_MAX, TIME_SCALE_MIN } from './world';
 import { MARKET_ITEMS } from '../data/items';
 import { VEHICLES, vehicleValue } from '../data/vehicles';
+import { PARKING_SPOTS } from './parking-lots';
 import { PlayerEntity } from '../entities/player';
 import { VehicleEntity } from '../entities/vehicle';
 import { EconomySystem } from '../systems/economy';
@@ -1664,6 +1665,9 @@ export class GameScene {
   }
 
   private createVehicles(): void {
+    // Se reservan plazas en cuatro recintos de cuatro: distribución 2/1/1/1 para la flota
+    // texturizada actual (quedan 2–3 huecos libres por parking).
+    let parkedIndex = 0;
     for (const definition of VEHICLES) {
       const vehicle = new VehicleEntity(definition);
       const status = this.save.vehicleStatus[definition.id] ?? 'parked';
@@ -1681,9 +1685,13 @@ export class GameScene {
       const storedPosition = definition.drift
         ? undefined
         : this.save.vehiclePositions?.[definition.id];
-      if (storedPosition && status !== 'sold') {
-        vehicle.position.set(storedPosition.x, 0, storedPosition.z);
-        vehicle.setYaw(storedPosition.yaw);
+      const parkingSpot = definition.drift
+        ? undefined
+        : PARKING_SPOTS[[0, 1, 4, 8, 12][parkedIndex++]];
+      const initialPosition = storedPosition ?? parkingSpot ?? definition.spawn;
+      if (status !== 'sold') {
+        vehicle.position.set(initialPosition.x, 0, initialPosition.z);
+        vehicle.setYaw(initialPosition.yaw);
       }
       if (this.save.activeVehicleId === definition.id && status === 'stolen') {
         vehicle.position.set(this.save.player.x, 0, this.save.player.z);

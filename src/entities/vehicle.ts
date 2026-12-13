@@ -5,6 +5,7 @@ import type { ExhaustEmitterState, ExhaustSmokeSystem } from './exhaust-smoke';
 import { instantiateVehicleModel, loadVehicleTemplate } from './vehicle-model-cache';
 
 const WORLD_UP = new THREE.Vector3(0, 1, 0);
+const DRIVER_HIP_HEIGHT = 1.14;
 
 function approach(value: number, target: number, rate: number, delta: number): number {
   return value + (target - value) * (1 - Math.exp(-rate * delta));
@@ -40,6 +41,8 @@ export class VehicleEntity {
   private glbModel: THREE.Group | null = null;
   /** Altura de asiento del ancla del conductor, sin el ajuste de techo (para no acumular). */
   private seatHeight = 0;
+  /** Altura física del sillín/asiento en el GLB, antes del offset de la cadera del personaje. */
+  private seatAnchorY: number | null = null;
   private glbPaintable: THREE.MeshStandardMaterial[] = [];
   private disposed = false;
 
@@ -76,6 +79,9 @@ export class VehicleEntity {
     }
     this.body = built.body;
     this.visual = built.visual;
+    // No presentar la malla low-poly de desarrollo mientras carga el GLB; si falla, no se
+    // sustituye por un coche geométrico que contradiga el catálogo texturizado.
+    if (definition.modelUrl) this.visual.visible = false;
     this.cockpit = built.cockpit;
     this.eye = built.eye;
     this.root.position.set(position.x, 0, position.z);
@@ -98,10 +104,18 @@ export class VehicleEntity {
           if (this.driverRig) {
             this.driverRig.root.removeFromParent();
             this.root.add(this.driverRig.root);
-            this.driverRig.root.position.set(-0.34, 0.42, 0.05);
-            // La altura de asiento pasa a ser la del GLB: `seatDriver` la usa como base para no
-            // acumular el ajuste de techo entre llamadas.
-            this.seatHeight = this.driverRig.root.position.y;
+            const bounds = new THREE.Box3().setFromObject(instance.model);
+            const size = bounds.getSize(new THREE.Vector3());
+            const seatY = bounds.min.y + size.y * (this.definition.bodyStyle === 'motorcycle' ? 0.44 : 0.34);
+            const seatX = this.definition.bodyStyle === 'motorcycle' ? 0 : -this.definition.width * 0.17;
+            const seatZ = this.definition.bodyStyle === 'motorcycle' ? -0.18 : 0.05;
+            this.driverRig.root.position.set(seatX, seatY, seatZ);
+            this.driverRig.root.rotation.y = Math.PI; // frente del pasajero hacia el morro (-Z).
+            // El ancla de la animación está en la cadera; la cadera se apoya en el sillín, no los
+            // pies del rig. Al llegar el esqueleto se recalcula con su escala real.
+            this.seatAnchorY = seatY;
+            this.seatHeight = seatY - DRIVER_HIP_HEIGHT * (this.driverRig.character?.root.scale.y ?? 0.5);
+            this.driverRig.root.position.y = this.seatHeight;
             this.seatDriver();
           }
           this.applyPerspectiveVisibility();
@@ -123,10 +137,14 @@ export class VehicleEntity {
   private seatDriver(): void {
     const driver = this.driverRig;
     if (!driver || !this.glbModel || !driver.character) return;
-    if (this.definition.driverOpen || this.definition.bodyStyle === 'motorcycle') return;
+    // El punto de anclaje cambia con la escala que eligió el rig de cada vehículo.
+    if (this.seatAnchorY !== null) {
+      this.seatHeight = this.seatAnchorY - DRIVER_HIP_HEIGHT * driver.character.root.scale.y;
+    }
     // Idempotente: se llama al llegar el GLB y otra vez al cargar el personaje. El desplazamiento
-    // se calcula siempre desde la altura de asiento original, no acumulando sobre la anterior.
+    // se calcula desde la cadera apoyada en el asiento, no se acumula sobre la posición anterior.
     driver.root.position.y = this.seatHeight;
+    if (this.definition.driverOpen || this.definition.bodyStyle === 'motorcycle') return;
     this.root.updateMatrixWorld(true);
     const roofY = new THREE.Box3().setFromObject(this.glbModel).max.y;
     const headY = new THREE.Box3().setFromObject(driver.root).max.y;
@@ -353,7 +371,44 @@ export class VehicleEntity {
 }
 
 export function createTrafficCar(definition: VehicleDefinition): THREE.Group {
-  return buildVehicle(definition, false).group;
+  const built = buildVehicle(definition, true);
+  if (!definition.modelUrl) {
+    built.group.visible = false;
+    return built.group;
+  }
+  // El tráfico usa exclusivamente modelos GLB versionados; no deja visible el coche low-poly.
+  built.visual.visible = false;
+  if (built.driver) built.driver.root.visible = true;
+  if (typeof window !== 'undefined') {
+    void loadVehicleTemplate(definition.modelUrl, definition.modelYaw ?? Math.PI)
+      .then((template) => {
+        const instance = instantiateVehicleModel(template, definition);
+        built.group.add(instance.model);
+        if (built.driver) {
+          built.driver.root.removeFromParent();
+          built.group.add(built.driver.root);
+          const bounds = new THREE.Box3().setFromObject(instance.model);
+          const size = bounds.getSize(new THREE.Vector3());
+          const seatY = bounds.min.y + size.y * (definition.bodyStyle === 'motorcycle' ? 0.44 : 0.34);
+          built.driver.root.position.set(
+            definition.bodyStyle === 'motorcycle' ? 0 : -definition.width * 0.17,
+            seatY - DRIVER_HIP_HEIGHT * (built.driver.character?.root.scale.y ?? 0.5),
+            definition.bodyStyle === 'motorcycle' ? -0.18 : 0.05,
+          );
+          built.driver.root.rotation.y = Math.PI;
+          built.driver.onReady = () => {
+            if (built.driver?.character) {
+              built.driver.root.position.y = seatY - DRIVER_HIP_HEIGHT * built.driver.character.root.scale.y;
+            }
+          };
+          built.driver.root.visible = true;
+        }
+      })
+      .catch(() => {
+        // No mostrar un vehículo poligonal sustituto si el modelo texturizado no está disponible.
+      });
+  }
+  return built.group;
 }
 
 function wrapAngle(angle: number): number {
