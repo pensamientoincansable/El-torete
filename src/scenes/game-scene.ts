@@ -150,6 +150,21 @@ export class GameScene {
     this.resizeTimer = window.setTimeout(() => this.resize(), 120);
   };
 
+  /**
+   * Cambio de pantalla completa u orientación.
+   *
+   * En varios móviles (iOS, sin ir más lejos) `resize` no llega al entrar en pantalla completa, o
+   * llega antes de que el navegador haya aplicado el nuevo tamaño. El lienzo se quedaba con el
+   * tamaño anterior y se veía estirado. Aquí se recalcula en el acto y otra vez con retraso, con
+   * `requestAnimationFrame` y con un temporizador corto, para pillar el tamaño bueno seguro.
+   */
+  private readonly onViewportChange = (): void => {
+    this.resize();
+    window.clearTimeout(this.resizeTimer);
+    this.resizeTimer = window.setTimeout(() => this.resize(), 220);
+    requestAnimationFrame(() => this.resize());
+  };
+
   private readonly onMouseMove = (event: MouseEvent): void => {
     if (document.pointerLockElement === this.renderer.domElement) {
       this.orbitCamera(-event.movementX * 0.0024, event.movementY * 0.0021);
@@ -343,6 +358,12 @@ export class GameScene {
     document.addEventListener('pointerlockchange', this.onPointerLockChange);
     document.addEventListener('visibilitychange', this.onVisibilityChange);
     window.addEventListener('resize', this.onResize);
+    // Entrar o salir de pantalla completa, girar el móvil y mover la ventana táctil también
+    // cambian el tamaño útil del lienzo, y `resize` no siempre llega.
+    document.addEventListener('fullscreenchange', this.onViewportChange);
+    document.addEventListener('webkitfullscreenchange', this.onViewportChange);
+    window.addEventListener('orientationchange', this.onViewportChange);
+    window.visualViewport?.addEventListener('resize', this.onViewportChange);
     window.addEventListener('beforeunload', this.onBeforeUnload);
     this.renderer.domElement.addEventListener('webglcontextlost', this.onContextLost);
     window.addEventListener('keydown', this.onCameraKeyDown);
@@ -427,6 +448,10 @@ export class GameScene {
     window.clearTimeout(this.resizeTimer);
     window.clearTimeout(this.introTimer);
     window.removeEventListener('resize', this.onResize);
+    document.removeEventListener('fullscreenchange', this.onViewportChange);
+    document.removeEventListener('webkitfullscreenchange', this.onViewportChange);
+    window.removeEventListener('orientationchange', this.onViewportChange);
+    window.visualViewport?.removeEventListener('resize', this.onViewportChange);
     window.removeEventListener('beforeunload', this.onBeforeUnload);
     window.removeEventListener('keydown', this.onCameraKeyDown);
     window.removeEventListener('keydown', this.onCameraKeysDown);
