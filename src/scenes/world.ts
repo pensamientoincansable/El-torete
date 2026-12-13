@@ -47,6 +47,7 @@ import {
   type BuildingRecord,
 } from './city-plan';
 import { buildBusinesses, type SolidBox } from './city-businesses';
+import { buildCivicBuildings } from './civic-buildings';
 import { SkyDome } from './sky-dome';
 import { SkyEnvironment } from './sky-environment';
 import { planTreeSpots } from './tree-plan';
@@ -392,7 +393,9 @@ export class World {
     return nearest;
   }
 
-  nearestLandmark(position: THREE.Vector3): { landmark: LandmarkDefinition; distance: number } | null {
+  nearestLandmark(
+    position: THREE.Vector3,
+  ): { landmark: LandmarkDefinition; distance: number } | null {
     let nearest: { landmark: LandmarkDefinition; distance: number } | null = null;
     for (const landmark of MADRID_LANDMARKS) {
       const distance = Math.hypot(landmark.x - position.x, landmark.z - position.z);
@@ -712,6 +715,8 @@ export class World {
     const businesses = buildBusinesses(this.worldRoot);
     this.buildingBounds.push(...businesses.records);
     this.solidBounds.push(...businesses.solids);
+    const civic = buildCivicBuildings(this.worldRoot);
+    this.buildingBounds.push(...civic.records);
   }
 
   /**
