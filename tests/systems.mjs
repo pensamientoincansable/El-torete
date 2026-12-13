@@ -75,6 +75,7 @@ const result = await build({
         characterAssetsInUse,
       } from './src/entities/character-model.ts';
       export { sidewalkLayout, SIDEWALK_THICKNESS } from './src/scenes/city-plan.ts';
+      export { MADRID_JUNCTIONS, MADRID_STREETS, validateMadridStreetPlan } from './src/data/madrid-street-plan.ts';
       export { buildVehicle } from './src/entities/vehicle-model.ts';
       export { roundaboutTreeSpots } from './src/scenes/tree-plan.ts';
       export { batchStaticMeshes } from './src/scenes/static-batch.ts';
@@ -153,9 +154,42 @@ const {
   CHARACTER_REGIONS,
   sidewalkLayout,
   SIDEWALK_THICKNESS,
+  MADRID_JUNCTIONS,
+  MADRID_STREETS,
+  validateMadridStreetPlan,
   buildVehicle,
 } = await import(
   `data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString('base64')}`
+);
+
+assert.deepEqual(
+  validateMadridStreetPlan(),
+  [],
+  'the vector street plan has valid vertex references',
+);
+const streetAdjacency = new Map(MADRID_JUNCTIONS.map(({ id }) => [id, new Set()]));
+for (const street of MADRID_STREETS) {
+  for (let index = 1; index < street.points.length; index += 1) {
+    streetAdjacency.get(street.points[index - 1]).add(street.points[index]);
+    streetAdjacency.get(street.points[index]).add(street.points[index - 1]);
+  }
+}
+const connectedStreetNodes = new Set();
+const streetQueue = [MADRID_JUNCTIONS[0].id];
+while (streetQueue.length) {
+  const current = streetQueue.shift();
+  if (connectedStreetNodes.has(current)) continue;
+  connectedStreetNodes.add(current);
+  streetQueue.push(...streetAdjacency.get(current));
+}
+assert.equal(
+  connectedStreetNodes.size,
+  MADRID_JUNCTIONS.length,
+  'Madrid street graph is connected',
+);
+assert.ok(
+  MADRID_STREETS.some((street) => street.points.length > 2),
+  'plan includes bent streets',
 );
 
 const storage = new Map();
