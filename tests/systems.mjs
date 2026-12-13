@@ -75,8 +75,9 @@ const result = await build({
         characterAssetsInUse,
       } from './src/entities/character-model.ts';
       export { sidewalkLayout, SIDEWALK_THICKNESS } from './src/scenes/city-plan.ts';
-      export { MADRID_JUNCTIONS, MADRID_STREETS, validateMadridStreetPlan } from './src/data/madrid-street-plan.ts';
+      export { MADRID_JUNCTIONS, MADRID_STREETS, isMadridRoad, validateMadridStreetPlan } from './src/data/madrid-street-plan.ts';
       export { buildHistoricStreetSurfaces } from './src/scenes/street-geometry.ts';
+      export { planLampSpots } from './src/scenes/street-lamps.ts';
       export { buildVehicle } from './src/entities/vehicle-model.ts';
       export { roundaboutTreeSpots } from './src/scenes/tree-plan.ts';
       export { batchStaticMeshes } from './src/scenes/static-batch.ts';
@@ -159,8 +160,10 @@ const {
   SIDEWALK_THICKNESS,
   MADRID_JUNCTIONS,
   MADRID_STREETS,
+  isMadridRoad,
   validateMadridStreetPlan,
   buildHistoricStreetSurfaces,
+  planLampSpots,
   buildVehicle,
 } = await import(
   `data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString('base64')}`
@@ -206,6 +209,15 @@ const historicalSegmentCount = MADRID_STREETS.reduce(
 );
 assert.equal(historicSurfaces.children.length, historicalSegmentCount * 5);
 assert.ok(historicSurfaces.children.every((mesh) => mesh.userData.streetSurface));
+const lampSpots = planLampSpots();
+assert.ok(
+  lampSpots.length >= 30,
+  'el plan vectorial debe mantener farolas en las calles',
+);
+assert.ok(
+  lampSpots.every((spot) => !isMadridRoad(spot.x, spot.z)),
+  'farola colocada sobre calzada',
+);
 
 const storage = new Map();
 globalThis.localStorage = {
@@ -524,14 +536,7 @@ for (const spot of treeSpots) {
     assert.ok(spot.scale * 27.46 * 0.34 < 3.4, 'la copa del árbol de rotonda invade el anillo');
     continue;
   }
-  assert.ok(
-    ROAD_POSITIONS.every((road) => Math.abs(spot.x - road) >= ROAD_HALF),
-    `árbol sobre la calzada en x=${spot.x}, z=${spot.z}`,
-  );
-  assert.ok(
-    ROAD_POSITIONS.every((road) => Math.abs(spot.z - road) >= ROAD_HALF),
-    `árbol sobre la calzada en x=${spot.x}, z=${spot.z}`,
-  );
+  assert.ok(!isMadridRoad(spot.x, spot.z), `árbol sobre la calzada en x=${spot.x}, z=${spot.z}`);
   for (const roundabout of ROUNDABOUTS) {
     assert.ok(
       Math.hypot(spot.x - roundabout.x, spot.z - roundabout.z) > 8.2,

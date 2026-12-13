@@ -193,6 +193,23 @@ export function streetJunction(id: string): StreetJunction {
   return junction;
 }
 
+/** Distancia de un punto a la calzada de cualquier polilínea del plan. */
+export function isMadridRoad(x: number, z: number, margin = 0): boolean {
+  return MADRID_STREETS.some((route) => {
+    for (let index = 1; index < route.points.length; index += 1) {
+      const a = streetJunction(route.points[index - 1]);
+      const b = streetJunction(route.points[index]);
+      const dx = b.x - a.x;
+      const dz = b.z - a.z;
+      const lengthSq = dx * dx + dz * dz;
+      if (lengthSq === 0) continue;
+      const t = Math.max(0, Math.min(1, ((x - a.x) * dx + (z - a.z) * dz) / lengthSq));
+      if (Math.hypot(x - a.x - dx * t, z - a.z - dz * t) < route.width / 2 + margin) return true;
+    }
+    return false;
+  });
+}
+
 export function validateMadridStreetPlan(): string[] {
   const issues: string[] = [];
   const used = new Set<string>();

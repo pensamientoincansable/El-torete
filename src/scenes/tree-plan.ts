@@ -11,13 +11,13 @@
  *    fuera de cualquier calzada.
  */
 
+import { ROUNDABOUTS, ROUNDABOUT_BLOCK, nearRoundabout } from './city-layout';
 import {
-  ROAD_HALF,
-  ROAD_POSITIONS,
-  ROUNDABOUTS,
-  ROUNDABOUT_BLOCK,
-  nearRoundabout,
-} from './city-layout';
+  MADRID_JUNCTIONS,
+  MADRID_STREETS,
+  isMadridRoad,
+  streetJunction,
+} from '../data/madrid-street-plan';
 import { SERVICE_POINTS } from './city-plan';
 import { TREE_MIN_GAP, type TreeSpot } from './trees';
 
@@ -62,10 +62,7 @@ function insideRect(
 }
 
 function insideRoad(x: number, z: number, margin: number): boolean {
-  return (
-    ROAD_POSITIONS.some((road) => Math.abs(x - road) < ROAD_HALF + margin) ||
-    ROAD_POSITIONS.some((road) => Math.abs(z - road) < ROAD_HALF + margin)
-  );
+  return isMadridRoad(x, z, margin);
 }
 
 /**
@@ -101,6 +98,7 @@ export function planTreeSpots(region: TreeRegion): TreeSpot[] {
     if (Math.abs(x) > CITY_LIMIT - 4 || Math.abs(z) > CITY_LIMIT - 2) return;
     if (x > CITY_EAST_EDGE - 4) return;
     if (nearRoundabout(x, z, ROUNDABOUT_BLOCK + 2.5)) return;
+    if (MADRID_JUNCTIONS.some((junction) => Math.hypot(x - junction.x, z - junction.z) < 8)) return;
     if (serviceSpots.some((spot) => Math.hypot(x - spot.x, z - spot.z) < 3.8)) return;
     if (region.driftContains(x, z, 1.5)) return;
 
@@ -122,13 +120,23 @@ export function planTreeSpots(region: TreeRegion): TreeSpot[] {
     spots.push(spot);
   };
 
-  // Filas de árboles en las dos aceras de cada calle.
-  for (const road of ROAD_POSITIONS) {
-    for (let along = -OUTER_ROW; along <= OUTER_ROW; along += TREE_SPACING) {
-      for (const side of [-1, 1]) {
-        const offset = road + side * TREE_CURB_OFFSET;
-        tryAdd(along, offset);
-        tryAdd(offset, along);
+  // Filas de arbolado sobre ambas aceras de cada polilínea, también en calles diagonales.
+  for (const route of MADRID_STREETS) {
+    for (let segment = 1; segment < route.points.length; segment += 1) {
+      const a = streetJunction(route.points[segment - 1]);
+      const b = streetJunction(route.points[segment]);
+      const dx = b.x - a.x;
+      const dz = b.z - a.z;
+      const length = Math.hypot(dx, dz);
+      if (length < TREE_SPACING) continue;
+      const nx = -dz / length;
+      const nz = dx / length;
+      const offset = route.width / 2 + (TREE_CURB_OFFSET - 4.75);
+      for (let along = 7; along < length - 6; along += TREE_SPACING) {
+        const t = along / length;
+        for (const side of [-1, 1]) {
+          tryAdd(a.x + dx * t + side * nx * offset, a.z + dz * t + side * nz * offset);
+        }
       }
     }
   }
