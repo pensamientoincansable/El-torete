@@ -98,7 +98,7 @@ export function makeFacadeTexture(quality: TextureQuality, variant: number): THR
     // Las ventanas son geometría (scenes/facades.ts) y quedan alineadas con su hueco.
   });
   // Ladrillo rojizo discreto en algunas fachadas, como edificios de barrio madrileño.
-  if (Math.abs(variant) % 3 === 0) overlayTexture(texture, brickTextureUrl, 0.16);
+  if (Math.abs(variant) % 3 === 0) overlayTexture(texture, brickTextureUrl, 0.48);
   return texture;
 }
 
@@ -147,7 +147,7 @@ export function makeAsphaltTexture(quality: TextureQuality, alongX: boolean): TH
   });
   texture.repeat.set(alongX ? 20 : 2, alongX ? 2 : 20);
   // Asfalto urbano gastado: el concreto aporta grano y parches discretos, no un patrón de losas.
-  overlayTexture(texture, concreteTextureUrl, 0.13);
+  overlayTexture(texture, concreteTextureUrl, 0.3);
   return texture;
 }
 

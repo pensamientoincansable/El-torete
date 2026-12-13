@@ -209,6 +209,10 @@ function createCharacterMaterial(
     map: texture,
     roughness: 0.84,
     metalness: 0,
+    // Relleno muy tenue: conserva el sombreado direccional, pero evita que la textura del
+    // personaje se hunda en negro bajo la luz nocturna o en caras opuestas al sol.
+    emissive: 0x28231d,
+    emissiveIntensity: 0.28,
     side: THREE.FrontSide,
   });
   const colors = [
