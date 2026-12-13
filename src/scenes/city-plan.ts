@@ -109,6 +109,37 @@ export function sidewalkFront(lot: Lot, side: Side): { x: number; z: number } {
   return { x: face.x + d.x * SIDEWALK_REACH, z: face.z + d.z * SIDEWALK_REACH };
 }
 
+/** Elige la fachada orientada a la calle vectorial más próxima; evita aceras que caen en otra calzada. */
+export function businessFrontSide(lot: Lot): Side {
+  let best: Side = 'N';
+  let bestScore = Infinity;
+  for (const side of ['N', 'S', 'E', 'W'] as const) {
+    const face = facadeCenter(lot, side);
+    const front = sidewalkFront(lot, side);
+    let distanceToRoad = Infinity;
+    for (const route of MADRID_STREETS) {
+      for (let index = 1; index < route.points.length; index += 1) {
+        const a = streetJunction(route.points[index - 1]);
+        const b = streetJunction(route.points[index]);
+        const dx = b.x - a.x;
+        const dz = b.z - a.z;
+        const lengthSq = dx * dx + dz * dz;
+        const t = Math.max(0, Math.min(1, ((face.x - a.x) * dx + (face.z - a.z) * dz) / lengthSq));
+        distanceToRoad = Math.min(
+          distanceToRoad,
+          Math.hypot(face.x - a.x - dx * t, face.z - a.z - dz * t),
+        );
+      }
+    }
+    const score = distanceToRoad + (isMadridRoad(front.x, front.z) ? 1000 : 0);
+    if (score < bestScore) {
+      bestScore = score;
+      best = side;
+    }
+  }
+  return best;
+}
+
 /** Rotación Y de un plano (rótulo) que mira hacia fuera de la fachada. */
 export function facadeYaw(side: Side): number {
   if (side === 'E') return Math.PI / 2;
@@ -536,7 +567,8 @@ export function serviceFrontOf(business: BusinessDefinition): { x: number; z: nu
     // Puerta del recinto: borde oeste de la manzana, junto a la acera de la calle x = 36.
     return { x: YARD_BLOCK.x - 10.35 - 1.35, z: YARD_BLOCK.z };
   }
-  return sidewalkFront(lotByKey(business.lot), business.side);
+  const lot = lotByKey(business.lot);
+  return sidewalkFront(lot, businessFrontSide(lot));
 }
 
 /**
@@ -549,7 +581,7 @@ export function serviceFrontOf(business: BusinessDefinition): { x: number; z: nu
 export function npcYaw(marker: string): number {
   const business = BUSINESSES.find((entry) => entry.marker === marker);
   if (!business) return 0;
-  const direction = SIDE_DIRECTION[business.side];
+  const direction = SIDE_DIRECTION[businessFrontSide(lotByKey(business.lot))];
   return Math.atan2(direction.x, direction.z);
 }
 

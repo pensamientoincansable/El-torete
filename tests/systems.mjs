@@ -176,6 +176,10 @@ assert.deepEqual(
   [],
   'the vector street plan has valid vertex references',
 );
+for (const [service, point] of Object.entries(SERVICE_POINTS)) {
+  if (service === 'scrapyard') continue;
+  assert.ok(!isMadridRoad(point.x, point.z), `servicio ${service} no debe quedar sobre la calzada`);
+}
 const streetAdjacency = new Map(MADRID_JUNCTIONS.map(({ id }) => [id, new Set()]));
 for (const street of MADRID_STREETS) {
   for (let index = 1; index < street.points.length; index += 1) {

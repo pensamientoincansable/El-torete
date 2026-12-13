@@ -10,6 +10,7 @@ import { makeSignTexture } from '../core/procedural-textures';
 import {
   BUSINESSES,
   SHOPS,
+  businessFrontSide,
   SIDE_DIRECTION,
   YARD_BLOCK,
   exteriorRects,
@@ -651,37 +652,43 @@ export function buildBusinesses(parent: THREE.Group): BusinessBuild {
   const build: BusinessBuild = { root: parent, records: [], solids: [], signs: [] };
 
   for (const definition of BUSINESSES) {
-    switch (definition.kind) {
+    const frontage =
+      definition.kind === 'yard'
+        ? definition
+        : { ...definition, side: businessFrontSide(lotByKey(definition.lot)) };
+    switch (frontage.kind) {
       case 'workshop':
-        buildWorkshop(parent, definition, build);
+        buildWorkshop(parent, frontage, build);
         break;
       case 'stall':
-        buildStall(parent, definition, build);
+        buildStall(parent, frontage, build);
         break;
       case 'orphanage':
-        buildOrphanage(parent, definition, build);
+        buildOrphanage(parent, frontage, build);
         break;
       case 'fuel':
-        buildFuel(parent, definition, build);
+        buildFuel(parent, frontage, build);
         break;
       case 'house':
-        buildHouse(parent, definition, build);
+        buildHouse(parent, frontage, build);
         break;
       case 'bank':
-        buildBank(parent, definition, build);
+        buildBank(parent, frontage, build);
         break;
       case 'jewelry':
-        buildJewelry(parent, definition, build);
+        buildJewelry(parent, frontage, build);
         break;
       case 'shop':
-        buildShop(parent, definition, build);
+        buildShop(parent, frontage, build);
         break;
       case 'yard':
-        buildYard(parent, definition, build);
+        buildYard(parent, frontage, build);
         break;
     }
   }
-  for (const shop of SHOPS) buildShop(parent, shop, build);
+  for (const shop of SHOPS) {
+    buildShop(parent, { ...shop, side: businessFrontSide(lotByKey(shop.lot)) }, build);
+  }
 
   // La fábrica ocupa la franja norte entre las calles x = -36 y x = 0.
   const isFactoryRect = (rect: Rect): boolean => rect.x0 < -18 && rect.x1 > -18 && rect.z0 < -90;
