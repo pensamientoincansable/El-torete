@@ -64,7 +64,9 @@ const result = await build({
         SIDEWALK_REACH,
         SIDEWALK_WIDTH,
         fillerBuildings,
+        LOTS,
         rectClearOfRoads,
+        YARD_BLOCK,
       } from './src/scenes/city-plan.ts';
       export {
         CHARACTER_HEIGHT,
@@ -150,7 +152,9 @@ const {
   SIDEWALK_REACH,
   SIDEWALK_WIDTH,
   fillerBuildings,
+  LOTS,
   rectClearOfRoads,
+  YARD_BLOCK,
   CHARACTER_HEIGHT,
   MODEL_HEIGHT,
   acquireCharacterAssets,
@@ -176,6 +180,34 @@ assert.deepEqual(
   [],
   'the vector street plan has valid vertex references',
 );
+assert.equal(LOTS.length, 64, 'lot keys remain stable after physical parcel relocation');
+assert.ok(
+  rectClearOfRoads({
+    x0: YARD_BLOCK.x - 10.35,
+    x1: YARD_BLOCK.x + 10.35,
+    z0: YARD_BLOCK.z - 10.35,
+    z1: YARD_BLOCK.z + 10.35,
+  }),
+  'scrapyard parcel overlaps a historic street',
+);
+for (let index = 0; index < LOTS.length; index += 1) {
+  const lot = LOTS[index];
+  assert.ok(
+    rectClearOfRoads({
+      x0: lot.x - 4.75,
+      x1: lot.x + 4.75,
+      z0: lot.z - 4.75,
+      z1: lot.z + 4.75,
+    }),
+    `parcel ${lot.key} overlaps a vector road`,
+  );
+  for (const other of LOTS.slice(index + 1)) {
+    assert.ok(
+      Math.abs(lot.x - other.x) >= 10 || Math.abs(lot.z - other.z) >= 10,
+      `parcel footprints overlap: ${lot.key} (${lot.x},${lot.z}) and ${other.key} (${other.x},${other.z})`,
+    );
+  }
+}
 for (const [service, point] of Object.entries(SERVICE_POINTS)) {
   if (service === 'scrapyard') continue;
   assert.ok(!isMadridRoad(point.x, point.z), `servicio ${service} no debe quedar sobre la calzada`);
@@ -448,7 +480,7 @@ for (const marker of WORLD_MARKERS) {
   assert.ok(reachable, `${marker.id} must have space for an interaction`);
   assert.ok(
     queue.some(([x, z]) => Math.hypot(marker.x - x, marker.z - z) <= marker.radius + 1),
-    `${marker.id} must be reachable from the starting area`,
+    `${marker.id} must be reachable from the starting area: ${marker.x}, ${marker.z}`,
   );
 }
 
