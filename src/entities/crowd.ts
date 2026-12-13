@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { soundFX } from '../core/sound';
-import { ROAD_HALF, ROAD_POSITIONS } from '../scenes/city-layout';
 import type { TrafficSignalSystem } from '../scenes/traffic-signals';
 import type { SidewalkGraph } from './sidewalk-graph';
 import crowdStats from '../assets/personajes/optimized/crowd-stats.json';
@@ -42,6 +41,9 @@ const YIELD_PATIENCE = 1.6;
 interface PedestrianAgent {
   x: number;
   z: number;
+  /** Último punto confirmado fuera de la calzada; evita deriva acumulativa por desvíos laterales. */
+  safeX: number;
+  safeZ: number;
   /** Ruta que está siguiendo, como índices de nodo. Vacía hasta que se calcula la primera. */
   path: number[];
   /** Posición dentro de la ruta. */
@@ -438,11 +440,52 @@ export class CrowdSystem {
         );
         const px = prevNode.x + (target.x - prevNode.x) * t;
         const pz = prevNode.z + (target.z - prevNode.z) * t;
-        nextX = px + (nextX - px) * 0.15;
-        nextZ = pz + (nextZ - pz) * 0.15;
+        // Proyección exacta, no mezcla: esa mezcla dejaba un 15 % de la esquiva sobre el asfalto
+        // y acumulaba deriva fotograma a fotograma en diagonales y esquinas.
+        if (this.onRoadway(px, pz)) {
+          nextX = agent.x;
+          nextZ = agent.z;
+        } else {
+          nextX = px;
+          nextZ = pz;
+        }
+      }
+      if (!this.isCrossing(previousIndex, targetIndex) && this.onRoadway(nextX, nextZ)) {
+        const safeNode = [prevNode, target]
+          .filter((node) => !this.onRoadway(node.x, node.z))
+          .sort(
+            (a, b) =>
+              Math.hypot(a.x - agent.x, a.z - agent.z) - Math.hypot(b.x - agent.x, b.z - agent.z),
+          )[0];
+        if (safeNode) {
+          nextX = safeNode.x;
+          nextZ = safeNode.z;
+        } else {
+          nextX = agent.x;
+          nextZ = agent.z;
+        }
       }
       agent.x = nextX;
       agent.z = nextZ;
+      if (!this.isCrossing(previousIndex, targetIndex) && this.onRoadway(agent.x, agent.z)) {
+        // Never retain a stale safe point from another segment: choose the nearest endpoint
+        // of the current sidewalk edge, then fall back to the saved position only if it is safe.
+        const safeNode = [prevNode, target].find((node) => !this.onRoadway(node.x, node.z));
+        if (safeNode) {
+          agent.x = safeNode.x;
+          agent.z = safeNode.z;
+        } else if (!this.onRoadway(agent.safeX, agent.safeZ)) {
+          agent.x = agent.safeX;
+          agent.z = agent.safeZ;
+        } else {
+          agent.x = prevNode.x;
+          agent.z = prevNode.z;
+        }
+      }
+      if (!this.onRoadway(agent.x, agent.z)) {
+        agent.safeX = agent.x;
+        agent.safeZ = agent.z;
+      }
       agent.headingX = moveX;
       agent.headingZ = moveZ;
       agent.phase += delta * agent.speed * (fleeing ? 8 : 5);
@@ -465,6 +508,26 @@ export class CrowdSystem {
         }
       }
     }
+    // Final invariant pass after all per-agent movement and obstacle avoidance. This also covers
+    // agents whose path was just recalculated or whose crowd separation changed their heading.
+    for (const agent of this.agents) {
+      if (agent.dead || !this.onRoadway(agent.x, agent.z)) continue;
+      const from = agent.path[Math.max(0, agent.step - 1)];
+      const to = agent.path[agent.step];
+      if (from !== undefined && to !== undefined && this.isCrossing(from, to)) continue;
+      if (!this.onRoadway(agent.safeX, agent.safeZ)) {
+        agent.x = agent.safeX;
+        agent.z = agent.safeZ;
+      } else {
+        const safe = this.graph.nodes[agent.path[Math.max(0, agent.step - 1)]];
+        if (safe && !this.onRoadway(safe.x, safe.z)) {
+          agent.x = safe.x;
+          agent.z = safe.z;
+          agent.safeX = safe.x;
+          agent.safeZ = safe.z;
+        }
+      }
+    }
     this.sweep += 1;
     this.updateMatrices();
   }
@@ -474,12 +537,7 @@ export class CrowdSystem {
    * pise asfalto fuera de un paso de cebra, aunque la esquiva o el camino lo empujen hacia allí.
    */
   private onRoadway(x: number, z: number): boolean {
-    if (Math.abs(x) > 110 || Math.abs(z) > 110) return false;
-    for (const road of ROAD_POSITIONS) {
-      if (Math.abs(x - road) < ROAD_HALF + 0.15) return true;
-      if (Math.abs(z - road) < ROAD_HALF + 0.15) return true;
-    }
-    return false;
+    return this.graph.isRoad(x, z);
   }
 
   /** Reloj propio de la multitud, para las huidas y los enfriamientos. */
@@ -605,31 +663,13 @@ export class CrowdSystem {
    * el semáforo en verde para los coches; pide el paso y, si no hay semáforo, cruza.
    */
   private waitForSignal(from: number, to: number): boolean {
-    const a = this.graph.nodes[from];
-    const b = this.graph.nodes[to];
-    const midX = (a.x + b.x) / 2;
-    const midZ = (a.z + b.z) / 2;
-    // La calle que se cruza es la del eje en el que las dos orillas no coinciden.
-    const crossingX = Math.abs(a.x - b.x) > 0.01;
-    const road = crossingX
-      ? ROAD_POSITIONS.reduce((best, line) =>
-          Math.abs(line - midX) < Math.abs(best - midX) ? line : best,
-        )
-      : ROAD_POSITIONS.reduce((best, line) =>
-          Math.abs(line - midZ) < Math.abs(best - midZ) ? line : best,
-        );
-    const along = crossingX
-      ? ROAD_POSITIONS.reduce((best, line) =>
-          Math.abs(line - midZ) < Math.abs(best - midZ) ? line : best,
-        )
-      : ROAD_POSITIONS.reduce((best, line) =>
-          Math.abs(line - midX) < Math.abs(best - midX) ? line : best,
-        );
-    const [x, z] = crossingX ? [road, along] : [along, road];
-    const axis = crossingX ? 'x' : 'z';
-    const phase = this.signals.phase(x, z, axis);
+    const crossing = this.graph.nodes[from]?.links.find((link) => link.to === to)?.crossing;
+    if (!crossing) return false;
+    // Los controladores se consultan por intersección. Para cruces no semaforizados
+    // `phase` devuelve none y se cruza sin esperar, como en una calle residencial.
+    const phase = this.signals.phase(crossing.x, crossing.z, 'x');
     if (phase === 'none' || phase === 'red') return false;
-    this.signals.requestCrossing(x, z, axis);
+    this.signals.requestCrossing(crossing.x, crossing.z, 'x');
     return true;
   }
 
@@ -651,7 +691,11 @@ export class CrowdSystem {
       const candidates: Array<{ from: number; to: number }> = [];
       this.graph.nodes.forEach((node, from) => {
         for (const link of node.links) {
-          if (!link.crosswalk) candidates.push({ from, to: link.to });
+          if (link.crosswalk) continue;
+          const target = this.graph.nodes[link.to];
+          const midpointX = (node.x + target.x) / 2;
+          const midpointZ = (node.z + target.z) / 2;
+          if (!this.graph.isRoad(midpointX, midpointZ)) candidates.push({ from, to: link.to });
         }
       });
       for (let index = 0; index < this.capacity; index += 1) {
@@ -663,13 +707,16 @@ export class CrowdSystem {
         };
         const node = this.graph.nodes[pick.from];
         const target = this.graph.nodes[pick.to];
-        // Se nace a mitad del tramo, no en el nodo: si no, el primer fotograma lo daría por
-        // llegado y pediría ruta nueva desde un punto en el que todavía no está.
-        const progress = 0.2 + (index % 5) * 0.12;
+        // Spawn sobre un nodo válido de acera. Iniciar a mitad del enlace y calcular después
+        // una ruta desde el nodo más cercano creaba una diagonal inicial fuera de la red.
+        const initialX = node.x;
+        const initialZ = node.z;
         const length = Math.hypot(target.x - node.x, target.z - node.z) || 1;
         this.agents.push({
-          x: node.x + (target.x - node.x) * progress,
-          z: node.z + (target.z - node.z) * progress,
+          x: initialX,
+          z: initialZ,
+          safeX: initialX,
+          safeZ: initialZ,
           path: [],
           step: 0,
           speed: 1.3 + (index % 4) * 0.12,

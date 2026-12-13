@@ -1189,12 +1189,7 @@ globalThis.document ??= {
 if (typeof TrafficSignalSystemForTest === 'function') {
   const testSignals = new TrafficSignalSystemForTest();
   const testCrowd = new CrowdSystemForTest(testSignals, sidewalkGraph);
-  const onRoadway = (x, z) =>
-    ROAD_POSITIONS.some(
-      (road) =>
-        (Math.abs(x - road) < ROAD_HALF && Math.abs(z) < 110) ||
-        (Math.abs(z - road) < ROAD_HALF && Math.abs(x) < 110),
-    );
+  const onRoadway = (x, z) => sidewalkGraph.isRoad(x, z);
   let asphaltFrames = 0;
   const startPositions = testCrowd.agents.slice(0, 17).map((agent) => ({ x: agent.x, z: agent.z }));
   for (let frame = 0; frame < 60 * 60; frame += 1) {
