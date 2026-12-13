@@ -3608,31 +3608,40 @@ input:focus-visible {
 @media (pointer: coarse) and (orientation: landscape) and (max-height: 540px) {
   /* En horizontal la botonera es más ancha que el min-width de 681 px de retrato: se unifican
      los dos tamaños para no acabar con botones de 96 px en una pantalla de 360 px de alto. */
+  /* Compactar según el alto real en landscape: los estilos portrait fijan tamaños grandes y
+     en móviles estrechos ocupaban casi toda el área de juego. */
   .touch-action-stack {
-    width: 152px;
-    gap: 6px;
+    width: clamp(92px, 24vw, 124px);
+    gap: 3px;
   }
   .touch-action {
-    min-height: 44px;
+    min-height: clamp(28px, 8vh, 36px);
+    padding: 3px 5px;
+  }
+  .touch-action span {
+    font-size: clamp(10px, 3vh, 13px);
+  }
+  .touch-action b {
+    font-size: clamp(5px, 1.5vh, 7px);
   }
   .drive-pedal {
-    width: 66px;
-    height: 66px;
+    width: clamp(42px, 12vh, 56px);
+    height: clamp(42px, 12vh, 56px);
   }
   .drive-pedal--throttle {
-    width: 80px;
-    height: 80px;
+    width: clamp(50px, 15vh, 66px);
+    height: clamp(50px, 15vh, 66px);
   }
   .touch-stick {
-    width: 126px;
-    height: 126px;
+    width: clamp(76px, 25vh, 104px);
+    height: clamp(76px, 25vh, 104px);
   }
   .touch-stick__knob {
-    width: 56px;
-    height: 56px;
+    width: clamp(34px, 11vh, 44px);
+    height: clamp(34px, 11vh, 44px);
   }
   .hud-vehicle {
-    bottom: max(100px, calc(var(--safe-bottom) + 92px));
+    bottom: max(72px, calc(var(--safe-bottom) + 66px));
   }
 }
 

@@ -3,6 +3,7 @@ import type { I18n } from '../core/i18n';
 import { displayKey, type InputManager } from '../core/input';
 import type { CameraMode, GameSave, InputAction, PostEffect } from '../core/types';
 import { WORLD_MARKERS } from '../data/missions';
+import { MADRID_JUNCTIONS, MADRID_STREETS, streetJunction } from '../data/madrid-street-plan';
 import { MARKET_ITEMS } from '../data/items';
 import { VEHICLES } from '../data/vehicles';
 import { escapeHtml, simpleDialogMarkup } from './dialogs';
@@ -691,17 +692,30 @@ export class GameHud {
     context.fillRect(0, 0, width, height);
     const mapX = (x: number): number => 10 + ((x + 100) / 200) * (width - 20);
     const mapY = (z: number): number => 10 + ((100 - z) / 200) * (height - 20);
-    context.strokeStyle = 'rgba(194, 180, 154, .42)';
-    context.lineWidth = 4;
-    for (const road of [-72, -36, 0, 36, 72]) {
+    // Se dibuja la misma red vectorial que genera las calzadas; no una cuadrícula aproximada.
+    context.lineCap = 'round';
+    context.lineJoin = 'round';
+    for (const road of MADRID_STREETS) {
       context.beginPath();
-      context.moveTo(mapX(-100), mapY(road));
-      context.lineTo(mapX(100), mapY(road));
+      road.points.forEach((id, index) => {
+        const junction = streetJunction(id);
+        if (index === 0) context.moveTo(mapX(junction.x), mapY(junction.z));
+        else context.lineTo(mapX(junction.x), mapY(junction.z));
+      });
+      context.strokeStyle = 'rgba(194, 180, 154, .2)';
+      context.lineWidth = Math.max(2, road.width * (width - 20) / 200);
       context.stroke();
-      context.beginPath();
-      context.moveTo(mapX(road), mapY(100));
-      context.lineTo(mapX(road), mapY(-100));
+      context.strokeStyle = road.tier === 'avenue' ? '#c5aa7c' : 'rgba(194, 180, 154, .76)';
+      context.lineWidth = road.tier === 'avenue' ? 1.6 : 1;
       context.stroke();
+    }
+    context.fillStyle = '#b69d77';
+    for (const junction of MADRID_JUNCTIONS) {
+      if (junction.place) {
+        context.beginPath();
+        context.arc(mapX(junction.x), mapY(junction.z), 1.5, 0, Math.PI * 2);
+        context.fill();
+      }
     }
     context.fillStyle = '#d3c09d';
     for (const marker of WORLD_MARKERS) {

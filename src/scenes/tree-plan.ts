@@ -114,6 +114,20 @@ export function planTreeSpots(region: TreeRegion): TreeSpot[] {
 
     // El tronco debe quedar fuera de la calzada; la copa sí puede volar sobre el asfalto.
     if (insideRoad(x, z, ROAD_MARGIN)) return;
+    // Comprueba también la calzada vectorial real (de ancho variable): el test anterior
+    // consultaba solo la retícula heredada y dejaba pasar troncos en calles nuevas/diagonales.
+    if (MADRID_STREETS.some((route) => {
+      for (let segment = 1; segment < route.points.length; segment += 1) {
+        const a = streetJunction(route.points[segment - 1]);
+        const b = streetJunction(route.points[segment]);
+        const dx = b.x - a.x;
+        const dz = b.z - a.z;
+        const lengthSq = dx * dx + dz * dz;
+        const t = Math.max(0, Math.min(1, ((x - a.x) * dx + (z - a.z) * dz) / lengthSq));
+        if (Math.hypot(x - a.x - t * dx, z - a.z - t * dz) < route.width / 2 + 0.65) return true;
+      }
+      return false;
+    })) return;
     // Y no pueden tocar fachadas ni mobiliario sólido.
     if (region.blocked.some((rect) => insideRect(x, z, 0.85, rect))) return;
     if (spots.some((other) => Math.hypot(other.x - x, other.z - z) < TREE_MIN_GAP)) return;

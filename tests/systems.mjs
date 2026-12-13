@@ -258,7 +258,11 @@ const historicalSegmentCount = MADRID_STREETS.reduce(
   (sum, street) => sum + street.points.length - 1,
   0,
 );
-assert.equal(historicSurfaces.children.length, historicalSegmentCount * 5);
+assert.ok(
+  historicSurfaces.children.length >= historicalSegmentCount * 3 + 1 &&
+    historicSurfaces.children.length <= historicalSegmentCount * 3 + MADRID_STREETS.length * 2,
+  'calzadas/bordillos por tramo y aceras fusionadas en superficies de esquina',
+);
 assert.ok(historicSurfaces.children.every((mesh) => mesh.userData.streetSurface));
 const lampSpots = planLampSpots();
 assert.ok(lampSpots.length >= 30, 'el plan vectorial debe mantener farolas en las calles');
