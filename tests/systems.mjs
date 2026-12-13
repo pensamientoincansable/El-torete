@@ -84,6 +84,7 @@ const result = await build({
       export { buildSidewalkGraph as buildCrowdGraph } from './src/entities/sidewalk-graph.ts';
       export { CrowdSystem as CrowdSystemForTest } from './src/entities/crowd.ts';
       export { TrafficSignalSystem as TrafficSignalSystemForTest } from './src/scenes/traffic-signals.ts';
+      export { HistoricTrafficSystem as HistoricTrafficSystemForTest } from './src/entities/historic-traffic.ts';
       export * as THREE from 'three';`,
     resolveDir: process.cwd(),
     loader: 'ts',
@@ -137,6 +138,7 @@ const {
   buildCrowdGraph,
   CrowdSystemForTest,
   TrafficSignalSystemForTest,
+  HistoricTrafficSystemForTest,
   ROAD_WIDTH,
   ROUNDABOUTS,
   MAP_HALF,
@@ -1219,4 +1221,24 @@ if (typeof TrafficSignalSystemForTest === 'function') {
   console.log(
     `Multitud: red de ${sidewalkGraph.nodes.length} nodos conectada, peatones sin pisar calzada y en movimiento.`,
   );
+}
+if (
+  typeof HistoricTrafficSystemForTest === 'function' &&
+  typeof TrafficSignalSystemForTest === 'function'
+) {
+  const traffic = new HistoricTrafficSystemForTest(new TrafficSignalSystemForTest());
+  traffic.setDensity(1);
+  const graph = buildCrowdGraph();
+  for (let frame = 0; frame < 600; frame += 1) {
+    traffic.update(1 / 60);
+    if (frame % 30 !== 0) continue;
+    for (const vehicle of traffic.root.children) {
+      assert.ok(
+        graph.isRoad(vehicle.position.x, vehicle.position.z),
+        `vehículo fuera de calzada vectorial: ${vehicle.position.x.toFixed(2)}, ${vehicle.position.z.toFixed(2)}`,
+      );
+    }
+  }
+  traffic.dispose();
+  console.log('Tráfico: flota sobre trazados vectoriales durante 10 s, sin salirse de calzada.');
 }

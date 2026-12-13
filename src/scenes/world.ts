@@ -22,17 +22,12 @@ import {
   releaseCharacterAssets,
   type CharacterModel,
 } from '../entities/character-model';
-import { TrafficSystem } from '../entities/traffic';
+import { HistoricTrafficSystem as TrafficSystem } from '../entities/historic-traffic';
 import { TrafficSignalSystem } from './traffic-signals';
 import { buildRoundabouts, roundaboutMaterials } from './roundabouts';
 import { buildHistoricStreetSurfaces } from './street-geometry';
 import { buildBuildingDetails, type BuildingDetails } from './facades';
-import {
-  ROUNDABOUT_BLOCK,
-  ROUNDABOUTS,
-  RING,
-  nearRoundabout,
-} from './city-layout';
+import { ROUNDABOUT_BLOCK, ROUNDABOUTS, RING, nearRoundabout } from './city-layout';
 import { ExhaustSmokeSystem, type ExhaustEmitterState } from '../entities/exhaust-smoke';
 import { createTrafficCar } from '../entities/vehicle';
 import { DriftTrack, buildDriftTrack, buildEastFence } from './drift-track';

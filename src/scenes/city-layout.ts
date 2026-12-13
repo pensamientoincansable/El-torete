@@ -3,6 +3,8 @@
  * Todo el tráfico, los peatones y el mundo leen estas constantes para mantenerse coherentes.
  */
 
+import { MADRID_JUNCTIONS } from '../data/madrid-street-plan';
+
 export const ROAD_POSITIONS = [-72, -36, 0, 36, 72] as const;
 export const ROAD_WIDTH = 9.5;
 export const ROAD_HALF = ROAD_WIDTH / 2;
@@ -34,12 +36,8 @@ export const ROUNDABOUTS: readonly RoundaboutDefinition[] = [
 ];
 
 /** Cruces con semáforo: solo 4 de los 20 cruces posibles, en el anillo interior de la ciudad. */
-export const SIGNAL_INTERSECTIONS: ReadonlyArray<{ x: number; z: number }> = [
-  { x: -36, z: -36 },
-  { x: 36, z: -36 },
-  { x: -36, z: 36 },
-  { x: 36, z: 36 },
-];
+export const SIGNAL_INTERSECTIONS: ReadonlyArray<{ x: number; z: number }> =
+  MADRID_JUNCTIONS.filter((junction) => junction.signal).map(({ x, z }) => ({ x, z }));
 
 /** Regla de tiempos: 20 s en verde para un eje, 3 s en rojo de despeje, después el otro eje. */
 export const GREEN_SECONDS = 20;
