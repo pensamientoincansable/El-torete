@@ -414,9 +414,81 @@ export const SHOPS: readonly BusinessDefinition[] = [
 ];
 
 /** Parcelas ya ocupadas por un negocio (no reciben edificio de relleno). */
+export interface CivicSite {
+  id: string;
+  lot: string;
+  kind:
+    | 'church'
+    | 'police'
+    | 'court'
+    | 'hospital'
+    | 'laboratory'
+    | 'cinema'
+    | 'townhall'
+    | 'social-security';
+  title: string;
+  color: number;
+  height: number;
+}
+
+/** Equipamientos distribuidos por proximidad funcional y por el centro histórico de Madrid. */
+export const CIVIC_SITES: readonly CivicSite[] = [
+  {
+    id: 'church',
+    lot: '-54:-54:SW',
+    kind: 'church',
+    title: 'PARROQUIA',
+    color: 0xb8aa8f,
+    height: 13,
+  },
+  {
+    id: 'police',
+    lot: '54:-54:NE',
+    kind: 'police',
+    title: 'COMISARÍA',
+    color: 0x8d9697,
+    height: 10,
+  },
+  { id: 'court', lot: '54:-54:SE', kind: 'court', title: 'JUZGADO', color: 0xb2a58e, height: 9 },
+  {
+    id: 'hospital',
+    lot: '18:54:SE',
+    kind: 'hospital',
+    title: 'HOSPITAL',
+    color: 0xc9c4b5,
+    height: 11,
+  },
+  {
+    id: 'laboratory',
+    lot: '18:54:NE',
+    kind: 'laboratory',
+    title: 'LABORATORIO',
+    color: 0xb8c2b5,
+    height: 8,
+  },
+  { id: 'cinema', lot: '-18:54:SW', kind: 'cinema', title: 'CINE', color: 0x9d7565, height: 8 },
+  {
+    id: 'townhall',
+    lot: '-18:-18:SW',
+    kind: 'townhall',
+    title: 'CASA DE LA VILLA',
+    color: 0xb4a58a,
+    height: 12,
+  },
+  {
+    id: 'social-security',
+    lot: '-18:54:SE',
+    kind: 'social-security',
+    title: 'SEGURIDAD SOCIAL',
+    color: 0x9c9b91,
+    height: 9,
+  },
+];
+
 const RESERVED_LOTS = new Set<string>([
   ...BUSINESSES.map((business) => business.lot),
   ...SHOPS.map((shop) => shop.lot),
+  ...CIVIC_SITES.map((site) => site.lot),
 ]);
 
 /** Manzana completa del desguace: no se construye nada en sus parcelas salvo el recinto. */

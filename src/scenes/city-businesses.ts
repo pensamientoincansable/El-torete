@@ -614,6 +614,38 @@ function buildExteriorWarehouses(
   }
 }
 
+/** Campo de fútbol de barrio en el borde sur, sustituyendo las naves de esa parcela exterior. */
+function buildFootballPitch(parent: THREE.Group, bounds: Rect): void {
+  const width = bounds.x1 - bounds.x0;
+  const depth = bounds.z1 - bounds.z0;
+  const x = (bounds.x0 + bounds.x1) / 2;
+  const z = (bounds.z0 + bounds.z1) / 2;
+  const grass = new THREE.Mesh(
+    new THREE.PlaneGeometry(width, depth),
+    new THREE.MeshStandardMaterial({ color: 0x4e6846, roughness: 1 }),
+  );
+  grass.rotation.x = -Math.PI / 2;
+  grass.position.set(x, 0.035, z);
+  grass.receiveShadow = true;
+  parent.add(grass);
+  const lineMaterial = new THREE.MeshBasicMaterial({ color: 0xd9d2b7 });
+  const line = (w: number, h: number, px: number, pz: number): void => {
+    const marking = new THREE.Mesh(new THREE.PlaneGeometry(w, h), lineMaterial);
+    marking.rotation.x = -Math.PI / 2;
+    marking.position.set(px, 0.045, pz);
+    parent.add(marking);
+  };
+  line(width - 1.2, 0.12, x, bounds.z0 + 0.6);
+  line(width - 1.2, 0.12, x, bounds.z1 - 0.6);
+  line(0.12, depth - 1.2, bounds.x0 + 0.6, z);
+  line(0.12, depth - 1.2, bounds.x1 - 0.6, z);
+  line(0.12, depth - 1.2, x, z);
+  const center = new THREE.Mesh(new THREE.TorusGeometry(1.15, 0.08, 5, 24), lineMaterial);
+  center.rotation.x = Math.PI / 2;
+  center.position.set(x, 0.05, z);
+  parent.add(center);
+}
+
 /** Construye todos los negocios y elementos fijos de parcela. */
 export function buildBusinesses(parent: THREE.Group): BusinessBuild {
   const build: BusinessBuild = { root: parent, records: [], solids: [], signs: [] };
@@ -653,8 +685,12 @@ export function buildBusinesses(parent: THREE.Group): BusinessBuild {
 
   // La fábrica ocupa la franja norte entre las calles x = -36 y x = 0.
   const isFactoryRect = (rect: Rect): boolean => rect.x0 < -18 && rect.x1 > -18 && rect.z0 < -90;
+  const pitch = { x0: -26.5, x1: -9.5, z0: 80.5, z1: 97.5 };
+  const occupiedByPitch = (rect: Rect): boolean =>
+    rect.x0 < pitch.x1 && rect.x1 > pitch.x0 && rect.z0 < pitch.z1 && rect.z1 > pitch.z0;
   buildFactory(parent, build);
-  buildExteriorWarehouses(parent, build, isFactoryRect);
+  buildExteriorWarehouses(parent, build, (rect) => isFactoryRect(rect) || occupiedByPitch(rect));
+  buildFootballPitch(parent, pitch);
 
   return build;
 }
