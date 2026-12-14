@@ -872,7 +872,7 @@ export class World {
       const head = new THREE.Vector3(spot.x, 0.075, spot.z).addScaledVector(toward, 1.22);
       object.position.copy(head);
       object.rotation.set(-Math.PI / 2, 0, 0);
-      object.scale.set(5.5, 5.5, 1);
+      object.scale.set(7.2, 7.2, 1);
       object.updateMatrix();
       glows.setMatrixAt(index, object.matrix);
     });
