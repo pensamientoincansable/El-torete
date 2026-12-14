@@ -77,8 +77,18 @@ function readBindings(): KeyBindings {
   try {
     const raw = localStorage.getItem(BINDINGS_KEY);
     if (!raw) return { ...DEFAULT_BINDINGS };
-    const stored = JSON.parse(raw) as Partial<KeyBindings>;
-    return { ...DEFAULT_BINDINGS, ...stored };
+    const stored = JSON.parse(raw) as Partial<Record<keyof KeyBindings, unknown>>;
+    const actions = Object.keys(DEFAULT_BINDINGS) as Array<keyof KeyBindings>;
+    const values = actions.map((action) => stored[action]);
+    // Una clave solo puede controlar una acción. Si los datos guardados son antiguos o están
+    // dañados, restablecemos el conjunto completo para evitar combinaciones inalcanzables.
+    if (
+      values.every((value) => typeof value === 'string' && value.length > 0 && value.length <= 40) &&
+      new Set(values).size === actions.length
+    ) {
+      return Object.fromEntries(actions.map((action) => [action, stored[action]])) as KeyBindings;
+    }
+    return { ...DEFAULT_BINDINGS };
   } catch {
     return { ...DEFAULT_BINDINGS };
   }
