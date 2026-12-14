@@ -5,14 +5,17 @@ import { pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+
+await MeshoptDecoder.ready;
 
 /**
  * Prueba de humo del protagonista en Node, sin navegador.
  *
  * Compila los dos módulos de personaje con `esbuild` (sustituyendo los `?url` de Vite por cadenas)
- * y monta un `AnimationMixer` real sobre el GLB optimizado. Es la prueba que cazaría pistas que
- * apunten a un hueso inexistente, un clip que falte o una altura mal escalada: el `typecheck` no
- * ve los nombres de hueso y `tests/character.mjs` solo lee el contenedor GLB.
+ * y monta un `AnimationMixer` real sobre el GLB comprimido con Meshopt. Además de cazar pistas
+ * que apunten a un hueso inexistente, comprueba que los clips no doblan brazos ni piernas: el
+ * aventurero es un relieve y cualquier giro de esos huesos abre las capas en perfil y espalda.
  */
 const root = process.cwd();
 const outDir = resolve(root, '.tmp/bundle-tests');
@@ -53,10 +56,19 @@ const adventurerModule = await import(pathToFileURL(resolve(outDir, 'adventurer-
 function parseGlb(path) {
   const data = readFileSync(path);
   const buffer = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
+  // El protagonista usa EXT_meshopt_compression: sin el decodificador GLTFLoader lanza aquí mismo.
+  const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
   return new Promise((done, fail) => {
-    new GLTFLoader().parse(buffer, '', done, fail);
+    loader.parse(buffer, '', done, fail);
   });
 }
+
+const adventurerSource = readFileSync(resolve(root, 'src/entities/adventurer-model.ts'), 'utf8');
+assert.match(
+  adventurerSource,
+  /setMeshoptDecoder\(MeshoptDecoder\)/,
+  'loadAdventurerAssets debe registrar el decodificador de Meshopt',
+);
 
 const optimized = resolve(root, 'src/assets/personajes/optimized');
 const [reparto, animaciones, aventurero] = await Promise.all([
@@ -69,6 +81,32 @@ assert.deepEqual(
   clips.map((clip) => clip.name).sort(),
   ['idle', 'jump', 'run', 'sit', 'talk', 'walk'],
 );
+let sourceMesh;
+aventurero.scene.traverse((object) => {
+  if (object.isMesh) sourceMesh = object;
+});
+assert.ok(sourceMesh, 'falta la malla del aventurero');
+assert.equal(
+  sourceMesh.geometry.getAttribute('position').count,
+  269896,
+  'la compresión debe conservar todos los vértices originales',
+);
+assert.equal(
+  sourceMesh.geometry.index.count / 3,
+  523204,
+  'la compresión debe conservar todos los triángulos originales',
+);
+assert.equal(sourceMesh.skeleton.bones.length, 11, 'faltan huesos del esqueleto');
+for (const clip of clips) {
+  assert.equal(clip.tracks.length, 3, `${clip.name} debe tener posición, giro y escala de b0`);
+  for (const track of clip.tracks) {
+    assert.equal(
+      track.name.split('.')[0],
+      'b0',
+      `${clip.name} no debe deformar las capas del relieve con ${track.name}`,
+    );
+  }
+}
 const assets = {
   scene: reparto.scene,
   clips: animaciones.animations,
@@ -92,6 +130,53 @@ try {
   const height = new THREE.Box3().setFromObject(player.root).getSize(new THREE.Vector3()).y;
   assert.ok(Math.abs(height - 1.74) < 0.01, `altura inesperada: ${height.toFixed(2)} m`);
 
+  // Los diez huesos colgantes deben seguir en reposo en todos los clips: el relieve se rompe en
+  // perfil y por detrás en cuanto se gira aunque sea un brazo o una rodilla.
+  const restBones = new Map();
+  player.root.traverse((object) => {
+    if (!object.isBone) return;
+    restBones.set(object.name, {
+      position: object.position.clone(),
+      quaternion: object.quaternion.clone(),
+    });
+  });
+  assert.equal(restBones.size, 11, 'el clon debe conservar los 11 huesos');
+  player.update(0);
+  const restSize = new THREE.Box3()
+    .setFromObject(player.root, true)
+    .getSize(new THREE.Vector3());
+  const assertRigid = (clipName) => {
+    for (const [name, rest] of restBones) {
+      if (name === 'b0') continue;
+      const bone = player.root.getObjectByName(name);
+      assert.ok(bone, `falta el hueso ${name}`);
+      assert.ok(
+        bone.position.distanceTo(rest.position) < 1e-6,
+        `${clipName} mueve la posición de ${name}`,
+      );
+      assert.ok(
+        Math.abs(bone.quaternion.dot(rest.quaternion)) > 0.999999,
+        `${clipName} gira ${name} y deforma el relieve`,
+      );
+    }
+    const rootBone = player.root.getObjectByName('b0');
+    assert.ok(
+      Math.abs(rootBone.scale.x - rootBone.scale.y) < 1e-6 &&
+        Math.abs(rootBone.scale.y - rootBone.scale.z) < 1e-6,
+      `${clipName} estira el modelo de forma no uniforme`,
+    );
+    assert.ok(Math.abs(rootBone.scale.x - 1) < 0.02, `${clipName} cambia demasiado la escala`);
+    const size = new THREE.Box3()
+      .setFromObject(player.root, true)
+      .getSize(new THREE.Vector3());
+    for (const axis of ['x', 'y', 'z']) {
+      assert.ok(
+        Math.abs(size[axis] - restSize[axis]) < restSize[axis] * 0.08,
+        `${clipName} cambia la silueta en ${axis}: ${restSize[axis].toFixed(3)} → ${size[axis].toFixed(3)}`,
+      );
+    }
+  };
+
   for (const clip of clips) {
     assert.ok(player.actions[clip.name], `falta la acción ${clip.name}`);
     for (const track of clip.tracks) {
@@ -106,6 +191,8 @@ try {
     player.play(clip, 0, clip === 'jump');
     player.update(0.12);
     assert.equal(player.current, clip, `no se pudo reproducir ${clip}`);
+    player.root.updateMatrixWorld(true);
+    assertRigid(clip);
   }
   player.play('jump', 0, true);
   player.update(0.7);
@@ -137,4 +224,7 @@ assert.deepEqual(
   [],
   'hay pistas de animación que no enganchan con el esqueleto',
 );
-console.log('Aventurero: 6 clips enlazados a 11 huesos, altura 1,74 m y reparto intacto.');
+console.log(
+  'Aventurero: 523.204 triángulos conservados, 6 clips de cuerpo rígido sobre b0, ' +
+    '11 huesos intactos, altura 1,74 m y reparto intacto.',
+);

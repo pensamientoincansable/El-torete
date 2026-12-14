@@ -1,15 +1,20 @@
 {
   "source": "aventurero/Ciudadano aventurero.glb",
   "sourceBytes": 24642360,
-  "bytes": 1702908,
+  "bytes": 2500292,
   "sourceTriangles": 523204,
-  "triangles": 78480,
+  "triangles": 523204,
   "sourceVertices": 269896,
-  "vertices": 43824,
+  "vertices": 269896,
   "height": 1.725000023841858,
   "bones": 11,
   "clips": ["idle breathe"],
-  "ratio": 0.15,
-  "error": 0.01,
-  "extensions": ["KHR_mesh_quantization"]
+  "simplify": false,
+  "compression": "EXT_meshopt_compression",
+  "level": "high",
+  "quantizePosition": 16,
+  "quantizeNormal": 8,
+  "quantizeColor": 8,
+  "quantizeWeight": 8,
+  "extensions": ["KHR_mesh_quantization", "EXT_meshopt_compression"]
 }

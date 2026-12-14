@@ -307,7 +307,8 @@ function resolvePoseClip(clip?: string): CharacterClip {
 
 /**
  * Nombres de huesos de brazo del esqueleto Mixamo del reparto (orden del esqueleto hacia la
- * mano). El aventurero ya lleva las manos al volante en su clip `sit`, así que no se ajusta aquí.
+ * mano). El aventurero conserva su relieve original en `sit`: girarle los brazos abriría las
+ * capas de la malla en los laterales y la espalda, así que no se ajusta aquí.
  */
 const ARM_BONE_NAMES = ['LeftArm', 'LeftForeArm', 'RightArm', 'RightForeArm'] as const;
 type ArmBoneName = (typeof ARM_BONE_NAMES)[number];
@@ -393,8 +394,8 @@ function addDriver(
       character.root.scale.setScalar(characterScale);
       character.play(resolvePoseClip(cfg.poseClip));
       root.add(character.root);
-      // El clip `sit` del aventurero ya coloca las manos al volante; el reparto necesita el ajuste
-      // de huesos Mixamo para conseguir la misma postura.
+      // El aventurero conserva su forma original (el clip `sit` solo inclina la raíz); el reparto
+      // necesita el ajuste de huesos Mixamo para acercar las manos al volante.
       if (!playerDriver) adjustDriverArms(character.root);
       driver.character = character;
       // No se toca `root.visible`: lo gobierna `applyPerspectiveVisibility` según haya conductor

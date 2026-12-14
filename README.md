@@ -96,7 +96,7 @@ public/       archivos estáticos de Pages
 ## Decisiones técnicas y optimizaciones
 
 - **Three.js + TypeScript estricto + Vite**, sin framework de UI ni backend. Las pantallas se cargan con `import()` y la salida se minifica; Three.js va en un chunk separado.
-- El protagonista usa el GLB optimizado del aventurero, con color por vértice y seis clips generados sobre su esqueleto de 11 huesos. Los vecinos, peatones y conductores del tráfico conservan el modelo anterior y sus animaciones Mixamo retargeteadas.
+- El protagonista usa el GLB comprimido del aventurero: conserva sus 523 204 triángulos originales desde todos los ángulos (Meshopt + cuantización, sin simplificar), lleva color por vértice y seis clips de cuerpo rígido que no separan las capas del relieve al caminar. Los vecinos, peatones y conductores del tráfico conservan el modelo anterior y sus animaciones Mixamo retargeteadas.
 - Ciudad modular con fachadas procedurales, asfalto, aceras, pasos de cebra, comercios y mobiliario urbano, con niebla para acotar el horizonte. Los edificios, ventanas y vegetación repetida usan `InstancedMesh`; los viandantes comparten seis instancias animadas y los vehículos usan `LOD`.
 - Vehículos con carrocería volumétrica, cristales, llantas, retrovisores, pintura con reflejos y ruedas directrices animadas; geometría estática fusionada para reducir llamadas de dibujo.
 - Tráfico con un pool fijo reutilizable y colisiones; lluvia como un único buffer de puntos. No se cargan modelos ni texturas remotas, de modo que no hay peticiones de assets de terceros ni problemas de CORS.

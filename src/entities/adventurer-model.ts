@@ -1,18 +1,22 @@
 /**
  * Protagonista: el aventurero de `src/assets/personajes/aventurero`.
  *
- * El GLB optimizado trae color por vértice (sin textura), 11 huesos (`b0`…`b10`) y un único clip
- * de respiración. Es un esqueleto mucho más simple que el Mixamo de 65 huesos que usan los
- * vecinos, así que sus animaciones no se pueden retargetear: se generan aquí con pistas de giro
- * sobre los huesos del propio modelo. Así el protagonista conserva andar, correr, salto, postura
- * sentada y conversación sin mezclar dos rigs incompatibles.
+ * El GLB comprimido conserva **todos** los 523 204 triángulos y 269 896 vértices del original.
+ * No es una malla tubular: es un relieve fotográfico con profundidad, con color en `COLOR_0` y
+ * once huesos (`b0`…`b10`). Su único clip original anima exclusivamente `b0`. Si se giran por su
+ * cuenta los huesos de brazos, piernas o tronco, las capas del relieve se separan: la vista
+ * frontal aguanta, pero aparecen cuñas y agujeros en los laterales y la espalda, sobre todo al
+ * caminar. Por eso las seis animaciones de este módulo mueven **solo la raíz `b0`**, como cuerpo
+ * rígido (balanceo, cabeceo y respiración uniformes), y dejan los otros diez huesos en reposo.
+ * La silueta original se mantiene idéntica desde cualquier ángulo y en cualquier clip.
  *
- * La nariz mira a **+z**, igual que el modelo anterior y que `atan2(dirX, dirZ)` de `PlayerEntity`:
- * un giro negativo en X adelanta una extremidad colgante. `b0` son las caderas; de él cuelgan el
- * tronco (`b1`, `b2`), los brazos (`b3`–`b6`) y las piernas (`b7`–`b10`).
+ * La nariz mira a **+z**, igual que el modelo anterior y que `atan2(dirX, dirZ)` de `PlayerEntity`.
+ * El GLB usa `EXT_meshopt_compression` + `KHR_mesh_quantization`: `GLTFLoader` necesita el
+ * `MeshoptDecoder` de Three antes de leerlo. La compresión no elimina geometría.
  */
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 import adventurerUrl from '../assets/personajes/optimized/aventurero.glb?url';
 import type { CharacterClip, CharacterModel } from './character-model';
@@ -22,19 +26,28 @@ export const ADVENTURER_HEIGHT = 1.725;
 /** Altura de las caderas (`b0`) en reposo, en metros. La usa el ancla del asiento del coche. */
 export const ADVENTURER_HIP_HEIGHT = 0.7537453174591064;
 
+/** Nombres de los once huesos, para comprobar que el esqueleto sigue completo. */
 const BONE_NAMES = ['b0', 'b1', 'b2', 'b3', 'b4', 'b5', 'b6', 'b7', 'b8', 'b9', 'b10'] as const;
-type BoneName = (typeof BONE_NAMES)[number];
-type Angles = [number, number, number];
-const ZERO: Angles = [0, 0, 0];
+const ROOT_BONE = 'b0';
 const TAU = Math.PI * 2;
 
-interface Pose {
-  /** Desplazamiento lateral de las caderas. */
-  rootX: number;
-  /** Altura absoluta de `b0`: el clip de posición sustituye el valor de reposo. */
-  rootY: number;
-  /** Rotación local de cada hueso, en radianes (X = balanceo adelante/atrás). */
-  angles: Partial<Record<BoneName, Angles>>;
+interface RigidPose {
+  /** Desplazamiento de la raíz respecto a su posición de reposo, en metros. */
+  x: number;
+  y: number;
+  z: number;
+  /** Cabeceo, guiñada y balanceo de todo el modelo, en radianes. */
+  pitch: number;
+  yaw: number;
+  roll: number;
+  /** Escala uniforme: nunca se estira un eje más que otro. */
+  scale: number;
+}
+
+interface RestPose {
+  x: number;
+  y: number;
+  z: number;
 }
 
 export interface AdventurerAssets {
@@ -43,20 +56,21 @@ export interface AdventurerAssets {
 }
 
 /**
- * Construye un clip con pistas para **todos** los huesos, aunque no se muevan. Si un clip dejara
- * de escribir brazos o piernas, al fundirse con el siguiente esas extremidades se quedarían en la
- * última pose en vez de volver a reposo.
+ * Construye un clip de **cuerpo rígido**: tres pistas, todas sobre `b0`. No se escriben pistas
+ * para brazos, piernas ni tronco: así ningún fundido entre clips puede doblar el relieve y romper
+ * las vistas laterales o traseras.
  */
 function buildClip(
   name: CharacterClip,
   duration: number,
   frames: number,
-  poseAt: (phase: number) => Pose,
+  rest: RestPose,
+  poseAt: (phase: number) => RigidPose,
 ): THREE.AnimationClip {
   const times = new Float32Array(frames);
-  const rootPositions = new Float32Array(frames * 3);
-  const rotations = {} as Record<BoneName, Float32Array>;
-  for (const bone of BONE_NAMES) rotations[bone] = new Float32Array(frames * 4);
+  const positions = new Float32Array(frames * 3);
+  const rotations = new Float32Array(frames * 4);
+  const scales = new Float32Array(frames * 3);
   const quaternion = new THREE.Quaternion();
   const euler = new THREE.Euler(0, 0, 0, 'XYZ');
 
@@ -64,158 +78,116 @@ function buildClip(
     const phase = frame / (frames - 1);
     const pose = poseAt(phase);
     times[frame] = phase * duration;
-    rootPositions.set([pose.rootX, pose.rootY, 0], frame * 3);
-    for (const bone of BONE_NAMES) {
-      const [x, y, z] = pose.angles[bone] ?? ZERO;
-      quaternion.setFromEuler(euler.set(x, y, z, 'XYZ'));
-      rotations[bone].set([quaternion.x, quaternion.y, quaternion.z, quaternion.w], frame * 4);
-    }
+    positions.set([rest.x + pose.x, rest.y + pose.y, rest.z + pose.z], frame * 3);
+    quaternion.setFromEuler(euler.set(pose.pitch, pose.yaw, pose.roll, 'XYZ'));
+    rotations.set([quaternion.x, quaternion.y, quaternion.z, quaternion.w], frame * 4);
+    scales.set([pose.scale, pose.scale, pose.scale], frame * 3);
   }
 
-  const tracks: THREE.KeyframeTrack[] = [
-    new THREE.VectorKeyframeTrack('b0.position', times, rootPositions),
-  ];
-  for (const bone of BONE_NAMES) {
-    tracks.push(new THREE.QuaternionKeyframeTrack(`${bone}.quaternion`, times, rotations[bone]));
-  }
-  return new THREE.AnimationClip(name, duration, tracks);
+  return new THREE.AnimationClip(name, duration, [
+    new THREE.VectorKeyframeTrack(`${ROOT_BONE}.position`, times, positions),
+    new THREE.QuaternionKeyframeTrack(`${ROOT_BONE}.quaternion`, times, rotations),
+    new THREE.VectorKeyframeTrack(`${ROOT_BONE}.scale`, times, scales),
+  ]);
 }
 
-function locomotionPose(phase: number, restY: number, running: boolean): Pose {
-  const cycle = phase * TAU;
-  const wave = Math.sin(cycle);
-  const swing = wave * (running ? 0.72 : 0.48);
-  const bob = Math.abs(Math.sin(cycle)) * (running ? 0.035 : 0.018);
-  const lean = running ? 0.11 : 0.04;
-  const roll = wave * (running ? 0.025 : 0.015);
-  const yaw = wave * 0.015;
-  const leftLeg = -swing;
-  const rightLeg = swing;
-  // Contrabalanceo: el brazo del mismo lado va al revés que su pierna. Un giro X negativo
-  // adelanta la extremidad, así que `leftArm` positivo la echa hacia atrás.
-  const leftArm = swing * 0.7;
-  const rightArm = -swing * 0.7;
-  const leftKnee = 0.12 + Math.max(0, -leftLeg) * (running ? 0.8 : 0.55);
-  const rightKnee = 0.12 + Math.max(0, -rightLeg) * (running ? 0.8 : 0.55);
-  const leftElbow = -0.14 - Math.max(0, -leftArm) * 0.3;
-  const rightElbow = -0.14 - Math.max(0, -rightArm) * 0.3;
-  return {
-    rootX: wave * 0.008,
-    rootY: restY + bob,
-    angles: {
-      b0: [lean, yaw, roll],
-      b1: [0, -yaw * 0.5, -roll * 0.4],
-      b2: [0, yaw * 0.6, -roll * 0.5],
-      b3: [leftArm, 0, -0.08],
-      b4: [leftElbow, 0, 0],
-      b5: [rightArm, 0, 0.08],
-      b6: [rightElbow, 0, 0],
-      b7: [leftLeg, 0, 0],
-      b8: [leftKnee, 0, 0],
-      b9: [rightLeg, 0, 0],
-      b10: [rightKnee, 0, 0],
-    },
-  };
-}
-
-function idlePose(phase: number, restY: number): Pose {
+/** Respiración casi imperceptible; el original también animaba únicamente `b0`. */
+function idlePose(phase: number): RigidPose {
   const breath = Math.sin(phase * TAU);
   return {
-    rootX: 0,
-    rootY: restY + breath * 0.006,
-    angles: {
-      b0: [0, breath * 0.01, 0],
-      b1: [breath * 0.006, 0, 0],
-      b2: [-breath * 0.01, breath * 0.012, 0],
-      b3: [0.02 + breath * 0.01, 0, -0.06],
-      b4: [-0.08, 0, 0],
-      b5: [0.02 - breath * 0.01, 0, 0.06],
-      b6: [-0.08, 0, 0],
-      b7: ZERO,
-      b8: ZERO,
-      b9: ZERO,
-      b10: ZERO,
-    },
+    x: 0,
+    y: breath * 0.004,
+    z: 0,
+    pitch: breath * 0.003,
+    yaw: breath * 0.005,
+    roll: 0,
+    scale: 1 + breath * 0.0015,
   };
 }
 
-function talkPose(phase: number, restY: number): Pose {
-  const gesture = Math.sin(phase * TAU);
-  const idle = idlePose(phase, restY);
+/** Andar/correr = subir y bajar el cuerpo, inclinarlo y girarlo un poco; las piernas no se abren. */
+function locomotionPose(phase: number, running: boolean): RigidPose {
+  const cycle = phase * TAU;
+  const wave = Math.sin(cycle);
+  const bob = Math.abs(Math.sin(cycle)) * (running ? 0.038 : 0.022);
   return {
-    ...idle,
-    angles: {
-      ...idle.angles,
-      b2: [gesture * 0.06, gesture * 0.08, 0],
-      b5: [-0.25 - gesture * 0.1, 0, 0.08],
-      b6: [-0.35, 0, 0],
-    },
+    x: wave * (running ? 0.016 : 0.01),
+    y: bob - (running ? 0.014 : 0.006),
+    z: 0,
+    pitch: running ? 0.06 : 0.03,
+    yaw: wave * (running ? 0.02 : 0.015),
+    roll: wave * (running ? 0.022 : 0.012),
+    scale: 1,
   };
 }
 
-/** Pose de un solo disparo: encogida, piernas recogidas en el aire y amortiguación al aterrizar. */
-function jumpPose(phase: number, restY: number): Pose {
+/** Salto: el motor ya eleva al jugador; el clip solo encoge y estira el cuerpo rígido. */
+function jumpPose(phase: number): RigidPose {
   const air = Math.sin(Math.PI * phase);
   const crouch = Math.max(0, 1 - phase * 6) + Math.max(0, (phase - 0.85) * 6);
-  const thigh = -0.55 * air - 0.3 * crouch;
-  const knee = 1.0 * air + 0.5 * crouch;
-  const shoulder = 0.5 * air - 0.2 * crouch;
   return {
-    rootX: 0,
-    rootY: restY - 0.08 * crouch,
-    angles: {
-      b0: [0.08 * air, 0, 0],
-      b1: [-0.04 * air, 0, 0],
-      b2: [0.05 * air, 0, 0],
-      b3: [shoulder, 0, -0.08],
-      b4: [-0.4 * air, 0, 0],
-      b5: [shoulder, 0, 0.08],
-      b6: [-0.4 * air, 0, 0],
-      b7: [thigh, 0, 0],
-      b8: [knee, 0, 0],
-      b9: [thigh, 0, 0],
-      b10: [knee, 0, 0],
-    },
+    x: 0,
+    y: -0.025 * crouch,
+    z: 0,
+    pitch: 0.025 * air,
+    yaw: 0,
+    roll: 0,
+    scale: 1 - 0.012 * crouch + 0.006 * air,
   };
 }
 
-/** Muslos horizontales, rodillas dobladas y manos al volante: la postura dentro del coche. */
-function sittingPose(restY: number): Pose {
+/** Postura dentro del coche: ligera inclinación hacia el respaldo, sin doblar piernas ni brazos. */
+function sittingPose(): RigidPose {
+  return { x: 0, y: -0.012, z: 0, pitch: -0.05, yaw: 0, roll: 0, scale: 1 };
+}
+
+/** Conversación: el mismo balanceo que `idle`, con algo más de guiñada y cabeceo. */
+function talkPose(phase: number): RigidPose {
+  const gesture = Math.sin(phase * TAU);
   return {
-    rootX: 0,
-    rootY: restY,
-    angles: {
-      b0: [0, 0, 0],
-      b1: [0.04, 0, 0],
-      b2: [-0.04, 0, 0],
-      b3: [-0.75, 0, -0.08],
-      b4: [-0.55, 0, 0],
-      b5: [-0.75, 0, 0.08],
-      b6: [-0.55, 0, 0],
-      b7: [-1.2, 0, 0],
-      b8: [1.25, 0, 0],
-      b9: [-1.2, 0, 0],
-      b10: [1.25, 0, 0],
-    },
+    ...idlePose(phase),
+    pitch: gesture * 0.012,
+    yaw: gesture * 0.03,
   };
 }
 
 /** Los seis clips que espera `CharacterModel`, con el mismo nombre que los del reparto. */
 export function createAdventurerClips(scene: THREE.Group): THREE.AnimationClip[] {
-  const restY = scene.getObjectByName('b0')?.position.y ?? ADVENTURER_HIP_HEIGHT;
-  return [
-    buildClip('idle', 3.2, 17, (phase) => idlePose(phase, restY)),
-    buildClip('walk', 1, 17, (phase) => locomotionPose(phase, restY, false)),
-    buildClip('run', 0.62, 17, (phase) => locomotionPose(phase, restY, true)),
-    buildClip('jump', 0.58, 15, (phase) => jumpPose(phase, restY)),
-    buildClip('sit', 1, 2, () => sittingPose(restY)),
-    buildClip('talk', 2.4, 17, (phase) => talkPose(phase, restY)),
+  const missing = BONE_NAMES.filter((name) => !scene.getObjectByName(name));
+  if (missing.length > 0) {
+    throw new Error(`El GLB del aventurero no tiene los huesos ${missing.join(', ')}`);
+  }
+  const root = scene.getObjectByName(ROOT_BONE);
+  const rest: RestPose = {
+    x: root?.position.x ?? 0,
+    y: root?.position.y ?? ADVENTURER_HIP_HEIGHT,
+    z: root?.position.z ?? 0,
+  };
+  const clips: THREE.AnimationClip[] = [
+    buildClip('idle', 3.2, 17, rest, idlePose),
+    buildClip('walk', 1, 17, rest, (phase) => locomotionPose(phase, false)),
+    buildClip('run', 0.62, 17, rest, (phase) => locomotionPose(phase, true)),
+    buildClip('jump', 0.58, 15, rest, jumpPose),
+    buildClip('sit', 1, 2, rest, sittingPose),
+    buildClip('talk', 2.4, 17, rest, talkPose),
   ];
+  // Defensa frente a futuros cambios: si una pista toca otro hueso, las capas del relieve se
+  // separarían otra vez en las vistas de perfil y espalda.
+  for (const clip of clips) {
+    for (const track of clip.tracks) {
+      if (track.name.split('.')[0] !== ROOT_BONE) {
+        throw new Error(`El clip ${clip.name} deforma el aventurero con la pista ${track.name}`);
+      }
+    }
+  }
+  return clips;
 }
 
 /** Carga el GLB del protagonista y prepara sus clips; la caché vive en `character-model.ts`. */
 export async function loadAdventurerAssets(): Promise<AdventurerAssets> {
-  const gltf = await new GLTFLoader().loadAsync(adventurerUrl);
+  await MeshoptDecoder.ready;
+  const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
+  const gltf = await loader.loadAsync(adventurerUrl);
   gltf.scene.traverse((object) => {
     if (!(object instanceof THREE.Mesh)) return;
     object.castShadow = true;

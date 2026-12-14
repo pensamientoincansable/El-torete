@@ -90,6 +90,20 @@ if (!assets.some((name) => name.startsWith('color-') && name.endsWith('.webp')))
   problems.push('falta la textura del personaje color.webp en dist/assets.');
 }
 
+// El GLB del aventurero está comprimido con EXT_meshopt_compression. Si el decodificador o su
+// registro desaparecieran del bundle, el protagonista no cargaría en producción aunque el GLB
+// estuviera presente y las pruebas unitarias pasaran.
+const jsChunks = assets
+  .filter((name) => name.endsWith('.js'))
+  .map((name) => readFileSync(resolve('dist/assets', name), 'utf8'))
+  .join('\n');
+if (!jsChunks.includes('EXT_meshopt_compression')) {
+  problems.push('falta GLTFLoader con soporte EXT_meshopt_compression en el bundle.');
+}
+if (!jsChunks.includes('setMeshoptDecoder(')) {
+  problems.push('el bundle no registra el decodificador de Meshopt para el aventurero.');
+}
+
 if (problems.length > 0) {
   console.error('Build verification failed:');
   for (const problem of problems) console.error(` - ${problem}`);

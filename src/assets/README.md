@@ -11,10 +11,12 @@ Los decorados, la vegetación, el tráfico y la lluvia se generan con geometría
 - `personajes/aventurero/`: el GLB original del protagonista, `Ciudadano aventurero.glb` (~24 MB).
   Es el archivo de origen y no entra en el bundle.
 - `personajes/optimized/`: lo que sirve el juego.
-  - `aventurero.glb`: el protagonista, simplificado de 523 204 a 78 480 triángulos, con color por
-    vértice, 11 huesos y atributos cuantificados (`KHR_mesh_quantization`, ~1,7 MB). Lo genera
-    `scripts/build-adventurer-player.mjs`; `src/entities/adventurer-model.ts` crea sus seis clips
-    de animación en runtime. `aventurero-stats.json` guarda las cifras del horneado.
+  - `aventurero.glb`: el protagonista, con los 523 204 triángulos y 269 896 vértices del original,
+    color por vértice y 11 huesos. Se comprime sin simplificar con `EXT_meshopt_compression` y
+    `KHR_mesh_quantization` (~2,4 MB); `GLTFLoader` registra el decodificador de Three al cargarlo.
+    Lo genera `scripts/build-adventurer-player.mjs`; `src/entities/adventurer-model.ts` crea seis
+    clips que mueven solo la raíz para conservar la forma en perfil y por detrás.
+    `aventurero-stats.json` guarda las cifras del horneado.
   - `character.glb`: malla del reparto y de los conductores del tráfico con esqueleto de 65 huesos
     (89 140 triángulos).
   - `animations.glb`: los seis clips retargeteados del reparto (idle, walk, run, jump, sit, talk).

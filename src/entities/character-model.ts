@@ -3,9 +3,10 @@
  *
  * ## Piezas
  *
- *  - `src/assets/personajes/optimized/aventurero.glb`: el protagonista, optimizado desde
- *    `aventurero/Ciudadano aventurero.glb` (523 204 → 78 480 triángulos). Lleva color por
- *    vértice y un esqueleto de 11 huesos; `adventurer-model.ts` le genera los seis clips.
+ *  - `src/assets/personajes/optimized/aventurero.glb`: el protagonista, comprimido desde
+ *    `aventurero/Ciudadano aventurero.glb` sin perder ni uno de sus 523 204 triángulos
+ *    (Meshopt + cuantización). Lleva color por vértice y 11 huesos; `adventurer-model.ts`
+ *    genera seis clips de cuerpo rígido para no deformar el relieve en perfil ni por detrás.
  *  - `src/assets/personajes/optimized/character.glb`: malla del reparto, reducida del original
  *    (96 047 → 89 140 triángulos) con su esqueleto de 65 huesos (mismos nodos y `Armature` que
  *    el original, nombres limpios) y sin textura dentro.

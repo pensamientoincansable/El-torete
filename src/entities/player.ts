@@ -11,10 +11,10 @@ type MovementInput = { x: number; z: number };
 /**
  * Jugador principal.
  *
- * La malla es el aventurero optimizado (ver `adventurer-model.ts`), cargada en segundo plano:
- * mientras llega, la escena ya tiene un grupo vacío con la posición y la orientación correctas,
- * así que el resto del juego no necesita saber si el modelo está listo. Sus clips de idle, andar,
- * correr y salto se generan sobre el esqueleto de 11 huesos del propio GLB.
+ * La malla es el aventurero comprimido sin simplificar (ver `adventurer-model.ts`), cargada en
+ * segundo plano: mientras llega, la escena ya tiene un grupo vacío con la posición y la orientación
+ * correctas, así que el resto del juego no necesita saber si el modelo está listo. Sus clips de
+ * idle, andar, correr y salto mueven solo la raíz para no deformar el relieve de perfil/espalda.
  */
 export class PlayerEntity {
   readonly root: THREE.Group;
