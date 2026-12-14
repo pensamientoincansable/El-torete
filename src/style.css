@@ -3696,3 +3696,89 @@ input:focus-visible {
   font-size: 0.78rem;
   opacity: 0.75;
 }
+.map-card canvas[data-minimap] {
+  pointer-events: auto;
+  cursor: zoom-in;
+  image-rendering: auto;
+  touch-action: manipulation;
+}
+.atlas {
+  width: min(1120px, 95vw, calc(115dvh + 260px));
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 245px;
+  grid-template-rows: auto minmax(0, 1fr);
+  background: #131922;
+  color: #fff1d8;
+  border: 1px solid #766b5b;
+  box-shadow: 0 16px 60px #0009;
+  max-height: 92dvh;
+  overflow: auto;
+}
+.atlas header {
+  grid-column: 1/-1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 16px;
+  letter-spacing: 0.12em;
+  font: bold 13px monospace;
+  color: var(--cyan);
+}
+.atlas canvas {
+  width: 100%;
+  align-self: center;
+  background: center / 100% 100% url('../media/image/Madrid 1985.jpg');
+}
+.atlas nav {
+  overflow: auto;
+  min-height: 0;
+  padding: 5px;
+  touch-action: pan-y;
+}
+.atlas button {
+  background: #202633;
+  color: inherit;
+  border: 0;
+  cursor: pointer;
+  padding: 9px;
+  font: 13px sans-serif;
+}
+.atlas nav button {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+  margin-bottom: 3px;
+}
+.atlas button:hover,
+.atlas button[aria-pressed='true'] {
+  background: #493042;
+  color: #ffacd4;
+}
+.atlas b {
+  background: #ffce83;
+  color: #12161d;
+  border-radius: 50%;
+  min-width: 21px;
+  line-height: 21px;
+  text-align: center;
+}
+.atlas [aria-pressed='true'] b {
+  background: #ff77b4;
+}
+.atlas small {
+  margin-left: auto;
+  white-space: nowrap;
+  color: #91dedb;
+}
+@media (max-aspect-ratio: 1/1) {
+  .atlas {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto auto minmax(0, 1fr);
+    height: 90dvh;
+  }
+  .atlas nav {
+    min-height: 0;
+  }
+}

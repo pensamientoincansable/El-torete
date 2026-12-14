@@ -13,7 +13,7 @@
 
 import { ROAD_HALF, ROAD_POSITIONS, RING, ROUNDABOUTS } from './city-layout';
 import { MADRID_STREETS, isMadridRoad, streetJunction } from '../data/madrid-street-plan';
-import { VEHICLES } from '../data/vehicles';
+import { DriftTrack, DRIFT_TRACK_WIDTH } from './drift-track';
 
 /** Distancia del eje de una calle al límite de edificación (calzada + acera). */
 export const BUILD_LINE = 7.15;
@@ -81,126 +81,88 @@ const GRID_LOTS: readonly Lot[] = BLOCK_CENTERS.flatMap((blockX) =>
   ),
 );
 
-function vectorParcelSites(count: number): Array<{ x: number; z: number }> {
-  const sites: Array<{ x: number; z: number }> = [];
-  const footprint = LOT_HALF + 0.25;
-  for (const route of MADRID_STREETS) {
-    for (let segment = 1; segment < route.points.length; segment += 1) {
-      const a = streetJunction(route.points[segment - 1]);
-      const b = streetJunction(route.points[segment]);
-      const dx = b.x - a.x;
-      const dz = b.z - a.z;
-      const length = Math.hypot(dx, dz);
-      if (length < 20) continue;
-      const nx = -dz / length;
-      const nz = dx / length;
-      const offsets = [
-        route.width / 2 + SIDEWALK_WIDTH + LOT_HALF + 0.65,
-        route.width / 2 + SIDEWALK_WIDTH + LOT_HALF + 4.5,
-        route.width / 2 + SIDEWALK_WIDTH + LOT_HALF + 8.5,
-        route.width / 2 + SIDEWALK_WIDTH + LOT_HALF + 12.5,
-      ];
-      for (const offset of offsets) {
-        for (let along = 10; along < length - 8; along += 12) {
-          const t = along / length;
-          for (const side of [-1, 1]) {
-            const candidate = {
-              x: a.x + dx * t + side * nx * offset,
-              z: a.z + dz * t + side * nz * offset,
-            };
-            const rect = {
-              x0: candidate.x - LOT_HALF,
-              x1: candidate.x + LOT_HALF,
-              z0: candidate.z - LOT_HALF,
-              z1: candidate.z + LOT_HALF,
-            };
-            if (Math.abs(candidate.x) > 89 || Math.abs(candidate.z) > 89 || !rectClearOfRoads(rect))
-              continue;
-            if (Math.hypot(candidate.x + 34, candidate.z + 40) < 12) continue;
-            if (
-              VEHICLES.some(
-                (vehicle) =>
-                  Math.hypot(candidate.x - vehicle.spawn.x, candidate.z - vehicle.spawn.z) < 12,
-              )
-            )
-              continue;
-            if (
-              sites.some(
-                (site) =>
-                  Math.abs(site.x - candidate.x) < footprint * 2 &&
-                  Math.abs(site.z - candidate.z) < footprint * 2,
-              )
-            )
-              continue;
-            sites.push(candidate);
-            if (sites.length >= count) return sites;
-          }
-        }
-      }
-    }
-  }
-  // Rellena las parcelas restantes con una malla de respaldo recortada por los corredores reales;
-  // mantiene la densidad de edificios sin volver a poner una fachada sobre las calles diagonales.
-  for (const stagger of [0, 5]) {
-    for (let x = -94 + stagger; x <= 94 && sites.length < count; x += 10) {
-      for (let z = -94 + stagger; z <= 94 && sites.length < count; z += 10) {
-        const candidate = { x, z };
-        const rect = {
-          x0: x - LOT_HALF,
-          x1: x + LOT_HALF,
-          z0: z - LOT_HALF,
-          z1: z + LOT_HALF,
-        };
-        if (!rectClearOfRoads(rect) || Math.hypot(x + 34, z + 40) < 12) continue;
-        if (VEHICLES.some((vehicle) => Math.hypot(x - vehicle.spawn.x, z - vehicle.spawn.z) < 12))
-          continue;
-        if (
-          sites.some(
-            (site) => Math.abs(site.x - x) < footprint * 2 && Math.abs(site.z - z) < footprint * 2,
-          )
-        )
-          continue;
-        sites.push(candidate);
-      }
-    }
-  }
-  return sites;
-}
+const OUTERMOST_ROAD = Math.max(...ROAD_POSITIONS);
+export const YARD_BLOCK = { x: 35, z: -80 };
+const circuit = new DriftTrack();
 
-const vectorSites = vectorParcelSites(GRID_LOTS.length);
-const businessLotPriority = [
-  '-18:18:NE',
-  '-18:-18:NE',
-  '-54:-54:NE',
-  '18:18:SE',
-  '54:18:SW',
-  '-54:18:SE',
-  '-54:18:NE',
-  '18:54:NW',
-  '18:-54:SW',
-  '54:54:NW',
-];
-const priorityIndex = new Map(businessLotPriority.map((key, index) => [key, index]));
-const unassignedSites = [...vectorSites];
-const lotCoordinates = new Map<string, { x: number; z: number }>();
-for (const lot of [...GRID_LOTS].sort(
-  (a, b) => (priorityIndex.get(a.key) ?? 999) - (priorityIndex.get(b.key) ?? 999),
-)) {
-  let bestIndex = -1;
-  let bestDistance = Infinity;
-  unassignedSites.forEach((site, index) => {
-    const distance = Math.hypot(site.x - lot.x, site.z - lot.z);
-    if (distance < bestDistance) {
-      bestDistance = distance;
-      bestIndex = index;
-    }
-  });
-  const site = bestIndex >= 0 ? unassignedSites.splice(bestIndex, 1)[0] : { x: lot.x, z: lot.z };
-  lotCoordinates.set(lot.key, site);
-}
+/**
+ * Situación física de cada parcela sobre el trazado actual de calles.
+ *
+ * Las claves son las mismas manzanas de siempre (estables para negocios y misiones), pero
+ * las coordenadas ya no salen de una cuadrícula fija: se reparten por los huecos libres
+ * del plano vectorial, con las fachadas orientadas a la calle siempre que sea posible.
+ * Ninguna huella pisa calzada, acera, rotonda, circuito, aparcamiento, desguace ni nave.
+ */
+const LOT_SITES: Readonly<Record<string, { x: number; z: number }>> = {
+  '-54:-54:NW': { x: -82.61, z: 48.94 },
+  '-54:-54:NE': { x: -47.32, z: -60.99 },
+  '-54:-54:SW': { x: -60.73, z: -49.29 },
+  '-54:-54:SE': { x: -79.87, z: -16.26 },
+  '-54:-18:NW': { x: -75.36, z: 38.79 },
+  '-54:-18:NE': { x: -72.94, z: 75.92 },
+  '-54:-18:SW': { x: -72.07, z: -38.43 },
+  '-54:-18:SE': { x: -77.26, z: -6.11 },
+  '-54:18:NW': { x: -62.79, z: 77.95 },
+  '-54:18:NE': { x: -35.03, z: 13.07 },
+  '-54:18:SW': { x: 65.02, z: -78.34 },
+  '-54:18:SE': { x: -69.97, z: 28.0 },
+  '-54:54:NW': { x: 65.75, z: 59.17 },
+  '-54:54:NE': { x: 73.84, z: -10.46 },
+  '-54:54:SW': { x: 76.96, z: 1.81 },
+  '-54:54:SE': { x: 77.97, z: -22.12 },
+  '-18:-54:NW': { x: 80.05, z: -32.27 },
+  '-18:-54:NE': { x: 84.2, z: -52.57 },
+  '-18:-54:SW': { x: -84.8, z: 6.65 },
+  '-18:-54:SE': { x: -33.33, z: -54.6 },
+  '-18:-18:NW': { x: -80.12, z: 17.85 },
+  '-18:-18:NE': { x: -46.16, z: -50.84 },
+  '-18:-18:SW': { x: -74.65, z: 4.04 },
+  '-18:-18:SE': { x: -80.12, z: 28.0 },
+  '-18:18:NW': { x: -74.97, z: 86.07 },
+  '-18:18:NE': { x: 1.21, z: 22.01 },
+  '-18:18:SW': { x: -64.82, z: 88.1 },
+  '-18:18:SE': { x: -51.35, z: 82.98 },
+  '-18:54:NW': { x: 10.25, z: -70.73 },
+  '-18:54:NE': { x: -6.8, z: 40.63 },
+  '-18:54:SW': { x: -35.34, z: 82.71 },
+  '-18:54:SE': { x: 12.0, z: 70.2 },
+  '18:-54:NW': { x: 45.95, z: 70.33 },
+  '18:-54:NE': { x: 66.25, z: 69.32 },
+  '18:-54:SW': { x: 9.24, z: -47.99 },
+  '18:-54:SE': { x: -78.16, z: -66.85 },
+  '18:-18:NW': { x: -58.74, z: -59.39 },
+  '18:-18:NE': { x: -48.48, z: -71.14 },
+  '18:-18:SW': { x: 15.5, z: -58.9 },
+  '18:-18:SE': { x: -38.33, z: -72.3 },
+  '18:18:NW': { x: 11.91, z: 85.23 },
+  '18:18:NE': { x: 22.06, z: 83.36 },
+  '18:18:SW': { x: 36.31, z: 80.99 },
+  '18:18:SE': { x: 11.63, z: 26.74 },
+  '18:54:NW': { x: 3.35, z: 38.76 },
+  '18:54:NE': { x: 35.9, z: 63.5 },
+  '18:54:SW': { x: 46.46, z: 80.48 },
+  '18:54:SE': { x: 22.2, z: 67.0 },
+  '54:-54:NW': { x: 66.76, z: 79.47 },
+  '54:-54:NE': { x: 54.87, z: -71.42 },
+  '54:-54:SW': { x: -80.42, z: -48.67 },
+  '54:-54:SE': { x: 82.13, z: -42.42 },
+  '54:-18:NW': { x: -49.64, z: -81.29 },
+  '54:-18:NE': { x: -39.49, z: -82.45 },
+  '54:-18:SW': { x: 19.18, z: -82.04 },
+  '54:-18:SE': { x: -84.75, z: 65.25 },
+  '54:18:NW': { x: -83.0, z: -38.5 },
+  '54:18:NE': { x: -83.0, z: -28.3 },
+  '54:18:SW': { x: 37.65, z: 14.25 },
+  '54:18:SE': { x: -62.6, z: -82.8 },
+  '54:54:NW': { x: 49.6, z: 60.0 },
+  '54:54:NE': { x: -62.6, z: -72.6 },
+  '54:54:SW': { x: 1.8, z: 87.4 },
+  '54:54:SE': { x: 52.8, z: -82.8 },
+};
+
 export const LOTS: readonly Lot[] = GRID_LOTS.map((lot) => ({
   ...lot,
-  ...(lotCoordinates.get(lot.key) ?? { x: lot.x, z: lot.z }),
+  ...(LOT_SITES[lot.key] ?? { x: lot.x, z: lot.z }),
 }));
 
 export function lotByKey(key: string): Lot {
@@ -232,13 +194,15 @@ export function sidewalkFront(lot: Lot, side: Side): { x: number; z: number } {
   return { x: face.x + d.x * SIDEWALK_REACH, z: face.z + d.z * SIDEWALK_REACH };
 }
 
-/** Elige la fachada orientada a la calle vectorial más próxima; evita aceras que caen en otra calzada. */
+/** Elige la fachada orientada a la calle vectorial más próxima; evita calzadas y parcelas ajenas. */
 export function businessFrontSide(lot: Lot): Side {
   let best: Side = 'N';
   let bestScore = Infinity;
+  const others = LOTS.filter((candidate) => candidate.key !== lot.key);
   for (const side of ['N', 'S', 'E', 'W'] as const) {
     const face = facadeCenter(lot, side);
     const front = sidewalkFront(lot, side);
+    const direction = SIDE_DIRECTION[side];
     let distanceToRoad = Infinity;
     for (const route of MADRID_STREETS) {
       for (let index = 1; index < route.points.length; index += 1) {
@@ -254,7 +218,27 @@ export function businessFrontSide(lot: Lot): Side {
         );
       }
     }
-    const score = distanceToRoad + (isMadridRoad(front.x, front.z) ? 1000 : 0);
+    // La puerta y el caminito hasta la acera no pueden cruzar la calzada ni otra parcela.
+    let blocked = isMadridRoad(front.x, front.z);
+    for (let step = 0.2; step <= SIDEWALK_REACH + 0.01 && !blocked; step += 0.25) {
+      const x = face.x + direction.x * step;
+      const z = face.z + direction.z * step;
+      if (isMadridRoad(x, z)) blocked = true;
+      else {
+        for (const other of others) {
+          if (
+            x > other.x - LOT_HALF &&
+            x < other.x + LOT_HALF &&
+            z > other.z - LOT_HALF &&
+            z < other.z + LOT_HALF
+          ) {
+            blocked = true;
+            break;
+          }
+        }
+      }
+    }
+    const score = distanceToRoad + (blocked ? 1000 : 0);
     if (score < bestScore) {
       bestScore = score;
       best = side;
@@ -272,7 +256,6 @@ export function facadeYaw(side: Side): number {
 }
 
 /** Calle exterior más alejada del centro: a partir de ella empieza la franja exterior. */
-const OUTERMOST_ROAD = Math.max(...ROAD_POSITIONS);
 
 /** Franjas exteriores: una fila de naves por manzana, fuera de la red de calles. */
 export function exteriorRects(): Array<{ side: 'N' | 'S' | 'W'; rect: Rect }> {
@@ -331,6 +314,17 @@ function segmentIntersectsRect(
 
 /** Comprueba que una parcela deja libre calzada, bordillo y acera del trazado vectorial. */
 export function rectClearOfRoads(rect: Rect): boolean {
+  // Reserva también las barreras y el espacio entre muestras de la curva.
+  if (
+    rect.x1 > 70 &&
+    circuit.centerline.some(
+      ({ x, z }) =>
+        Math.hypot(Math.max(rect.x0 - x, 0, x - rect.x1), Math.max(rect.z0 - z, 0, z - rect.z1)) <
+        DRIFT_TRACK_WIDTH / 2 + 2,
+    )
+  )
+    return false;
+
   const clearOfStreets = MADRID_STREETS.every((route) => {
     const clearance = route.width / 2 + SIDEWALK_WIDTH;
     const expanded = {
@@ -683,42 +677,6 @@ const RESERVED_LOTS = new Set<string>([
   ...CIVIC_SITES.map((site) => site.lot),
 ]);
 
-/** Manzana del desguace, recolocada en una parcela amplia y despejada del trazado actual. */
-function findYardBlock(): { x: number; z: number } {
-  let best = { x: 54, z: -18 };
-  let bestDistance = Infinity;
-  for (let x = -85; x <= 85; x += 5) {
-    for (let z = -85; z <= 85; z += 5) {
-      const rect = {
-        x0: x - BLOCK_HALF,
-        x1: x + BLOCK_HALF,
-        z0: z - BLOCK_HALF,
-        z1: z + BLOCK_HALF,
-      };
-      if (!rectClearOfRoads(rect)) continue;
-      if (
-        LOTS.some(
-          (lot) =>
-            Math.abs(lot.x - x) < BLOCK_HALF + LOT_HALF &&
-            Math.abs(lot.z - z) < BLOCK_HALF + LOT_HALF,
-        )
-      )
-        continue;
-      const distance = Math.hypot(x - 54, z + 18);
-      if (distance < bestDistance) {
-        best = { x, z };
-        bestDistance = distance;
-      }
-    }
-  }
-  return best;
-}
-export const YARD_BLOCK = findYardBlock();
-
-export function isYardLot(lot: Lot): boolean {
-  return lot.blockX === YARD_BLOCK.x && lot.blockZ === YARD_BLOCK.z;
-}
-
 /** Punto de servicio de un negocio, en la acera de la fachada. */
 export function serviceFrontOf(business: BusinessDefinition): { x: number; z: number } {
   if (business.kind === 'yard') {
@@ -764,7 +722,7 @@ export function fillerBuildings(): BuildingRecord[] {
   };
   const records: BuildingRecord[] = [];
   for (const lot of LOTS) {
-    if (RESERVED_LOTS.has(lot.key) || isYardLot(lot)) {
+    if (RESERVED_LOTS.has(lot.key)) {
       random();
       continue;
     }
@@ -793,38 +751,5 @@ export function fillerBuildings(): BuildingRecord[] {
     });
   }
 
-  // Viviendas de las afueras: parcelas sencillas y separadas en los bordes del mapa,
-  // fuera de las calles del casco y del circuito de derrape.
-  const outerHomes = [-60, -40, -20, 0, 20, 40, 60].flatMap((along) => [
-    { x: along, z: -96 },
-    { x: along, z: 96 },
-    { x: -96, z: along },
-    { x: 96, z: along },
-  ]);
-  for (const home of outerHomes) {
-    const width = 8.8;
-    const depth = 8.8;
-    const footprint = {
-      x0: home.x - width / 2,
-      x1: home.x + width / 2,
-      z0: home.z - depth / 2,
-      z1: home.z + depth / 2,
-    };
-    if (!rectClearOfRoads(footprint)) continue;
-    const overlaps = records.some(
-      (record) =>
-        Math.abs(record.x - home.x) < (record.width + width) / 2 &&
-        Math.abs(record.z - home.z) < (record.depth + depth) / 2,
-    );
-    if (overlaps) continue;
-    records.push({
-      x: home.x,
-      z: home.z,
-      width,
-      depth,
-      height: 8.7 + Math.floor(random() * 3) * 2.9,
-      color: records.length % 7,
-    });
-  }
   return records;
 }
