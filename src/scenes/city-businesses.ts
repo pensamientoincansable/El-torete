@@ -133,7 +133,8 @@ function sign(
     bg: string;
   },
 ): void {
-  const p = onFacade(lot, side, 0.07, spec.along ?? 0);
+  // Mantén el rótulo por delante de los cristales y marcos instanciados de la fachada.
+  const p = onFacade(lot, side, 0.24, spec.along ?? 0);
   const plane = new THREE.Mesh(
     new THREE.PlaneGeometry(spec.width, spec.height),
     new THREE.MeshBasicMaterial({

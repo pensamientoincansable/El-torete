@@ -45,8 +45,20 @@ export function buildCivicBuildings(parent: THREE.Group): CivicBuildResult {
       roughness: 0.78,
     });
 
-    add(new THREE.BoxGeometry(width, height, depth), facade, x, height / 2, z);
-    add(new THREE.BoxGeometry(width * 1.04, 0.45, depth * 1.04), roof, x, height + 0.22, z);
+    if (site.kind === 'townhall') {
+      // Volumen escalonado con torre central: distingue la Casa de la Villa del tejido residencial.
+      add(new THREE.BoxGeometry(width * 0.84, height, depth * 0.84), facade, x, height / 2, z);
+      add(new THREE.BoxGeometry(width, 0.55, depth), roof, x, height + 0.27, z);
+      add(new THREE.BoxGeometry(width * 0.48, height * 0.48, depth * 0.48), facade,
+        x, height + height * 0.24, z);
+      add(new THREE.ConeGeometry(width * 0.34, 2.8, 4), roof,
+        x, height + height * 0.48 + 1.4, z).rotation.y = Math.PI / 4;
+      add(new THREE.BoxGeometry(0.14, 1.1, 0.14), trim,
+        x, height + height * 0.48 + 3.25, z);
+    } else {
+      add(new THREE.BoxGeometry(width, height, depth), facade, x, height / 2, z);
+      add(new THREE.BoxGeometry(width * 1.04, 0.45, depth * 1.04), roof, x, height + 0.22, z);
+    }
 
     if (site.kind === 'church') {
       add(
