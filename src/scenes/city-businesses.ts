@@ -9,6 +9,10 @@ import * as THREE from 'three';
 import { makeSignTexture } from '../core/procedural-textures';
 import {
   BUSINESSES,
+  LOTS,
+  LOT_HALF,
+  BLOCK_HALF,
+  rectClearOfRoads,
   SHOPS,
   businessFrontSide,
   SIDE_DIRECTION,
@@ -514,12 +518,13 @@ function buildYard(
   segment(bounds.x1, bounds.z0, bounds.x0, bounds.z0);
 
   // Coches donantes y montones de chatarra, siempre dentro del recinto.
+  const { x: cx, z: cz } = YARD_BLOCK;
   const cars: Array<{ x: number; z: number; color: number; yaw: number }> = [
-    { x: 48.5, z: -25, color: 0x798274, yaw: 0 },
-    { x: 53.5, z: -25, color: 0x9e7659, yaw: 0 },
-    { x: 58.5, z: -25, color: 0x57717a, yaw: 0 },
-    { x: 49, z: -12.5, color: 0x8d6b63, yaw: 0 },
-    { x: 54.5, z: -12.5, color: 0x6a7b5e, yaw: 0 },
+    { x: cx + -5.5, z: cz + -6, color: 0x798274, yaw: 0 },
+    { x: cx + -0.5, z: cz + -6, color: 0x9e7659, yaw: 0 },
+    { x: cx + 4.5, z: cz + -6, color: 0x57717a, yaw: 0 },
+    { x: cx + -5, z: cz + 5.5, color: 0x8d6b63, yaw: 0 },
+    { x: cx + 0.5, z: cz + 5.5, color: 0x6a7b5e, yaw: 0 },
   ];
   for (const car of cars) {
     const group = new THREE.Group();
@@ -532,15 +537,15 @@ function buildYard(
   }
   for (let index = 0; index < 4; index += 1) {
     box(parent, [1.6, 1.1, 1.6], 0x777166, [
-      56 + (index % 2) * 1.8,
+      cx + 2 + (index % 2) * 1.8,
       0.55,
-      -17 + Math.floor(index / 2) * 1.8,
+      cz + 1 + Math.floor(index / 2) * 1.8,
     ]);
   }
   // Cobertizo de chatarra en la esquina norte del recinto.
-  build.records.push({ x: 60.5, z: -10.2, width: 6, depth: 4, height: 3.6, color: 0x6d6a63 });
-  box(parent, [6, 3.6, 4], 0x6d6a63, [60.5, 1.8, -10.2]);
-  box(parent, [6.2, 0.2, 4.2], 0x4b494b, [60.5, 3.7, -10.2]);
+  build.records.push({ x: cx + 6, z: cz + 7, width: 6, depth: 4, height: 3.6, color: 0x6d6a63 });
+  box(parent, [6, 3.6, 4], 0x6d6a63, [cx + 6, 1.8, cz + 7]);
+  box(parent, [6.2, 0.2, 4.2], 0x4b494b, [cx + 6, 3.7, cz + 7]);
 
   // Rótulo sobre la puerta (en el lateral oeste, mirando a la calle).
   planeAt(parent, {
@@ -595,7 +600,18 @@ function buildExteriorWarehouses(
     return seed / 233280;
   };
   for (const { side, rect } of exteriorRects()) {
-    if (skipFactory(rect)) continue;
+    const occupied = (site: { x: number; z: number }, half: number) =>
+      site.x + half > rect.x0 &&
+      site.x - half < rect.x1 &&
+      site.z + half > rect.z0 &&
+      site.z - half < rect.z1;
+    if (
+      skipFactory(rect) ||
+      !rectClearOfRoads(rect) ||
+      occupied(YARD_BLOCK, BLOCK_HALF) ||
+      LOTS.some((lot) => occupied(lot, LOT_HALF))
+    )
+      continue;
     const width = rect.x1 - rect.x0 - 1.8;
     const depth = rect.z1 - rect.z0 - 1.8;
     const x = (rect.x0 + rect.x1) / 2;

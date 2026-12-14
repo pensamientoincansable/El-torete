@@ -4,6 +4,9 @@ import { displayKey, type InputManager } from '../core/input';
 import type { CameraMode, GameSave, InputAction, PostEffect } from '../core/types';
 import { WORLD_MARKERS } from '../data/missions';
 import { MADRID_JUNCTIONS, MADRID_STREETS, streetJunction } from '../data/madrid-street-plan';
+import { DriftTrack } from '../scenes/drift-track';
+import { PARKING_LOTS } from '../scenes/parking-lots';
+import { LOTS, LOT_HALF } from '../scenes/city-plan';
 import { MARKET_ITEMS } from '../data/items';
 import { VEHICLES } from '../data/vehicles';
 import { escapeHtml, simpleDialogMarkup } from './dialogs';
@@ -78,6 +81,8 @@ export class GameHud {
   readonly input: InputManager;
   private readonly i18n: I18n;
   private readonly callbacks: GameHudCallbacks;
+  private lastFrame?: HudFrame;
+  private readonly track = new DriftTrack().centerline;
   private readonly minimap: HTMLCanvasElement;
   private readonly toastElement: HTMLElement;
   private toastTimer: number | undefined;
@@ -195,8 +200,8 @@ export class GameHud {
           <div class="rep-card"><span class="rep-card__symbol">✦</span><div class="rep-card__metrics"><span><small>${i18n.t('game.barrioRep')}</small><b data-reputation>00</b></span><span><small>${i18n.t('game.contacts')}</small><b data-contact-reputation>00</b></span><span><small>${i18n.t('game.policeRep')}</small><b data-police-reputation>00</b></span></div><div class="rep-meter"><i data-reputation-bar></i></div></div>
         </div>
         <aside class="map-card">
-          <div class="map-card__header"><span>${i18n.t('hud.map')}</span><span data-weather>${i18n.t('game.weather.clear')}</span></div>
-          <canvas data-minimap width="180" height="180" aria-label="${i18n.t('game.location')}"></canvas>
+          <div class="map-card__header"><span>${i18n.t('hud.map')} ↗</span><span data-weather>${i18n.t('game.weather.clear')}</span></div>
+          <canvas data-minimap width="540" height="540" role="button" tabindex="0" aria-haspopup="dialog" aria-label="${i18n.t('game.location')}"></canvas>
           <div class="map-card__legend"><span><i class="legend-dot legend-dot--you"></i>●</span><span><i class="legend-dot legend-dot--target"></i>◆</span><span><i class="legend-dot legend-dot--car"></i>■</span></div>
         </aside>
         <div class="hud-vehicle" data-vehicle-panel hidden>
@@ -232,6 +237,13 @@ export class GameHud {
       </div>`;
     this.minimap = root.querySelector<HTMLCanvasElement>('[data-minimap]')!;
     this.toastElement = root.querySelector<HTMLElement>('[data-toast]')!;
+    this.minimap.addEventListener('click', () => this.openMap());
+    this.minimap.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        this.openMap();
+      }
+    });
     this.bindControls();
   }
 
@@ -332,6 +344,7 @@ export class GameHud {
         debug.textContent = `${this.i18n.t('game.debugFps')} ${frame.fps}  ·  ${this.i18n.t('game.debugDraw')} ${frame.drawCalls}  ·  ${this.i18n.t('game.debugPos')} ${frame.position.x.toFixed(1)}, ${frame.position.z.toFixed(1)}`;
       }
     }
+    this.lastFrame = frame;
     this.drawMinimap(frame);
   }
 
@@ -682,16 +695,53 @@ export class GameHud {
     }
   }
 
-  private drawMinimap(frame: HudFrame): void {
-    const context = this.minimap.getContext('2d');
+  private openMap(): void {
+    const frame = this.lastFrame;
+    if (!frame || this.modal !== 'none') return;
+    const root = this.root.querySelector<HTMLElement>('[data-modal-root]')!;
+    this.modal = 'dialog';
+    this.dialogueClose = () => this.minimap.focus({ preventScroll: true });
+    const labels = WORLD_MARKERS.map((marker) => escapeHtml(this.i18n.t(marker.titleKey)));
+    root.innerHTML = `<section class="dialog-shade" role="dialog" aria-modal="true" aria-labelledby="atlas-title"><div class="atlas">
+    <header><strong id="atlas-title">${this.i18n.t('hud.map')} / MADRID · 1985</strong><button type="button" data-close-map>${this.i18n.t('game.close')} ×</button></header>
+    <canvas width="1350" height="1075" aria-label="Madrid 1985"></canvas>
+    <nav>${WORLD_MARKERS.map((m, i) => `<button type="button" aria-pressed="${m.id === frame.activeMarker}"><b>${i + 1}</b>${labels[i]}<small>${Math.round(Math.hypot(m.x - frame.position.x, m.z - frame.position.z))} m</small></button>`).join('')}</nav>
+    </div></section>`;
+    const canvas = root.querySelector('canvas')!;
+    const close = root.querySelector<HTMLButtonElement>('[data-close-map]')!;
+    close.onclick = () => this.closeModal();
+    close.focus();
+    const buttons = root.querySelectorAll('nav button');
+    buttons.forEach((button, index) =>
+      button.addEventListener('click', () => {
+        buttons.forEach((b, i) => b.setAttribute('aria-pressed', String(i === index)));
+        this.drawMinimap(frame, canvas, WORLD_MARKERS[index].id);
+      }),
+    );
+    this.drawMinimap(frame, canvas);
+  }
+
+  private drawMinimap(frame: HudFrame, canvas = this.minimap, selected = frame.activeMarker): void {
+    const context = canvas.getContext('2d');
     if (!context) return;
-    const width = this.minimap.width;
-    const height = this.minimap.height;
+    const large = canvas !== this.minimap;
+    const width = large ? 270 : 180,
+      height = large ? 215 : 180;
+    context.setTransform(canvas.width / width, 0, 0, canvas.height / height, 0, 0);
     context.clearRect(0, 0, width, height);
-    context.fillStyle = 'rgba(17, 21, 27, 0.95)';
+    context.fillStyle = large ? 'rgba(13,18,25,.56)' : '#111923';
     context.fillRect(0, 0, width, height);
-    const mapX = (x: number): number => 10 + ((x + 100) / 200) * (width - 20);
-    const mapY = (z: number): number => 10 + ((100 - z) / 200) * (height - 20);
+    const scale = large ? 1 : 0.65;
+    const mapX = (x: number) => width / 2 + (x - 20) * scale;
+    const mapY = (z: number) => height / 2 - z * scale;
+    context.beginPath();
+    this.track.forEach((p) => context.lineTo(mapX(p.x), mapY(p.z)));
+    context.strokeStyle = '#e98e64';
+    context.lineWidth = large ? 2 : 1.4;
+    context.stroke();
+    context.font = 'bold 6px sans-serif';
+    context.fillStyle = '#8fbffa';
+    for (const lot of PARKING_LOTS) context.fillText('P', mapX(lot.x) - 2, mapY(lot.z) + 2);
     // Se dibuja la misma red vectorial que genera las calzadas; no una cuadrícula aproximada.
     context.lineCap = 'round';
     context.lineJoin = 'round';
@@ -702,12 +752,26 @@ export class GameHud {
         if (index === 0) context.moveTo(mapX(junction.x), mapY(junction.z));
         else context.lineTo(mapX(junction.x), mapY(junction.z));
       });
-      context.strokeStyle = 'rgba(194, 180, 154, .2)';
-      context.lineWidth = Math.max(2, road.width * (width - 20) / 200);
+      context.strokeStyle = large ? 'rgba(14,19,25,.7)' : '#34404a';
+      context.lineWidth = Math.max(2, road.width * scale);
       context.stroke();
-      context.strokeStyle = road.tier === 'avenue' ? '#c5aa7c' : 'rgba(194, 180, 154, .76)';
+      context.strokeStyle = road.tier === 'avenue' ? '#ffdda1' : '#c0cbd2';
       context.lineWidth = road.tier === 'avenue' ? 1.6 : 1;
       context.stroke();
+    }
+    if (large) {
+      // Huella de cada parcela: deja ver dónde queda la ciudad construida sobre el plano.
+      context.fillStyle = 'rgba(214, 198, 164, .42)';
+      context.strokeStyle = 'rgba(24, 30, 38, .55)';
+      context.lineWidth = 0.6;
+      for (const lot of LOTS) {
+        const x = mapX(lot.x - LOT_HALF),
+          y = mapY(lot.z + LOT_HALF),
+          w = LOT_HALF * 2 * scale,
+          h = LOT_HALF * 2 * scale;
+        context.fillRect(x, y, w, h);
+        context.strokeRect(x, y, w, h);
+      }
     }
     context.fillStyle = '#b69d77';
     for (const junction of MADRID_JUNCTIONS) {
@@ -717,20 +781,7 @@ export class GameHud {
         context.fill();
       }
     }
-    context.fillStyle = '#d3c09d';
-    for (const marker of WORLD_MARKERS) {
-      context.beginPath();
-      context.arc(
-        mapX(marker.x),
-        mapY(marker.z),
-        marker.id === frame.activeMarker ? 4 : 2.5,
-        0,
-        Math.PI * 2,
-      );
-      context.fillStyle = marker.id === frame.activeMarker ? '#61e0d7' : '#db9467';
-      context.fill();
-    }
-    const target = WORLD_MARKERS.find((marker) => marker.id === frame.activeMarker);
+    const target = WORLD_MARKERS.find((marker) => marker.id === selected);
     if (target) {
       context.save();
       context.strokeStyle = 'rgba(97,224,215,.65)';
@@ -752,6 +803,31 @@ export class GameHud {
       context.beginPath();
       context.arc(mapX(police.x), mapY(police.z), 2.5, 0, Math.PI * 2);
       context.fill();
+    });
+    context.textAlign = 'center';
+    context.textBaseline = 'middle';
+    context.font = 'bold 5px sans-serif';
+    WORLD_MARKERS.forEach((marker, index) => {
+      const x = mapX(marker.x),
+        y = mapY(marker.z),
+        active = marker === target;
+      context.beginPath();
+      context.arc(x, y, large ? 4 : active ? 3.5 : 2.3, 0, Math.PI * 2);
+      context.fillStyle = active ? '#ff77b4' : '#ffce83';
+      context.fill();
+      context.strokeStyle = '#101721';
+      context.lineWidth = 0.8;
+      context.stroke();
+      if (large) {
+        context.fillStyle = '#101721';
+        context.fillText(String(index + 1), x, y + 0.3);
+      }
+      if (active) {
+        context.beginPath();
+        context.arc(x, y, large ? 6 : 5, 0, Math.PI * 2);
+        context.strokeStyle = '#ff77b4';
+        context.stroke();
+      }
     });
     context.save();
     context.translate(mapX(frame.position.x), mapY(frame.position.z));
