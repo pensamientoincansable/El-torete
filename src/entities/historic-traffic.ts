@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { MADRID_JUNCTIONS, MADRID_STREETS, streetJunction } from '../data/madrid-street-plan';
+import { MADRID_STREETS, streetJunction } from '../data/madrid-street-plan';
 import { VEHICLES, type VehicleDefinition } from '../data/vehicles';
 import { createTrafficCar } from './vehicle';
 import type { ExhaustEmitterState, ExhaustSmokeSystem } from './exhaust-smoke';
@@ -13,7 +13,7 @@ const SMOKE_RANGE = 58;
 
 interface RouteLane {
   id: string;
-  points: Array<{ x: number; z: number; signal: boolean }>;
+  points: Array<{ x: number; z: number; signal?: { x: number; z: number } }>;
 }
 interface VehicleAgent {
   group: THREE.Group;
@@ -29,65 +29,34 @@ interface VehicleAgent {
   exhaust: ExhaustEmitterState;
 }
 
-/** Recorre las islas de una rotonda en el sentido de circulación por la derecha. */
-function detourRoundabouts(points: RouteLane['points']): RouteLane['points'] {
-  const result: RouteLane['points'] = [];
-  for (let index = 0; index < points.length; index += 1) {
-    const junction = points[index];
-    const roundabout = ROUNDABOUTS.find(
-      (entry) => Math.hypot(entry.x - junction.x, entry.z - junction.z) < 0.01,
-    );
-    if (!roundabout || index === 0 || index === points.length - 1) {
-      result.push(junction);
-      continue;
-    }
-
-    const previous = points[index - 1];
-    const next = points[index + 1];
-    const inX = junction.x - previous.x;
-    const inZ = junction.z - previous.z;
-    const outX = next.x - junction.x;
-    const outZ = next.z - junction.z;
-    const inLength = Math.hypot(inX, inZ) || 1;
-    const outLength = Math.hypot(outX, outZ) || 1;
-    const entryTangent = { x: inX / inLength, z: inZ / inLength };
-    const exitTangent = { x: outX / outLength, z: outZ / outLength };
-    const entryRight = { x: entryTangent.z, z: -entryTangent.x };
-    const exitRight = { x: exitTangent.z, z: -exitTangent.x };
-    const approach = Math.sqrt(Math.max(0, RING.lane * RING.lane - LANE_OFFSET * LANE_OFFSET));
-    const entry = {
-      x: junction.x - entryTangent.x * approach + entryRight.x * LANE_OFFSET,
-      z: junction.z - entryTangent.z * approach + entryRight.z * LANE_OFFSET,
-    };
-    const exit = {
-      x: junction.x + exitTangent.x * approach + exitRight.x * LANE_OFFSET,
-      z: junction.z + exitTangent.z * approach + exitRight.z * LANE_OFFSET,
-    };
-    result.push({
-      x: junction.x - entryTangent.x * approach,
-      z: junction.z - entryTangent.z * approach,
-      signal: false,
-    });
-    const thetaIn = Math.atan2(entry.z - junction.z, entry.x - junction.x);
-    const thetaOut = Math.atan2(exit.z - junction.z, exit.x - junction.x);
-    const arc = (((thetaIn - thetaOut) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
-    const radius = RING.lane + LANE_OFFSET;
-    const steps = Math.max(2, Math.ceil((arc * radius) / 3));
-    for (let step = 0; step <= steps; step += 1) {
-      const theta = thetaIn - (arc * step) / steps;
-      result.push({
-        x: junction.x + Math.cos(theta) * radius,
-        z: junction.z + Math.sin(theta) * radius,
-        signal: false,
+// El desplazamiento se aplica una sola vez, antes de interpolar el recorrido cerrado.
+export function trafficLane(route: (typeof MADRID_STREETS)[number]): RouteLane {
+  const ids = [...route.points, ...route.points.slice(1, -1).reverse()];
+  const points: RouteLane['points'] = [];
+  const offset = Math.min(LANE_OFFSET, route.width / 4);
+  for (let i = 0; i < ids.length; i++) {
+    const center = streetJunction(ids[i]);
+    const previous = streetJunction(ids[(i + ids.length - 1) % ids.length]);
+    const next = streetJunction(ids[(i + 1) % ids.length]);
+    const ring = ROUNDABOUTS.some((r) => r.x === center.x && r.z === center.z);
+    const radius = ring ? RING.lane : offset;
+    const approach = Math.acos(offset / radius);
+    const start = Math.atan2(center.z - previous.z, center.x - previous.x) - Math.PI / 2 - approach;
+    const end = Math.atan2(next.z - center.z, next.x - center.x) - Math.PI / 2 + approach;
+    const turn = Math.atan2(Math.sin(end - start), Math.cos(end - start));
+    const arc = ring ? (turn < 0 ? turn + 2 * Math.PI : turn) : previous === next ? Math.PI : turn;
+    const steps = Math.ceil((Math.abs(arc) * radius) / 0.65);
+    for (let j = 0; j <= steps; j++) {
+      const angle = start + (arc * j) / (steps || 1);
+      points.push({
+        x: center.x + radius * Math.cos(angle),
+        z: center.z + radius * Math.sin(angle),
+        signal: j === 0 && center.signal ? center : undefined,
       });
     }
-    result.push({
-      x: junction.x + exitTangent.x * approach,
-      z: junction.z + exitTangent.z * approach,
-      signal: false,
-    });
   }
-  return result;
+  points.push(points[0]);
+  return { id: route.id, points };
 }
 
 /** Tráfico sobre las polilíneas del plan urbano, con detención en cruces señalizados. */
@@ -97,19 +66,7 @@ export class HistoricTrafficSystem {
   private density = 0.5;
 
   constructor(private readonly signals: TrafficSignalSystem) {
-    const routes: RouteLane[] = MADRID_STREETS.map((route) => {
-      const forward = route.points.map((id) => {
-        const junction = streetJunction(id);
-        return {
-          x: junction.x,
-          z: junction.z,
-          signal: Boolean(MADRID_JUNCTIONS.find((item) => item.id === id)?.signal),
-        };
-      });
-      // Circula en ambos sentidos y enlaza el retorno al inicio con la misma red, sin teletransporte.
-      const loop = [...forward, ...forward.slice(1, -1).reverse(), forward[0]];
-      return { id: route.id, points: detourRoundabouts(loop) };
-    });
+    const routes = MADRID_STREETS.map(trafficLane);
     const fleet = Array.from({ length: 14 }, (_, index) => VEHICLES[index % VEHICLES.length]);
     fleet.forEach((definition, index) => {
       const lane = routes[index % routes.length];
@@ -165,7 +122,7 @@ export class HistoricTrafficSystem {
       let targetSpeed = agent.cruise;
       if (end.signal && remaining < 18) {
         const axis = Math.abs(dx) >= Math.abs(dz) ? 'x' : 'z';
-        const phase = this.signals.phase(end.x, end.z, axis);
+        const phase = this.signals.phase(end.signal.x, end.signal.z, axis);
         if (phase === 'red')
           targetSpeed = Math.min(targetSpeed, Math.sqrt(2 * BRAKE * Math.max(0, remaining - 2.2)));
       }
@@ -185,14 +142,19 @@ export class HistoricTrafficSystem {
         agent.speed < targetSpeed
           ? Math.min(targetSpeed, agent.speed + ACCELERATION * step)
           : Math.max(targetSpeed, agent.speed - BRAKE * step);
-      agent.progress += (agent.speed * step) / length;
-      while (agent.progress >= 1) {
-        agent.progress -= 1;
-        agent.segment += 1;
-        if (agent.segment >= agent.lane.points.length - 1) agent.segment = 0;
+      let distance = agent.progress * length + agent.speed * step;
+      let span = length;
+      const points = agent.lane.points;
+      while (distance >= span) {
+        distance -= span;
+        agent.segment = (agent.segment + 1) % (points.length - 1);
+        const a = points[agent.segment];
+        const b = points[agent.segment + 1];
+        span = Math.hypot(b.x - a.x, b.z - a.z) || 1;
       }
+      agent.progress = distance / span;
       this.place(agent);
-      agent.group.position.set(agent.x, 0, agent.z);
+
       if (!smoke || !near) {
         agent.exhaust.accumulator = 0;
         continue;
@@ -229,11 +191,9 @@ export class HistoricTrafficSystem {
     const end = agent.lane.points[agent.segment + 1];
     const dx = end.x - start.x;
     const dz = end.z - start.z;
-    const length = Math.hypot(dx, dz) || 1;
-    const nx = dz / length;
-    const nz = -dx / length;
-    agent.x = start.x + dx * agent.progress + nx * LANE_OFFSET;
-    agent.z = start.z + dz * agent.progress + nz * LANE_OFFSET;
+    agent.x = start.x + dx * agent.progress;
+    agent.z = start.z + dz * agent.progress;
+    agent.group.position.set(agent.x, 0, agent.z);
     agent.group.rotation.y = Math.atan2(-dx, -dz);
   }
 }

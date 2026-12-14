@@ -90,7 +90,7 @@ const result = await build({
       export { buildSidewalkGraph as buildCrowdGraph } from './src/entities/sidewalk-graph.ts';
       export { CrowdSystem as CrowdSystemForTest } from './src/entities/crowd.ts';
       export { TrafficSignalSystem as TrafficSignalSystemForTest } from './src/scenes/traffic-signals.ts';
-      export { HistoricTrafficSystem as HistoricTrafficSystemForTest } from './src/entities/historic-traffic.ts';
+      export { trafficLane, HistoricTrafficSystem as HistoricTrafficSystemForTest } from './src/entities/historic-traffic.ts';
       export * as THREE from 'three';`,
     resolveDir: process.cwd(),
     loader: 'ts',
@@ -144,6 +144,7 @@ const {
   buildCrowdGraph,
   CrowdSystemForTest,
   TrafficSignalSystemForTest,
+  trafficLane,
   HistoricTrafficSystemForTest,
   ROAD_WIDTH,
   ROUNDABOUTS,
@@ -263,6 +264,29 @@ assert.ok(
 );
 assert.ok(historicSurfaces.children.every((mesh) => mesh.userData.streetSurface));
 historicSurfaces.updateMatrixWorld(true);
+// Comprobar la superficie visible, no solo la distancia al eje lógico de la calle.
+const probe = new THREE.Raycaster(new THREE.Vector3(), new THREE.Vector3(0, -1, 0));
+const asphalt = historicSurfaces.children[0].material;
+for (const street of MADRID_STREETS) {
+  const { points } = trafficLane(street);
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1];
+    const b = points[i];
+    const steps = Math.ceil(Math.hypot(b.x - a.x, b.z - a.z) / 0.5);
+    for (let j = 0; j < steps; j++) {
+      const x = a.x + (b.x - a.x) * j / steps;
+      const z = a.z + (b.z - a.z) * j / steps;
+      const distance = Math.min(...ROUNDABOUTS.map(r => Math.hypot(r.x - x, r.z - z)));
+      const location = `${street.id} (${x.toFixed(2)}, ${z.toFixed(2)})`;
+      assert.ok(distance > RING.inner + 1, `Ruta sobre jardín: ${location}`);
+      probe.ray.origin.set(x, 2, z);
+      const [hit] = probe.intersectObjects(historicSurfaces.children, false);
+      // El asfalto circular se monta aparte en buildRoundabouts.
+      if (!hit && distance < RING.outer) continue;
+      assert.ok(hit?.object.material === asphalt, `Calzada tapada o ausente: ${location}`);
+    }
+  }
+}
 const firstHistoricRoadBounds = new THREE.Box3().setFromObject(historicSurfaces.children[0]);
 assert.ok(
   firstHistoricRoadBounds.max.z > 0,
