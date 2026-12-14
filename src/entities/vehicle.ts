@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { VehicleDefinition } from '../data/vehicles';
+import type { VehicleDefinition, DriverConfig } from '../data/vehicles';
 import { buildVehicle, type VehicleDriver, type WheelRig } from './vehicle-model';
 import type { ExhaustEmitterState, ExhaustSmokeSystem } from './exhaust-smoke';
 import { instantiateVehicleModel, loadVehicleTemplate } from './vehicle-model-cache';
@@ -106,7 +106,10 @@ export class VehicleEntity {
             this.root.add(this.driverRig.root);
             const bounds = new THREE.Box3().setFromObject(instance.model);
             const size = bounds.getSize(new THREE.Vector3());
-            const seatY = bounds.min.y + size.y * (this.definition.bodyStyle === 'motorcycle' ? 0.44 : 0.34);
+            const cfg: DriverConfig = this.definition.driver ?? {};
+            const hipHeight = cfg.hipHeight ?? DRIVER_HIP_HEIGHT;
+            const seatRatio = this.definition.bodyStyle === 'motorcycle' ? 0.44 : 0.34;
+            const seatY = bounds.min.y + size.y * seatRatio;
             const seatX = this.definition.bodyStyle === 'motorcycle' ? 0 : -this.definition.width * 0.17;
             const seatZ = this.definition.bodyStyle === 'motorcycle' ? 0.1 : 0.05;
             this.driverRig.root.position.set(seatX, seatY, seatZ);
@@ -114,7 +117,7 @@ export class VehicleEntity {
             // El ancla de la animación está en la cadera; la cadera se apoya en el sillín, no los
             // pies del rig. Al llegar el esqueleto se recalcula con su escala real.
             this.seatAnchorY = seatY;
-            this.seatHeight = seatY - DRIVER_HIP_HEIGHT * (this.driverRig.character?.root.scale.y ?? 0.5);
+            this.seatHeight = seatY - hipHeight * (this.driverRig.character?.root.scale.y ?? 0.5);
             this.driverRig.root.position.y = this.seatHeight;
             this.seatDriver();
           }
@@ -137,9 +140,11 @@ export class VehicleEntity {
   private seatDriver(): void {
     const driver = this.driverRig;
     if (!driver || !this.glbModel || !driver.character) return;
+    const cfg: DriverConfig = this.definition.driver ?? {};
+    const hipHeight = cfg.hipHeight ?? DRIVER_HIP_HEIGHT;
     // El punto de anclaje cambia con la escala que eligió el rig de cada vehículo.
     if (this.seatAnchorY !== null) {
-      this.seatHeight = this.seatAnchorY - DRIVER_HIP_HEIGHT * driver.character.root.scale.y;
+      this.seatHeight = this.seatAnchorY - hipHeight * driver.character.root.scale.y;
     }
     // Idempotente: se llama al llegar el GLB y otra vez al cargar el personaje. El desplazamiento
     // se calcula desde la cadera apoyada en el asiento, no se acumula sobre la posición anterior.
@@ -149,7 +154,7 @@ export class VehicleEntity {
     const roofY = new THREE.Box3().setFromObject(this.glbModel).max.y;
     const headY = new THREE.Box3().setFromObject(driver.root).max.y;
     if (!Number.isFinite(roofY) || !Number.isFinite(headY)) return;
-    const clearance = 0.12;
+    const clearance = cfg.headroomClearance ?? 0.12;
     driver.root.position.y += Math.min(0, roofY - clearance - headY);
   }
 
@@ -384,25 +389,28 @@ export function createTrafficCar(definition: VehicleDefinition): THREE.Group {
       .then((template) => {
         const instance = instantiateVehicleModel(template, definition);
         built.group.add(instance.model);
-        if (built.driver) {
-          built.driver.root.removeFromParent();
-          built.group.add(built.driver.root);
-          const bounds = new THREE.Box3().setFromObject(instance.model);
-          const size = bounds.getSize(new THREE.Vector3());
-          const seatY = bounds.min.y + size.y * (definition.bodyStyle === 'motorcycle' ? 0.44 : 0.34);
-          built.driver.root.position.set(
-            definition.bodyStyle === 'motorcycle' ? 0 : -definition.width * 0.17,
-            seatY - DRIVER_HIP_HEIGHT * (built.driver.character?.root.scale.y ?? 0.5),
-            definition.bodyStyle === 'motorcycle' ? -0.18 : 0.05,
-          );
-          built.driver.root.rotation.y = Math.PI;
-          built.driver.onReady = () => {
-            if (built.driver?.character) {
-              built.driver.root.position.y = seatY - DRIVER_HIP_HEIGHT * built.driver.character.root.scale.y;
-            }
-          };
-          built.driver.root.visible = true;
-        }
+          if (built.driver) {
+            built.driver.root.removeFromParent();
+            built.group.add(built.driver.root);
+            const bounds = new THREE.Box3().setFromObject(instance.model);
+            const size = bounds.getSize(new THREE.Vector3());
+            const cfg: DriverConfig = definition.driver ?? {};
+            const hipHeight = cfg.hipHeight ?? DRIVER_HIP_HEIGHT;
+            const seatRatio = definition.bodyStyle === 'motorcycle' ? 0.44 : 0.34;
+            const seatY = bounds.min.y + size.y * seatRatio;
+            built.driver.root.position.set(
+              definition.bodyStyle === 'motorcycle' ? 0 : -definition.width * 0.17,
+              seatY - hipHeight * (built.driver.character?.root.scale.y ?? 0.5),
+              definition.bodyStyle === 'motorcycle' ? -0.18 : 0.05,
+            );
+            built.driver.root.rotation.y = Math.PI;
+            built.driver.onReady = () => {
+              if (built.driver?.character) {
+                built.driver.root.position.y = seatY - hipHeight * built.driver.character.root.scale.y;
+              }
+            };
+            built.driver.root.visible = true;
+          }
       })
       .catch(() => {
         // No mostrar un vehículo poligonal sustituto si el modelo texturizado no está disponible.
