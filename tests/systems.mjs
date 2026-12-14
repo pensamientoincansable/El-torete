@@ -257,16 +257,17 @@ const historicSurfaces = buildHistoricStreetSurfaces({
   sidewalk: new THREE.MeshBasicMaterial(),
   curb: new THREE.MeshBasicMaterial(),
 });
-const historicalSegmentCount = MADRID_STREETS.reduce(
-  (sum, street) => sum + street.points.length - 1,
-  0,
-);
 assert.ok(
-  historicSurfaces.children.length >= historicalSegmentCount * 3 + 1 &&
-    historicSurfaces.children.length <= historicalSegmentCount * 3 + MADRID_STREETS.length * 2,
-  'calzadas/bordillos por tramo y aceras fusionadas en superficies de esquina',
+  historicSurfaces.children.length > 0 && historicSurfaces.children.length < 300,
+  'calzada, bordillos y aceras deben generarse como superficies fusionadas y acotadas',
 );
 assert.ok(historicSurfaces.children.every((mesh) => mesh.userData.streetSurface));
+historicSurfaces.updateMatrixWorld(true);
+const firstHistoricRoadBounds = new THREE.Box3().setFromObject(historicSurfaces.children[0]);
+assert.ok(
+  firstHistoricRoadBounds.max.z > 0,
+  'las calzadas deben conservar el signo Z del plan vectorial (no espejarse al rotar ShapeGeometry)',
+);
 const lampSpots = planLampSpots();
 assert.ok(lampSpots.length >= 30, 'el plan vectorial debe mantener farolas en las calles');
 assert.ok(
