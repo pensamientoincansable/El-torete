@@ -95,7 +95,7 @@ interface PieceInfo {
 const piecePivots: Record<PieceName, PieceInfo> = crowdStats.pieces as Record<PieceName, PieceInfo>;
 
 /**
- * Peatones con la silueta del personaje principal.
+ * Peatones con la silueta del reparto (el protagonista usa el aventurero).
  *
  * La malla del jugador es un `SkinnedMesh` y eso no se puede instanciar: cada instancia tendría su
  * propia pila de matrices de huesos y WebGL2 no tiene `drawElementsInstanced` con huesos por

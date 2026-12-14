@@ -11,10 +11,10 @@ type MovementInput = { x: number; z: number };
 /**
  * Jugador principal.
  *
- * La malla es la del modelo del repositorio (ver `character-model.ts`), cargada en segundo plano:
+ * La malla es el aventurero optimizado (ver `adventurer-model.ts`), cargada en segundo plano:
  * mientras llega, la escena ya tiene un grupo vacío con la posición y la orientación correctas,
- * así que el resto del juego no necesita saber si el modelo está listo. La animación sale de los
- * clips Mixamo retargeteados (idle, andar, correr, salto), no de un ciclo procedural.
+ * así que el resto del juego no necesita saber si el modelo está listo. Sus clips de idle, andar,
+ * correr y salto se generan sobre el esqueleto de 11 huesos del propio GLB.
  */
 export class PlayerEntity {
   readonly root: THREE.Group;
@@ -167,7 +167,8 @@ export class PlayerEntity {
     this.jumpHeight = Math.max(0, this.jumpHeight + this.verticalVelocity * delta);
     if (this.jumpHeight === 0) {
       this.verticalVelocity = 0;
-      // El salto dura ~0,58 s (5,2 / 18); el clip mide 0,87 s, así que se corta al aterrizar.
+      // El salto dura ~0,58 s (5,2 / 18); el clip del aventurero mide lo mismo y se corta
+      // al aterrizar si el estado cambia un fotograma antes.
       this.jumping = false;
       this.jumpClipPending = false;
     }

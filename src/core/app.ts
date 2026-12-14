@@ -83,7 +83,9 @@ function readBindings(): KeyBindings {
     // Una clave solo puede controlar una acción. Si los datos guardados son antiguos o están
     // dañados, restablecemos el conjunto completo para evitar combinaciones inalcanzables.
     if (
-      values.every((value) => typeof value === 'string' && value.length > 0 && value.length <= 40) &&
+      values.every(
+        (value) => typeof value === 'string' && value.length > 0 && value.length <= 40,
+      ) &&
       new Set(values).size === actions.length
     ) {
       return Object.fromEntries(actions.map((action) => [action, stored[action]])) as KeyBindings;
