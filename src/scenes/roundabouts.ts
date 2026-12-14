@@ -74,8 +74,9 @@ function buildRoundabout(
   asphalt.receiveShadow = true;
   group.add(asphalt);
 
-  // Bordillos interior y exterior (toros tumbados de sección pequeña).
-  for (const radius of [RING.inner, RING.outer]) {
+  // Solo la isla lleva un bordillo continuo: el exterior cortaría los accesos.
+  {
+    const radius = RING.inner;
     const curb = new THREE.Mesh(new THREE.TorusGeometry(radius, 0.12, 6, 72), materials.curb);
     curb.rotation.x = Math.PI / 2;
     curb.position.y = 0.1;
