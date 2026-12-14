@@ -47,7 +47,8 @@ function strip(
     new THREE.Vector2(b.x - normal.x, b.y - normal.y),
     new THREE.Vector2(a.x - normal.x, a.y - normal.y),
   ];
-  const shape = new THREE.Shape(points.map((point) => new THREE.Vector2(point.x, point.y)));
+  // ShapeGeometry lives in XY; the -90° rotation maps local Y to -Z, so invert Z here.
+  const shape = new THREE.Shape(points.map((point) => new THREE.Vector2(point.x, -point.y)));
   const mesh = new THREE.Mesh(new THREE.ShapeGeometry(shape), material);
   mesh.rotation.x = -Math.PI / 2;
   mesh.position.y = y;
@@ -115,9 +116,9 @@ export function buildHistoricStreetSurfaces(options: StreetSurfaceOptions): THRE
     const merged = polygonClipping.difference(unioned, ...roundaboutMasks);
     for (const polygon of merged) {
       const outer = polygon[0];
-      const shape = new THREE.Shape(outer.slice(0, -1).map(([x, z]) => new THREE.Vector2(x, z)));
+      const shape = new THREE.Shape(outer.slice(0, -1).map(([x, z]) => new THREE.Vector2(x, -z)));
       for (const hole of polygon.slice(1)) {
-        const path = new THREE.Path(hole.slice(0, -1).map(([x, z]) => new THREE.Vector2(x, z)));
+        const path = new THREE.Path(hole.slice(0, -1).map(([x, z]) => new THREE.Vector2(x, -z)));
         shape.holes.push(path);
       }
       const mesh = new THREE.Mesh(new THREE.ShapeGeometry(shape), options.sidewalk);

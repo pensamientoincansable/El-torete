@@ -169,12 +169,13 @@ export function buildDriftTrack(track: DriftTrack): THREE.Group {
 export function buildEastFence(edgeX: number): THREE.Group {
   const group = new THREE.Group();
   const material = new THREE.MeshStandardMaterial({ color: 0x6d6a63, roughness: 0.8 });
-  const geometry = new THREE.BoxGeometry(0.22, 1.1, 2);
+  // Bolardos de borde, no una muralla de bloques contiguos que invadía visualmente el barrio.
+  const geometry = new THREE.CylinderGeometry(0.12, 0.16, 0.48, 8);
   const gaps = [DRIFT_TRACK_START.z, DRIFT_TRACK_END.z];
-  for (let z = -110; z <= 110; z += 2) {
-    if (gaps.some((gap) => Math.abs(z - gap) < HALF_WIDTH + 1)) continue;
+  for (let z = -110; z <= 110; z += 4) {
+    if (gaps.some((gap) => Math.abs(gap - z) < HALF_WIDTH + 1)) continue;
     const post = new THREE.Mesh(geometry, material);
-    post.position.set(edgeX, 0.55, z);
+    post.position.set(edgeX, 0.24, z);
     post.castShadow = true;
     post.receiveShadow = true;
     group.add(post);
