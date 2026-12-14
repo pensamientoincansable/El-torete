@@ -1,6 +1,6 @@
 /** Red peatonal topológica generada desde las calles vectoriales de Madrid. */
 import { MADRID_STREETS, streetJunction } from '../data/madrid-street-plan';
-import { RING, ROUNDABOUTS } from '../scenes/city-layout';
+import { CROSSWALK_OFFSET, RING, ROUNDABOUTS, SIGNAL_INTERSECTIONS } from '../scenes/city-layout';
 
 export interface WalkLink {
   to: number;
@@ -203,6 +203,73 @@ export function buildSidewalkGraph(): SidewalkGraph {
       }
     }
     void junctionId;
+  }
+
+  // Cebas en cruces con semáforo: los peatones pueden cruzar cuando el semáforo los permite.
+  // Para cada cruce señalizado, localiza los nodos de acera más próximos y abre una conexión
+  // de cebra entre las dos orillas de cada calle que pasa por el cruce.
+  for (const { x: signalX, z: signalZ } of SIGNAL_INTERSECTIONS) {
+    // Recoge los nodos de acera que rodean el cruce (dentro del banda de cebra).
+    const nearby: number[] = [];
+    for (let i = 0; i < nodes.length; i += 1) {
+      const node = nodes[i];
+      const dx = node.x - signalX;
+      const dz = node.z - signalZ;
+      // La acera está a CROSSWALK_OFFSET del centro del cruce; toleramos ±1 m por laGeometría
+      // de las calles oblicuas.
+      const dist = Math.hypot(dx, dz);
+      if (dist > CROSSWALK_OFFSET + 1.2 || dist < CROSSWALK_OFFSET - 1.2) continue;
+      // El nodo debe estar sobre acera, no sobre la calzada.
+      if (isRoad(node.x, node.z)) continue;
+      nearby.push(i);
+    }
+    if (nearby.length < 2) continue;
+
+    // Agrupa por calle: dos nodos pertenecen a la misma calle si la longitud del vínculo entre
+    // ellos es coherente con la anchura de calle + acera.
+    const linked = new Set<number>();
+    for (let a = 0; a < nearby.length; a += 1) {
+      if (linked.has(nearby[a])) continue;
+      const group: number[] = [nearby[a]];
+      linked.add(nearby[a]);
+      for (let b = a + 1; b < nearby.length; b += 1) {
+        if (linked.has(nearby[b])) continue;
+        const na = nodes[nearby[a]];
+        const nb = nodes[nearby[b]];
+        const dist = Math.hypot(na.x - nb.x, na.z - nb.z);
+        // Nodos de la misma acera (mismo lado de la calle) suelen estar cerca (~4-8 m).
+        if (dist < 9) {
+          group.push(nearby[b]);
+          linked.add(nearby[b]);
+        }
+      }
+      // La acera agrupada tiene dos extremos; si hay suficientes nodos, el grupo representa una
+      // acera completa. Conectamos con la acera opuesta si existe.
+      if (group.length < 2) continue;
+      // El punto medio del grupo como referencia de la acera.
+      const midX = group.reduce((s, i) => s + nodes[i].x, 0) / group.length;
+      const midZ = group.reduce((s, i) => s + nodes[i].z, 0) / group.length;
+      // Busca la acera opuesta: los nodos que están al otro lado del cruce (distancia ~2*CROSSWALK_OFFSET).
+      for (let b = 0; b < nearby.length; b += 1) {
+        if (linked.has(nearby[b])) continue;
+        const nb = nodes[nearby[b]];
+        const dx = nb.x - midX;
+        const dz = nb.z - midZ;
+        const dist = Math.hypot(dx, dz);
+        // Distancia típica entre aceras opuestas en un cruce de semáforo.
+        if (dist > CROSSWALK_OFFSET * 1.3 && dist < CROSSWALK_OFFSET * 2.2) {
+          // Abre la cebra entre el extremo del grupo y este nodo opuesto.
+          const bestInGroup = group.reduce<{ i: number; d: number } | null>((best, i) => {
+            const d = Math.hypot(nodes[i].x - nb.x, nodes[i].z - nb.z);
+            if (!best || d < best.d) return { i, d };
+            return best;
+          }, null);
+          if (bestInGroup && bestInGroup.d < 12) {
+            addLink(bestInGroup.i, nearby[b], true, { x: signalX, z: signalZ });
+          }
+        }
+      }
+    }
   }
 
   return {
