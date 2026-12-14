@@ -10,12 +10,15 @@ import {
   type CharacterClip,
   type CharacterModel,
 } from './character-model';
+import { ADVENTURER_HIP_HEIGHT } from './adventurer-model';
 import { bakeVehicleMeshes } from './vehicle-bake';
 
 /** Conductor de un vehículo: un ancla que ya existe y el personaje que llega después. */
 export interface VehicleDriver {
   root: THREE.Group;
   character: CharacterModel | null;
+  /** Altura de la cadera en el espacio del modelo elegido, para anclar el asiento. */
+  hipHeight: number;
   /** Aviso de que el personaje ya está montado (para refrescar la visibilidad). */
   onReady: (() => void) | null;
 }
@@ -283,27 +286,28 @@ function addWheel(
 /**
  * Conductor sentado en el asiento del vehículo.
  *
- * Es el mismo personaje que el jugador, con la variante `driver` (chaqueta gris y vaqueros) y el
- * clip `sit` en bucle, que es la pose de sentado de Mixamo. El modelo se carga en segundo plano:
- * hasta que llega, el asiento queda vacío y el coche se conduce exactamente igual.
+ * En los coches que puede conducir el jugador se usa el aventurero (variante `player`); el
+ * tráfico y la policía conservan la variante `driver` del reparto. Ambos reproducen el clip
+ * `sit`. El modelo se carga en segundo plano: hasta que llega, el asiento queda vacío y el coche
+ * se conduce exactamente igual.
  *
- * El asiento se ancla en la **cadera** del modelo (el hueso `Hips`, a 1,14 m en reposo) y no en
- * su origen en los pies, para que el cuerpo quede apoyado en el asiento y no de pie dentro del
- * techo.
+ * El asiento se ancla en la **cadera** (`Hips` a 1,14 en el reparto, `b0` a 0,754 en el
+ * aventurero) y no en el origen de los pies, para que el cuerpo quede apoyado y no de pie dentro
+ * del techo.
  */
 const DRIVER_POSE_CLIPS = ['idle', 'walk', 'run', 'jump', 'sit', 'talk'] as const;
 
 function resolvePoseClip(clip?: string): CharacterClip {
   const name = clip ?? 'sit';
-  if (DRIVER_POSE_CLIPS.includes(name as typeof DRIVER_POSE_CLIPS[number])) {
+  if (DRIVER_POSE_CLIPS.includes(name as (typeof DRIVER_POSE_CLIPS)[number])) {
     return name as CharacterClip;
   }
   return 'sit' as CharacterClip;
 }
 
 /**
- * Nombres de huesos de brazo detectados en el esqueleto del personaje (orden del esqueleto
- * hacia la mano). Se usan para ajustar la pose de conducción: brazos al volante.
+ * Nombres de huesos de brazo del esqueleto Mixamo del reparto (orden del esqueleto hacia la
+ * mano). El aventurero ya lleva las manos al volante en su clip `sit`, así que no se ajusta aquí.
  */
 const ARM_BONE_NAMES = ['LeftArm', 'LeftForeArm', 'RightArm', 'RightForeArm'] as const;
 type ArmBoneName = (typeof ARM_BONE_NAMES)[number];
@@ -354,6 +358,7 @@ function addDriver(
   cabinZ: number,
   motorcycle: boolean,
   driverConfig: DriverConfig = {},
+  playerDriver = false,
 ): VehicleDriver {
   const cfg = driverConfig;
   const seatHeight = motorcycle ? 0.92 : bodyTop * 0.73;
@@ -361,32 +366,36 @@ function addDriver(
   const scaleMin = cfg.scaleMin ?? 0.38;
   const scaleMax = cfg.scaleMax ?? 0.58;
   const scale = motorcycle ? 0.5 : THREE.MathUtils.clamp(headroom / 1.9, scaleMin, scaleMax);
-  const characterScale = cfg.characterScale ?? scale;
+  const hipHeight = playerDriver ? ADVENTURER_HIP_HEIGHT : (cfg.hipHeight ?? HIPS_HEIGHT);
+  // La escala base está pensada para el modelo del reparto (cadera a 1,14 en 4,867 unidades).
+  // El aventurero está en metros y tiene la cadera a 0,754: se escala para que el asiento quede
+  // a la misma altura y el personaje no salga media cabeza más bajo.
+  const modelScaleFactor = playerDriver ? HIPS_HEIGHT / ADVENTURER_HIP_HEIGHT : 1;
+  const characterScale = (cfg.characterScale ?? scale) * modelScaleFactor;
+  const seatOffset = hipHeight * characterScale;
 
   const root = new THREE.Group();
   root.name = 'driver';
-  root.position.set(
-    motorcycle ? 0 : -width * 0.17,
-    seatHeight - (cfg.hipHeight ?? HIPS_HEIGHT) * scale,
-    cabinZ,
-  );
+  root.position.set(motorcycle ? 0 : -width * 0.17, seatHeight - seatOffset, cabinZ);
   root.visible = false;
   body.add(root);
 
   // `onReady` lo llama `VehicleEntity` para volver a aplicar la visibilidad cuando el personaje
   // termina de cargar: si el jugador ya estaba conduciendo, el conductor debe aparecer solo.
-  const driver: VehicleDriver = { root, character: null, onReady: null };
+  const driver: VehicleDriver = { root, character: null, hipHeight, onReady: null };
   void loadCharacterAssets()
     .then((assets) => {
       if (!root.parent) return; // el coche se desmontó mientras cargaba
-      const variantId = cfg.variantId ?? 'driver';
-      const variant = CHARACTER_VARIANTS[variantId] ?? CHARACTER_VARIANTS.driver;
+      const variant = playerDriver
+        ? CHARACTER_VARIANTS.player
+        : (CHARACTER_VARIANTS[cfg.variantId ?? 'driver'] ?? CHARACTER_VARIANTS.driver);
       const character = createCharacter(variant, assets);
       character.root.scale.setScalar(characterScale);
       character.play(resolvePoseClip(cfg.poseClip));
       root.add(character.root);
-      // Brazos al volante: postura uniforme de conducción en todos los vehículos.
-      adjustDriverArms(character.root);
+      // El clip `sit` del aventurero ya coloca las manos al volante; el reparto necesita el ajuste
+      // de huesos Mixamo para conseguir la misma postura.
+      if (!playerDriver) adjustDriverArms(character.root);
       driver.character = character;
       // No se toca `root.visible`: lo gobierna `applyPerspectiveVisibility` según haya conductor
       // al volante. Poniéndolo a `true` aquí, los coches aparcados y vacíos mostraban un muñeco
@@ -415,7 +424,11 @@ function addShadow(group: THREE.Group, width: number, length: number): void {
   group.add(shadow);
 }
 
-function buildMotorcycle(definition: VehicleDefinition, withDriver: boolean): VehicleAssembly {
+function buildMotorcycle(
+  definition: VehicleDefinition,
+  withDriver: boolean,
+  playerDriver: boolean,
+): VehicleAssembly {
   const group = new THREE.Group();
   const body = new THREE.Group();
   group.add(body);
@@ -494,12 +507,19 @@ function buildMotorcycle(definition: VehicleDefinition, withDriver: boolean): Ve
   for (const wheel of wheels) bakeVehicleMeshes(wheel.spinner);
   // El conductor se cuelga **después** de hornear: si entrara antes, el horneado recorrería su
   // ancla y la daría por malla de carrocería.
-  const driver = withDriver ? addDriver(body, definition.width, 0.82, 0.3, 0, true, definition.driver) : null;
+  const driver = withDriver
+    ? addDriver(body, definition.width, 0.82, 0.3, 0, true, definition.driver, playerDriver)
+    : null;
   return { group, body, wheels, driver };
 }
 
-function buildDetailed(definition: VehicleDefinition, withDriver: boolean): VehicleAssembly {
-  if (definition.bodyStyle === 'motorcycle') return buildMotorcycle(definition, withDriver);
+function buildDetailed(
+  definition: VehicleDefinition,
+  withDriver: boolean,
+  playerDriver: boolean,
+): VehicleAssembly {
+  if (definition.bodyStyle === 'motorcycle')
+    return buildMotorcycle(definition, withDriver, playerDriver);
 
   const group = new THREE.Group();
   const body = new THREE.Group();
@@ -785,7 +805,9 @@ function buildDetailed(definition: VehicleDefinition, withDriver: boolean): Vehi
   // La carrocería se hornea, salvo las superficies que `setPaint` puede repintar en caliente.
   bakeVehicleMeshes(body, { preserve: [paint, trimPaint] });
   for (const wheel of wheels) bakeVehicleMeshes(wheel.spinner);
-  const driver = withDriver ? addDriver(body, width, bodyTop, cabinHeight, cabinZ, false, definition.driver) : null;
+  const driver = withDriver
+    ? addDriver(body, width, bodyTop, cabinHeight, cabinZ, false, definition.driver, playerDriver)
+    : null;
   return { group, body, wheels, driver };
 }
 
@@ -978,8 +1000,12 @@ function createCockpit(
   return { cockpit, eye };
 }
 
-export function buildVehicle(definition: VehicleDefinition, withDriver = true): BuiltVehicle {
-  const detailed = buildDetailed(definition, withDriver);
+export function buildVehicle(
+  definition: VehicleDefinition,
+  withDriver = true,
+  playerDriver = false,
+): BuiltVehicle {
+  const detailed = buildDetailed(definition, withDriver, playerDriver);
   const lod = new THREE.LOD();
   lod.addLevel(detailed.group, 0);
   lod.addLevel(buildLowPoly(definition), 48);

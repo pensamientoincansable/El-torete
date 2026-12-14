@@ -28,7 +28,13 @@ import { buildRoundabouts, roundaboutMaterials } from './roundabouts';
 import { buildHistoricStreetSurfaces } from './street-geometry';
 import { buildParkingLots } from './parking-lots';
 import { buildBuildingDetails, type BuildingDetails } from './facades';
-import { ROUNDABOUT_BLOCK, ROUNDABOUTS, RING, SIGNAL_INTERSECTIONS, nearRoundabout } from './city-layout';
+import {
+  ROUNDABOUT_BLOCK,
+  ROUNDABOUTS,
+  RING,
+  SIGNAL_INTERSECTIONS,
+  nearRoundabout,
+} from './city-layout';
 import { ExhaustSmokeSystem, type ExhaustEmitterState } from '../entities/exhaust-smoke';
 import { createTrafficCar } from '../entities/vehicle';
 import { DriftTrack, buildDriftTrack, buildEastFence } from './drift-track';
@@ -164,7 +170,7 @@ export class World {
   /** 0 a 1: cuánto pesa la luna en la iluminación. Sube al caer la noche y baja al amanecer. */
   private moonlight = 0;
   private batchStats = { merged: 0, meshes: 0 };
-  /** Vecinos del reparto: mismo modelo que el jugador, animados en el bucle del mundo. */
+  /** Vecinos del reparto: modelo propio con paleta, animados en el bucle del mundo. */
   private readonly npcs: CharacterModel[] = [];
   private readonly sunOffset = new THREE.Vector3(-40, 62, 26);
 
@@ -594,7 +600,12 @@ export class World {
         // Cebra solo en intersecciones semaforizadas (las glorietas y calles secundarias quedan
         // limpias); routing conserva los cruces peatonales lógicos aunque no tengan pintura.
         const crossing = link.crossing;
-        if (!SIGNAL_INTERSECTIONS.some((signal) => Math.hypot(signal.x - crossing.x, signal.z - crossing.z) < 8)) continue;
+        if (
+          !SIGNAL_INTERSECTIONS.some(
+            (signal) => Math.hypot(signal.x - crossing.x, signal.z - crossing.z) < 8,
+          )
+        )
+          continue;
         const end = walkGraph.nodes[link.to];
         const dx = end.x - start.x;
         const dz = end.z - start.z;
@@ -882,8 +893,8 @@ export class World {
 
   private buildMarkers(): void {
     // Vecinos que esperan en la acera de su negocio (los puntos de servicio salen del plano).
-    // Son el mismo modelo que el jugador, con su propia paleta y hablando en bucle: antes eran
-    // muñecos de cajas y desentonaban al lado del personaje real.
+    // Usan el modelo del reparto, con su propia paleta y hablando en bucle; el protagonista lleva
+    // el aventurero. Antes eran muñecos de cajas y desentonaban al lado del personaje real.
     void loadCharacterAssets()
       .then((assets) => {
         if (this.treesDisposed) return;

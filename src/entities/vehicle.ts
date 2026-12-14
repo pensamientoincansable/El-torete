@@ -5,7 +5,6 @@ import type { ExhaustEmitterState, ExhaustSmokeSystem } from './exhaust-smoke';
 import { instantiateVehicleModel, loadVehicleTemplate } from './vehicle-model-cache';
 
 const WORLD_UP = new THREE.Vector3(0, 1, 0);
-const DRIVER_HIP_HEIGHT = 1.14;
 
 function approach(value: number, target: number, rate: number, delta: number): number {
   return value + (target - value) * (1 - Math.exp(-rate * delta));
@@ -64,7 +63,8 @@ export class VehicleEntity {
             : 8;
     this.fuel = this.fuelCapacity * 0.45;
     this.paint = definition.paint;
-    const built = buildVehicle(definition);
+    // En los coches que puede conducir el jugador, el conductor es el protagonista.
+    const built = buildVehicle(definition, true, true);
     this.root.add(built.group);
     this.wheels = built.wheels;
     this.driverRig = built.driver;
@@ -106,11 +106,11 @@ export class VehicleEntity {
             this.root.add(this.driverRig.root);
             const bounds = new THREE.Box3().setFromObject(instance.model);
             const size = bounds.getSize(new THREE.Vector3());
-            const cfg: DriverConfig = this.definition.driver ?? {};
-            const hipHeight = cfg.hipHeight ?? DRIVER_HIP_HEIGHT;
+            const hipHeight = this.driverRig.hipHeight;
             const seatRatio = this.definition.bodyStyle === 'motorcycle' ? 0.44 : 0.34;
             const seatY = bounds.min.y + size.y * seatRatio;
-            const seatX = this.definition.bodyStyle === 'motorcycle' ? 0 : -this.definition.width * 0.17;
+            const seatX =
+              this.definition.bodyStyle === 'motorcycle' ? 0 : -this.definition.width * 0.17;
             const seatZ = this.definition.bodyStyle === 'motorcycle' ? 0.1 : 0.05;
             this.driverRig.root.position.set(seatX, seatY, seatZ);
             this.driverRig.root.rotation.y = Math.PI; // frente del pasajero hacia el morro (-Z).
@@ -141,7 +141,7 @@ export class VehicleEntity {
     const driver = this.driverRig;
     if (!driver || !this.glbModel || !driver.character) return;
     const cfg: DriverConfig = this.definition.driver ?? {};
-    const hipHeight = cfg.hipHeight ?? DRIVER_HIP_HEIGHT;
+    const hipHeight = driver.hipHeight;
     // El punto de anclaje cambia con la escala que eligió el rig de cada vehículo.
     if (this.seatAnchorY !== null) {
       this.seatHeight = this.seatAnchorY - hipHeight * driver.character.root.scale.y;
@@ -198,9 +198,8 @@ export class VehicleEntity {
   }
 
   /**
-   * El conductor ya no se anima girando brazos de un muñeco de cajas: lleva el clip `sit` de
-   * Mixamo, que es la pose de sentado con las manos al volante. Aquí solo se avanza su mezclador
-   * (el mismo `update` que usan todos los personajes).
+   * El conductor reproduce el clip `sit` del modelo que le corresponda (aventurero o reparto).
+   * Aquí solo se avanza su mezclador, como con el resto de personajes.
    */
   animateDriver(delta: number): void {
     this.driverRig?.character?.update(delta);
@@ -376,7 +375,7 @@ export class VehicleEntity {
 }
 
 export function createTrafficCar(definition: VehicleDefinition): THREE.Group {
-  const built = buildVehicle(definition, true);
+  const built = buildVehicle(definition, true, false);
   if (!definition.modelUrl) {
     built.group.visible = false;
     return built.group;
@@ -389,28 +388,28 @@ export function createTrafficCar(definition: VehicleDefinition): THREE.Group {
       .then((template) => {
         const instance = instantiateVehicleModel(template, definition);
         built.group.add(instance.model);
-          if (built.driver) {
-            built.driver.root.removeFromParent();
-            built.group.add(built.driver.root);
-            const bounds = new THREE.Box3().setFromObject(instance.model);
-            const size = bounds.getSize(new THREE.Vector3());
-            const cfg: DriverConfig = definition.driver ?? {};
-            const hipHeight = cfg.hipHeight ?? DRIVER_HIP_HEIGHT;
-            const seatRatio = definition.bodyStyle === 'motorcycle' ? 0.44 : 0.34;
-            const seatY = bounds.min.y + size.y * seatRatio;
-            built.driver.root.position.set(
-              definition.bodyStyle === 'motorcycle' ? 0 : -definition.width * 0.17,
-              seatY - hipHeight * (built.driver.character?.root.scale.y ?? 0.5),
-              definition.bodyStyle === 'motorcycle' ? -0.18 : 0.05,
-            );
-            built.driver.root.rotation.y = Math.PI;
-            built.driver.onReady = () => {
-              if (built.driver?.character) {
-                built.driver.root.position.y = seatY - hipHeight * built.driver.character.root.scale.y;
-              }
-            };
-            built.driver.root.visible = true;
-          }
+        if (built.driver) {
+          built.driver.root.removeFromParent();
+          built.group.add(built.driver.root);
+          const bounds = new THREE.Box3().setFromObject(instance.model);
+          const size = bounds.getSize(new THREE.Vector3());
+          const hipHeight = built.driver.hipHeight;
+          const seatRatio = definition.bodyStyle === 'motorcycle' ? 0.44 : 0.34;
+          const seatY = bounds.min.y + size.y * seatRatio;
+          built.driver.root.position.set(
+            definition.bodyStyle === 'motorcycle' ? 0 : -definition.width * 0.17,
+            seatY - hipHeight * (built.driver.character?.root.scale.y ?? 0.5),
+            definition.bodyStyle === 'motorcycle' ? -0.18 : 0.05,
+          );
+          built.driver.root.rotation.y = Math.PI;
+          built.driver.onReady = () => {
+            if (built.driver?.character) {
+              built.driver.root.position.y =
+                seatY - hipHeight * built.driver.character.root.scale.y;
+            }
+          };
+          built.driver.root.visible = true;
+        }
       })
       .catch(() => {
         // No mostrar un vehículo poligonal sustituto si el modelo texturizado no está disponible.

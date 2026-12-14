@@ -9,14 +9,14 @@
  *
  * Hay dos salidas, con requisitos distintos:
  *
- *  - **`character.glb`** (jugador y personajes con esqueleto animado): malla reducida con su
+ *  - **`character.glb`** (reparto y conductores del tráfico): malla reducida con su
  *    esqueleto de 65 huesos, una sola primitiva con el reparto por regiones en un atributo
  *    (`aregion`) y **sin textura dentro** (el juego carga `color.webp` aparte). Un draw call.
  *  - **`crowd-<pieza>.glb`** (peatones): un `SkinnedMesh` no se puede instanciar en WebGL2, así que
  *    los peatones usan la malla recortada en seis piezas —cabeza, torso, dos brazos, dos piernas—
  *    que sí son `InstancedMesh`. La malla va **con la pose del `idle` horneada**: la pose de reposo
- *    es una A con los brazos abiertos 1,5 m, que como peatón canta. Silueta del personaje
- *    principal, mismo coste de dibujo.
+ *    es una A con los brazos abiertos 1,5 m, que como peatón canta. Misma silueta del reparto,
+ *    con el coste de dibujo de las seis piezas.
  *
  * La reducción agrupa vértices por celda espacial **y atributos** (UV y pesos de piel), de modo que
  * no se fusionan vértices de islas distintas ni de huesos distintos (eso rompería la pintura y la

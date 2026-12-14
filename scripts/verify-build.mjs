@@ -71,6 +71,7 @@ if (skyChunk) {
 // Si falta una de las seis piezas, `loadModel` de la multitud aborta y no aparece ni un peatón,
 // que es el tipo de fallo que no se ve en desarrollo con la caché caliente.
 const characterAssets = [
+  'aventurero',
   'character',
   'crowd-head',
   'crowd-torso',

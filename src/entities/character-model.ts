@@ -1,28 +1,30 @@
 /**
- * Personaje principal y vecinos, a partir del modelo 3D del repositorio.
+ * Protagonista y reparto, a partir de los modelos 3D del repositorio.
  *
  * ## Piezas
  *
- *  - `src/assets/personajes/optimized/character.glb`: malla reducida del original (96 047 →
- *    89 140 triángulos) con su esqueleto de 65 huesos (mismos nodos y `Armature` que el original,
- *    nombres limpios) y sin textura dentro.
- *  - `src/assets/personajes/optimized/color.webp`: la textura de color original, a 1 024² (la de
- *    2 048² pesaba el triple para un modelo que en pantalla mide ~200 px).
+ *  - `src/assets/personajes/optimized/aventurero.glb`: el protagonista, optimizado desde
+ *    `aventurero/Ciudadano aventurero.glb` (523 204 → 78 480 triángulos). Lleva color por
+ *    vértice y un esqueleto de 11 huesos; `adventurer-model.ts` le genera los seis clips.
+ *  - `src/assets/personajes/optimized/character.glb`: malla del reparto, reducida del original
+ *    (96 047 → 89 140 triángulos) con su esqueleto de 65 huesos (mismos nodos y `Armature` que
+ *    el original, nombres limpios) y sin textura dentro.
+ *  - `src/assets/personajes/optimized/color.webp`: la textura de color del reparto, a 1 024²
+ *    (la de 2 048² pesaba el triple para un modelo que en pantalla mide ~200 px).
  *  - `src/assets/personajes/optimized/animations.glb`: las animaciones Mixamo de los FBX,
- *    retargeteadas y con los nombres de hueso limpios (`Hips`, `Spine`…). Generados por
+ *    retargeteadas y con los nombres de hueso limpios (`Hips`, `Spine`…). Generadas por
  *    `scripts/build-character-animations.mjs`.
  *
  * ## Variantes sin duplicar malla
  *
- * Todos los personajes comparten la misma malla, el mismo esqueleto y la misma textura: la
- * silueta es idéntica para todos, como se pidió. Lo que cambia entre ellos es el color de cada
- * región (`head`, `torso`, `legs`, que el horneado separó en tres primitivas) mediante el color
- * del material, que multiplica la textura. Así un vecino con otra chaqueta y otro pelo no cuesta
- * ni un byte de descarga ni una malla más: solo un material distinto (y three agrupa las
- * llamadas de dibujo por material, así que tampoco multiplica draw calls dentro del mismo grupo).
+ * La variante `player` usa el aventurero. Los vecinos, peatones y conductores del tráfico
+ * comparten la otra malla, el otro esqueleto y la textura del reparto: su silueta es idéntica.
+ * Lo que cambia entre ellos es el color de cada región (`head`, `torso`, `legs`, que el horneado
+ * separó en tres primitivas) mediante el color del material, que multiplica la textura. Así un
+ * vecino con otra chaqueta y otro pelo no cuesta ni un byte de descarga ni una malla más.
  *
- * La textura es un mosaico de colores (cada isla de UV cae en una tesela), de ahí que el tinte
- * por región funcione tan bien: tiñe la isla entera, no un degradado.
+ * La textura del reparto es un mosaico de colores (cada isla de UV cae en una tesela), de ahí
+ * que el tinte por región funcione tan bien: tiñe la isla entera, no un degradado.
  */
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -30,6 +32,12 @@ import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 import characterUrl from '../assets/personajes/optimized/character.glb?url';
 import animationsUrl from '../assets/personajes/optimized/animations.glb?url';
 import colorUrl from '../assets/personajes/optimized/color.webp?url';
+import {
+  createAdventurerModel,
+  disposeAdventurerAssets,
+  loadAdventurerAssets,
+  type AdventurerAssets,
+} from './adventurer-model';
 
 /** Altura real del personaje en el juego. */
 export const CHARACTER_HEIGHT = 1.74;
@@ -41,7 +49,7 @@ export const CHARACTER_HEIGHT = 1.74;
  */
 export const MODEL_HEIGHT = 4.867;
 
-/** Regiones en que el horneado separó la malla, en el orden de las primitivas. */
+/** Regiones en que el horneado separó la malla del reparto, en el orden de las primitivas. */
 export const CHARACTER_REGIONS = ['head', 'torso', 'legs'] as const;
 
 export type CharacterRegion = (typeof CHARACTER_REGIONS)[number];
@@ -50,8 +58,8 @@ export type CharacterRegion = (typeof CHARACTER_REGIONS)[number];
 export type CharacterPalette = Record<CharacterRegion, number>;
 
 /**
- * Variantes del reparto. La silueta es la misma para todos; cambian el peinado (color de la
- * región de la cabeza, que incluye el pelo) y la ropa (torso y piernas).
+ * Variantes del juego. `player` selecciona el aventurero; las demás comparten la silueta del
+ * reparto y cambian el peinado (color de la región de la cabeza, que incluye el pelo) y la ropa.
  */
 export interface CharacterVariant {
   id: string;
@@ -63,8 +71,8 @@ export interface CharacterVariant {
 export const CHARACTER_VARIANTS: Record<string, CharacterVariant> = {
   player: {
     id: 'player',
-    // El chaval del barrio: pelo castaño oscuro, cazadora azul y vaqueros.
-    palette: { head: 0xffffff, torso: 0x6f8fbf, legs: 0x4a5566 },
+    // El aventurero lleva el color horneado; la paleta queda solo como dato de la variante.
+    palette: { head: 0xffffff, torso: 0xffffff, legs: 0xffffff },
     height: CHARACTER_HEIGHT,
   },
   neighbor: {
@@ -91,6 +99,7 @@ interface CharacterAssets {
   scene: THREE.Group;
   clips: THREE.AnimationClip[];
   texture: THREE.Texture;
+  adventurer: AdventurerAssets;
 }
 
 let assets: Promise<CharacterAssets> | null = null;
@@ -98,17 +107,18 @@ let assets: Promise<CharacterAssets> | null = null;
 let assetsInUse = 0;
 
 /**
- * Carga (una sola vez) la malla, las animaciones y la textura. Las tres peticiones van en
- * paralelo; las instancias comparten la textura y las animaciones, que son inmutables.
+ * Carga (una sola vez) ambos modelos, las animaciones y la textura. Las cuatro peticiones van en
+ * paralelo; las instancias comparten las mallas, la textura y los clips, que son inmutables.
  */
 export function loadCharacterAssets(): Promise<CharacterAssets> {
   if (assets) return assets;
   assets = (async () => {
     const loader = new GLTFLoader();
-    const [character, animations, texture] = await Promise.all([
+    const [character, animations, texture, adventurer] = await Promise.all([
       loader.loadAsync(characterUrl),
       loader.loadAsync(animationsUrl),
       new THREE.TextureLoader().loadAsync(colorUrl),
+      loadAdventurerAssets(),
     ]);
     texture.colorSpace = THREE.SRGBColorSpace;
     texture.flipY = false;
@@ -124,7 +134,12 @@ export function loadCharacterAssets(): Promise<CharacterAssets> {
       object.userData.sharedGeometry = true;
       object.userData.sharedTexture = true;
     });
-    return { scene: character.scene, clips: animations.animations, texture };
+    return {
+      scene: character.scene,
+      clips: animations.animations,
+      texture,
+      adventurer,
+    };
   })();
   assets.catch(() => {
     assets = null;
@@ -164,17 +179,18 @@ export function releaseCharacterAssets(): void {
         if (object instanceof THREE.Mesh) object.geometry.dispose();
       });
       loaded.texture.dispose();
+      disposeAdventurerAssets(loaded.adventurer);
     })
     .catch(() => undefined);
 }
 
 export interface CharacterModel {
   root: THREE.Group;
-  /** Material del personaje (uno solo: el color por región va dentro del shader). */
+  /** Material del personaje (el del reparto lleva el tinte por región dentro del shader). */
   material: THREE.MeshStandardMaterial;
   mixer: THREE.AnimationMixer;
   actions: Partial<Record<CharacterClip, THREE.AnimationAction>>;
-  /** Cambia el tinte de una región (pelo, ropa) sin recargar nada. */
+  /** Cambia el tinte de una región; no hace nada en el aventurero, que ya va coloreado. */
   setRegionColor(region: CharacterRegion, color: number): void;
   /**
    * Cambia a otro clip con un fundido corto (no reinicia si ya está sonando).
@@ -193,7 +209,7 @@ export interface CharacterModel {
 }
 
 /**
- * Material del personaje: un `MeshStandardMaterial` normal al que se le inyecta el atributo
+ * Material del reparto: un `MeshStandardMaterial` normal al que se le inyecta el atributo
  * `aregion` (0 cabeza, 1 torso, 2 piernas que escribe el horneado) y el color de la variante.
  *
  * Por qué así y no tres materiales: tres materiales por personaje son tres draw calls, y con
@@ -258,7 +274,8 @@ function createCharacterMaterial(
 }
 
 /**
- * Construye una instancia del personaje con la paleta indicada.
+ * Construye una instancia del personaje con la paleta indicada. `player` sale del GLB del
+ * aventurero; el resto clona la malla del reparto.
  *
  * `SkeletonUtils.clone` duplica el esqueleto (cada instancia tiene sus huesos) pero **comparte**
  * geometría y texturas: tres vecinos ocupan lo de una malla en memoria de GPU.
@@ -267,6 +284,9 @@ export function createCharacter(
   variant: CharacterVariant = CHARACTER_VARIANTS.player,
   loaded: CharacterAssets,
 ): CharacterModel {
+  if (variant.id === 'player') {
+    return createAdventurerModel(loaded.adventurer, variant.height);
+  }
   const root = cloneSkinned(loaded.scene) as THREE.Group;
   const material = createCharacterMaterial(loaded.texture, variant.palette);
   const uniforms = material.userData.regionUniforms as Record<string, { value: THREE.Color }>;

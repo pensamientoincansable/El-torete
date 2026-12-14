@@ -1,0 +1,15 @@
+{
+  "source": "aventurero/Ciudadano aventurero.glb",
+  "sourceBytes": 24642360,
+  "bytes": 1702908,
+  "sourceTriangles": 523204,
+  "triangles": 78480,
+  "sourceVertices": 269896,
+  "vertices": 43824,
+  "height": 1.725000023841858,
+  "bones": 11,
+  "clips": ["idle breathe"],
+  "ratio": 0.15,
+  "error": 0.01,
+  "extensions": ["KHR_mesh_quantization"]
+}

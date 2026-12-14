@@ -9,11 +9,13 @@ import assert from 'node:assert/strict';
  * no se ve a simple vista:
  *
  *  - que el archivo sea un GLB válido (cabecera, bloque JSON, bloque BIN y longitudes),
- *  - que la malla del jugador tenga **una sola primitiva** con el atributo `aregion`, con solo
+ *  - que el GLB optimizado del protagonista conserve el color por vértice, sus 11 huesos y sus
+ *    atributos cuantificados sin la UV que no usa ningún material,
+ *  - que la malla del reparto tenga **una sola primitiva** con el atributo `aregion`, con solo
  *    los valores 0, 1 y 2 y con las tres regiones no vacías (si una región se quedara sin
  *    triángulos, esa parte del personaje no se teñiría),
- *  - que el esqueleto esté completo (65 huesos, matrices inversas de piel que apunten a datos
- *    reales), porque sin ellas el personaje se desarma,
+ *  - que el esqueleto del reparto esté completo (65 huesos, matrices inversas de piel que
+ *    apunten a datos reales), porque sin ellas el personaje se desarma,
  *  - que los nombres de hueso sean los limpios que usan los clips (`Hips`, no `mixamorig:Hips`),
  *  - que estén las seis piezas de la multitud y que cada pivote caiga dentro de su pieza.
  *
@@ -54,22 +56,100 @@ const TYPES = {
   5126: Float32Array,
 };
 const COMPONENTS = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT4: 16 };
+const BYTES = { 5120: 1, 5121: 1, 5122: 2, 5123: 2, 5125: 4, 5126: 4 };
 function accessor(glb, index) {
   const entry = glb.json.accessors[index];
   assert.ok(entry, `accessor ${index} inexistente`);
   const view = glb.json.bufferViews[entry.bufferView];
   assert.ok(view, `bufferView ${entry.bufferView} inexistente`);
+  const Type = TYPES[entry.componentType];
+  const components = COMPONENTS[entry.type];
+  const elementBytes = components * BYTES[entry.componentType];
+  const stride = view.byteStride ?? elementBytes;
+  const start = (view.byteOffset ?? 0) + (entry.byteOffset ?? 0);
   assert.ok(
-    (view.byteOffset ?? 0) + (entry.byteOffset ?? 0) + entry.count * COMPONENTS[entry.type] * 4 <=
-      glb.bin.length,
+    start + (entry.count - 1) * stride + elementBytes <= glb.bin.length,
     `accessor ${index} se sale del binario`,
   );
-  const Type = TYPES[entry.componentType];
-  const start = (view.byteOffset ?? 0) + (entry.byteOffset ?? 0);
-  return new Type(glb.bin.buffer, glb.bin.byteOffset + start, entry.count * COMPONENTS[entry.type]);
+  // El GLB del aventurero intercala atributos en un bufferView con `byteStride`: cada elemento
+  // hay que copiarlo por separado. Los demás GLB usan accessors contiguos.
+  if (stride === elementBytes) {
+    return new Type(glb.bin.buffer, glb.bin.byteOffset + start, entry.count * components);
+  }
+  const values = new Type(entry.count * components);
+  for (let item = 0; item < entry.count; item += 1) {
+    const offset = glb.bin.byteOffset + start + item * stride;
+    values.set(new Type(glb.bin.buffer, offset, components), item * components);
+  }
+  return values;
 }
 
-// --- el jugador ------------------------------------------------------------------------------
+// --- el protagonista: aventurero ----------------------------------------------------------------
+{
+  const glb = readGlb(join(optimized, 'aventurero.glb'));
+  const { json } = glb;
+  assert.ok(
+    (json.extensionsRequired ?? []).includes('KHR_mesh_quantization'),
+    'el aventurero debe usar atributos cuantificados',
+  );
+  assert.equal(json.meshes.length, 1, 'el aventurero debe ser una sola malla');
+  assert.equal(json.meshes[0].primitives.length, 1, 'el aventurero debe tener una primitiva');
+  assert.equal(json.materials.length, 1, 'el aventurero debe tener un solo material');
+  assert.equal(json.textures, undefined, 'el aventurero no debe llevar texturas');
+  assert.equal(json.images, undefined, 'el aventurero no debe llevar imágenes');
+  assert.equal(json.materials[0].doubleSided, true, 'la malla original es de doble cara');
+
+  const primitive = json.meshes[0].primitives[0];
+  const attributes = primitive.attributes;
+  for (const name of ['POSITION', 'NORMAL', 'COLOR_0', 'JOINTS_0', 'WEIGHTS_0']) {
+    assert.ok(attributes[name] !== undefined, `falta el atributo ${name} del aventurero`);
+  }
+  assert.equal(attributes.TEXCOORD_0, undefined, 'sobra la UV sin textura');
+  assert.equal(json.accessors[attributes.POSITION].componentType, 5122, 'POSITION debe ser i16');
+  assert.equal(json.accessors[attributes.POSITION].normalized, true, 'POSITION debe ir normalizada');
+  assert.equal(json.accessors[attributes.COLOR_0].componentType, 5121, 'COLOR_0 debe ser u8');
+  assert.equal(json.accessors[attributes.COLOR_0].normalized, true, 'COLOR_0 debe ir normalizado');
+  assert.equal(json.accessors[attributes.JOINTS_0].componentType, 5121, 'JOINTS_0 debe ser u8');
+
+  const indices = accessor(glb, primitive.indices);
+  const triangles = indices.length / 3;
+  assert.ok(triangles > 50000 && triangles < 100000, `${triangles} triángulos: LOD inesperado`);
+  assert.ok(glb.size < 3 * 1024 * 1024, `el GLB pesa ${glb.size} bytes, demasiado para Pages`);
+
+  assert.equal(json.skins.length, 1, 'el aventurero debe tener un esqueleto');
+  const skin = json.skins[0];
+  assert.equal(skin.joints.length, 11, 'el aventurero debe tener 11 huesos');
+  const boneNames = skin.joints.map((joint) => json.nodes[joint].name);
+  for (let bone = 0; bone < 11; bone += 1) {
+    assert.ok(boneNames.includes(`b${bone}`), `falta el hueso b${bone}`);
+  }
+  assert.equal(json.nodes[skin.skeleton].name, 'b0', 'la raíz del esqueleto debe ser b0');
+  const inverseBind = accessor(glb, skin.inverseBindMatrices);
+  assert.equal(inverseBind.length / 16, 11, 'faltan matrices inversas de piel');
+  assert.ok(
+    [...inverseBind].every((value) => Number.isFinite(value)),
+    'matriz inversa de piel con valores no finitos',
+  );
+  assert.ok(
+    json.animations.some((animation) => animation.name === 'idle breathe'),
+    'debe conservarse la respiración original',
+  );
+
+  const stats = JSON.parse(readFileSync(join(optimized, 'aventurero-stats.json'), 'utf8'));
+  assert.equal(stats.bytes, glb.size, 'las estadísticas no cuadran con el tamaño del GLB');
+  assert.equal(stats.triangles, triangles, 'las estadísticas no cuadran con los triángulos');
+  assert.equal(stats.vertices, json.accessors[attributes.POSITION].count, 'vértices incorrectos');
+  assert.equal(stats.bones, 11, 'las estadísticas deberían registrar 11 huesos');
+  assert.ok(Math.abs(stats.height - 1.725) < 0.001, 'la altura del modelo cambió');
+  assert.ok(stats.clips.includes('idle breathe'), 'falta el clip original en las estadísticas');
+  assert.ok(stats.extensions.includes('KHR_mesh_quantization'), 'falta la extensión de cuantización');
+  console.log(
+    `Aventurero: ${triangles} triángulos, ${stats.vertices} vértices, 11 huesos, ` +
+      `${(glb.size / 1024 / 1024).toFixed(2)} MB.`,
+  );
+}
+
+// --- el reparto ------------------------------------------------------------------------------
 {
   const glb = readGlb(join(optimized, 'character.glb'));
   const { json } = glb;
@@ -270,4 +350,4 @@ function accessor(glb, index) {
   console.log(`Multitud: 6 piezas, ${triangles.toFixed(0)} triángulos en total.`);
 }
 
-console.log('Personaje: GLB, regiones, esqueleto, animaciones y piezas de multitud correctos.');
+console.log('Personajes: aventurero, reparto, animaciones y piezas de multitud correctos.');
