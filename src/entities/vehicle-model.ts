@@ -301,6 +301,51 @@ function resolvePoseClip(clip?: string): CharacterClip {
   return 'sit' as CharacterClip;
 }
 
+/**
+ * Nombres de huesos de brazo detectados en el esqueleto del personaje (orden del esqueleto
+ * hacia la mano). Se usan para ajustar la pose de conducción: brazos al volante.
+ */
+const ARM_BONE_NAMES = ['LeftArm', 'LeftForeArm', 'RightArm', 'RightForeArm'] as const;
+type ArmBoneName = (typeof ARM_BONE_NAMES)[number];
+
+/**
+ * Ajusta los huesos de brazo del personaje para la pose de conducción (manos en el volante).
+ *
+ * La pose busca una postura uniforme en todos los vehículos: mirando al frente, sentado sobre el
+ * asiento, con las manos en la posición habitual del volante. Los ángulos se eligen para que el
+ * personaje tenga los brazos extendidos hacia adelante y ligeramente hacia abajo, como quien
+ * sostiene un volante a la altura del pecho.
+ *
+ * Los huesos se convierten a espacio local del personaje antes de ajustar sus rotaciones, para que
+ * la pose sea coherente independientemente de cómo esté orientado el vehículo.
+ */
+function adjustDriverArms(characterRoot: THREE.Group): void {
+  // Ángulos de rotación para llevar los brazos al volante (eje X local de cada hueso).
+  // Upper arm: rota desde "colgado" (~90° hacia adelante) hasta alcanzar el volante.
+  // Forearm: ligera flexión de codo para que la mano quede en posición de conducción.
+  const UPPER_ARM_ROTX = -0.55; // ~31° hacia adelante desde la vertical
+  const FOREARM_ROTX = -0.85; // ~49° de flexión, mano hacia adelante y ligeramente abajo
+
+  characterRoot.traverse((object) => {
+    if (!(object instanceof THREE.Bone)) return;
+    const name = object.name as string;
+    if (!ARM_BONE_NAMES.includes(name as ArmBoneName)) return;
+
+    // Los huesos del esqueleto ya están en su espacio local; ajustar rotación X directamente.
+    // `rotation` es un Euler en el orden de los huesos del GLB (usualmente XYZ); manteniendo Y y Z
+    // preservamos la orientación lateral del brazo (izquierdo vs derecho).
+    const current = object.rotation.clone();
+    if (name === 'LeftArm' || name === 'RightArm') {
+      object.rotation.x = UPPER_ARM_ROTX;
+    } else {
+      object.rotation.x = FOREARM_ROTX;
+    }
+    // Conservar componentes Y y Z originales para no perder la orientación lateral.
+    object.rotation.y = current.y;
+    object.rotation.z = current.z;
+  });
+}
+
 function addDriver(
   body: THREE.Group,
   width: number,
@@ -340,6 +385,8 @@ function addDriver(
       character.root.scale.setScalar(characterScale);
       character.play(resolvePoseClip(cfg.poseClip));
       root.add(character.root);
+      // Brazos al volante: postura uniforme de conducción en todos los vehículos.
+      adjustDriverArms(character.root);
       driver.character = character;
       // No se toca `root.visible`: lo gobierna `applyPerspectiveVisibility` según haya conductor
       // al volante. Poniéndolo a `true` aquí, los coches aparcados y vacíos mostraban un muñeco
