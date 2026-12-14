@@ -26,6 +26,28 @@ export interface VehicleDefinition {
   drift?: { grip: number; handbrakeDecel: number };
   /** Coche sin techo: el conductor puede sobresalir de la carrocería. */
   driverOpen?: boolean;
+  /** Configuración del conductor para este vehículo. */
+  driver?: DriverConfig;
+}
+
+export interface DriverConfig {
+  /** Variante de personaje para el conductor (por defecto 'driver'). */
+  variantId?: string;
+  /** Altura de la cadera del personaje en el espacio del modelo (por defecto 1.14). */
+  hipHeight?: number;
+  /** Escala mínima del personaje (por defecto 0.38). */
+  scaleMin?: number;
+  /** Escala máxima del personaje (por defecto 0.58). */
+  scaleMax?: number;
+  /**
+   * Escala explícita del personaje. Si no se establece, se usa la escala basada en el
+   * espacio libre entre el techo y el asiento (lo que asegura que la cabeza no sobresale).
+   */
+  characterScale?: number;
+  /** Espacio libre entre la cabeza del conductor y el techo (por defecto 0.12). */
+  headroomClearance?: number;
+  /** Clip de animación para la pose del conductor (por defecto 'sit'). */
+  poseClip?: string;
 }
 
 const VEHICLE_CATALOG: VehicleDefinition[] = [

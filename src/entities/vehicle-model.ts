@@ -1,12 +1,13 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import type { VehicleDefinition } from '../data/vehicles';
+import type { VehicleDefinition, DriverConfig } from '../data/vehicles';
 import { makeVehicleShadowTexture } from '../core/procedural-textures';
 import {
   CHARACTER_VARIANTS,
   createCharacter,
   loadCharacterAssets,
+  type CharacterClip,
   type CharacterModel,
 } from './character-model';
 import { bakeVehicleMeshes } from './vehicle-bake';
@@ -290,6 +291,16 @@ function addWheel(
  * su origen en los pies, para que el cuerpo quede apoyado en el asiento y no de pie dentro del
  * techo.
  */
+const DRIVER_POSE_CLIPS = ['idle', 'walk', 'run', 'jump', 'sit', 'talk'] as const;
+
+function resolvePoseClip(clip?: string): CharacterClip {
+  const name = clip ?? 'sit';
+  if (DRIVER_POSE_CLIPS.includes(name as typeof DRIVER_POSE_CLIPS[number])) {
+    return name as CharacterClip;
+  }
+  return 'sit' as CharacterClip;
+}
+
 function addDriver(
   body: THREE.Group,
   width: number,
@@ -297,14 +308,23 @@ function addDriver(
   cabinHeight: number,
   cabinZ: number,
   motorcycle: boolean,
+  driverConfig: DriverConfig = {},
 ): VehicleDriver {
+  const cfg = driverConfig;
   const seatHeight = motorcycle ? 0.92 : bodyTop * 0.73;
   const headroom = Math.max(0.55, bodyTop * 0.27 + cabinHeight - 0.02);
-  const scale = motorcycle ? 0.5 : THREE.MathUtils.clamp(headroom / 1.9, 0.38, 0.58);
+  const scaleMin = cfg.scaleMin ?? 0.38;
+  const scaleMax = cfg.scaleMax ?? 0.58;
+  const scale = motorcycle ? 0.5 : THREE.MathUtils.clamp(headroom / 1.9, scaleMin, scaleMax);
+  const characterScale = cfg.characterScale ?? scale;
 
   const root = new THREE.Group();
   root.name = 'driver';
-  root.position.set(motorcycle ? 0 : -width * 0.17, seatHeight - HIPS_HEIGHT * scale, cabinZ);
+  root.position.set(
+    motorcycle ? 0 : -width * 0.17,
+    seatHeight - (cfg.hipHeight ?? HIPS_HEIGHT) * scale,
+    cabinZ,
+  );
   root.visible = false;
   body.add(root);
 
@@ -314,9 +334,11 @@ function addDriver(
   void loadCharacterAssets()
     .then((assets) => {
       if (!root.parent) return; // el coche se desmontó mientras cargaba
-      const character = createCharacter(CHARACTER_VARIANTS.driver, assets);
-      character.root.scale.setScalar(scale);
-      character.play('sit');
+      const variantId = cfg.variantId ?? 'driver';
+      const variant = CHARACTER_VARIANTS[variantId] ?? CHARACTER_VARIANTS.driver;
+      const character = createCharacter(variant, assets);
+      character.root.scale.setScalar(characterScale);
+      character.play(resolvePoseClip(cfg.poseClip));
       root.add(character.root);
       driver.character = character;
       // No se toca `root.visible`: lo gobierna `applyPerspectiveVisibility` según haya conductor
@@ -425,7 +447,7 @@ function buildMotorcycle(definition: VehicleDefinition, withDriver: boolean): Ve
   for (const wheel of wheels) bakeVehicleMeshes(wheel.spinner);
   // El conductor se cuelga **después** de hornear: si entrara antes, el horneado recorrería su
   // ancla y la daría por malla de carrocería.
-  const driver = withDriver ? addDriver(body, definition.width, 0.82, 0.3, 0, true) : null;
+  const driver = withDriver ? addDriver(body, definition.width, 0.82, 0.3, 0, true, definition.driver) : null;
   return { group, body, wheels, driver };
 }
 
@@ -716,7 +738,7 @@ function buildDetailed(definition: VehicleDefinition, withDriver: boolean): Vehi
   // La carrocería se hornea, salvo las superficies que `setPaint` puede repintar en caliente.
   bakeVehicleMeshes(body, { preserve: [paint, trimPaint] });
   for (const wheel of wheels) bakeVehicleMeshes(wheel.spinner);
-  const driver = withDriver ? addDriver(body, width, bodyTop, cabinHeight, cabinZ, false) : null;
+  const driver = withDriver ? addDriver(body, width, bodyTop, cabinHeight, cabinZ, false, definition.driver) : null;
   return { group, body, wheels, driver };
 }
 
