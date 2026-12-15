@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const indexPath = resolve('dist/index.html');
@@ -88,6 +88,24 @@ for (const base of characterAssets) {
 }
 if (!assets.some((name) => name.startsWith('color-') && name.endsWith('.webp'))) {
   problems.push('falta la textura del personaje color.webp en dist/assets.');
+}
+const adventurerAsset = assets.find((name) => /^aventurero-.*\.glb$/.test(name));
+if (adventurerAsset && statSync(resolve('dist/assets', adventurerAsset)).size > 6 * 1024 * 1024) {
+  problems.push('el GLB del aventurero en dist/assets supera los 6 MB.');
+}
+
+// El GLB del aventurero está comprimido con EXT_meshopt_compression. Si el decodificador o su
+// registro desaparecieran del bundle, el protagonista no cargaría en producción aunque el GLB
+// estuviera presente y las pruebas unitarias pasaran.
+const jsChunks = assets
+  .filter((name) => name.endsWith('.js'))
+  .map((name) => readFileSync(resolve('dist/assets', name), 'utf8'))
+  .join('\n');
+if (!jsChunks.includes('EXT_meshopt_compression')) {
+  problems.push('falta GLTFLoader con soporte EXT_meshopt_compression en el bundle.');
+}
+if (!jsChunks.includes('setMeshoptDecoder(')) {
+  problems.push('el bundle no registra el decodificador de Meshopt para el aventurero.');
 }
 
 if (problems.length > 0) {

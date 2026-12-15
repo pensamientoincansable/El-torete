@@ -1,6 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+
+await MeshoptDecoder.ready;
 
 /**
  * Comprueba los GLB del personaje tal como llegan al juego.
@@ -9,8 +12,8 @@ import assert from 'node:assert/strict';
  * no se ve a simple vista:
  *
  *  - que el archivo sea un GLB válido (cabecera, bloque JSON, bloque BIN y longitudes),
- *  - que el GLB optimizado del protagonista conserve el color por vértice, sus 11 huesos y sus
- *    atributos cuantificados sin la UV que no usa ningún material,
+ *  - que el GLB comprimido del protagonista conserve los 78 190 triángulos, 45 280 vértices y
+ *    las tres texturas del modelo nuevo, sin esqueleto, sin simplificar y sin tocar las imágenes,
  *  - que la malla del reparto tenga **una sola primitiva** con el atributo `aregion`, con solo
  *    los valores 0, 1 y 2 y con las tres regiones no vacías (si una región se quedara sin
  *    triángulos, esa parte del personaje no se teñiría),
@@ -44,7 +47,39 @@ function readGlb(path) {
     offset += 8 + length;
   }
   assert.ok(json, `${path}: no tiene bloque JSON`);
-  return { json, bin, size: data.length };
+  // El GLB comprimido con Meshopt guarda los datos comprimidos en el bloque BIN (buffer 0) y
+  // declara un segundo buffer lógico con los datos decodificados. Se reconstruye aquí para poder
+  // leer accessors y matrices de piel exactamente igual que en el navegador.
+  return { json, bin, buffers: [bin], size: data.length };
+}
+
+function decodeMeshoptBuffers(glb) {
+  const { json, buffers } = glb;
+  const fallbackIndex = json.buffers.findIndex(
+    (buffer) => buffer.extensions?.EXT_meshopt_compression?.fallback === true,
+  );
+  if (fallbackIndex < 0) return;
+  const fallback = new Uint8Array(json.buffers[fallbackIndex].byteLength);
+  for (const view of json.bufferViews) {
+    const ext = view.extensions?.EXT_meshopt_compression;
+    if (!ext) continue;
+    const compressed = buffers[ext.buffer];
+    const source = new Uint8Array(
+      compressed.buffer,
+      compressed.byteOffset + (ext.byteOffset ?? 0),
+      ext.byteLength,
+    );
+    const target = new Uint8Array(fallback.buffer, view.byteOffset ?? 0, view.byteLength);
+    MeshoptDecoder.decodeGltfBuffer(
+      target,
+      ext.count,
+      ext.byteStride,
+      source,
+      ext.mode,
+      ext.filter,
+    );
+  }
+  buffers[fallbackIndex] = fallback;
 }
 
 const TYPES = {
@@ -62,24 +97,26 @@ function accessor(glb, index) {
   assert.ok(entry, `accessor ${index} inexistente`);
   const view = glb.json.bufferViews[entry.bufferView];
   assert.ok(view, `bufferView ${entry.bufferView} inexistente`);
+  const buffer = glb.buffers?.[view.buffer] ?? glb.bin;
+  assert.ok(buffer, `buffer ${view.buffer} inexistente`);
   const Type = TYPES[entry.componentType];
   const components = COMPONENTS[entry.type];
   const elementBytes = components * BYTES[entry.componentType];
   const stride = view.byteStride ?? elementBytes;
   const start = (view.byteOffset ?? 0) + (entry.byteOffset ?? 0);
   assert.ok(
-    start + (entry.count - 1) * stride + elementBytes <= glb.bin.length,
+    start + (entry.count - 1) * stride + elementBytes <= buffer.length,
     `accessor ${index} se sale del binario`,
   );
-  // El GLB del aventurero intercala atributos en un bufferView con `byteStride`: cada elemento
-  // hay que copiarlo por separado. Los demás GLB usan accessors contiguos.
+  // Algunos GLB intercalan atributos en un bufferView con `byteStride`: cada elemento hay que
+  // copiarlo por separado. Los demás usan accessors contiguos.
   if (stride === elementBytes) {
-    return new Type(glb.bin.buffer, glb.bin.byteOffset + start, entry.count * components);
+    return new Type(buffer.buffer, buffer.byteOffset + start, entry.count * components);
   }
   const values = new Type(entry.count * components);
   for (let item = 0; item < entry.count; item += 1) {
-    const offset = glb.bin.byteOffset + start + item * stride;
-    values.set(new Type(glb.bin.buffer, offset, components), item * components);
+    const offset = buffer.byteOffset + start + item * stride;
+    values.set(new Type(buffer.buffer, offset, components), item * components);
   }
   return values;
 }
@@ -87,65 +124,76 @@ function accessor(glb, index) {
 // --- el protagonista: aventurero ----------------------------------------------------------------
 {
   const glb = readGlb(join(optimized, 'aventurero.glb'));
+  decodeMeshoptBuffers(glb);
   const { json } = glb;
+  const required = json.extensionsRequired ?? [];
   assert.ok(
-    (json.extensionsRequired ?? []).includes('KHR_mesh_quantization'),
-    'el aventurero debe usar atributos cuantificados',
+    required.includes('KHR_mesh_quantization') && required.includes('EXT_meshopt_compression'),
+    'el aventurero debe comprimirse con Meshopt y cuantizar atributos',
+  );
+  assert.equal(json.buffers.length, 2, 'Meshopt necesita un buffer comprimido y otro de reserva');
+  assert.equal(
+    json.buffers[1].extensions?.EXT_meshopt_compression?.fallback,
+    true,
+    'falta el buffer de reserva de EXT_meshopt_compression',
   );
   assert.equal(json.meshes.length, 1, 'el aventurero debe ser una sola malla');
   assert.equal(json.meshes[0].primitives.length, 1, 'el aventurero debe tener una primitiva');
   assert.equal(json.materials.length, 1, 'el aventurero debe tener un solo material');
-  assert.equal(json.textures, undefined, 'el aventurero no debe llevar texturas');
-  assert.equal(json.images, undefined, 'el aventurero no debe llevar imágenes');
+  assert.equal(json.textures.length, 3, 'faltan las texturas del aventurero');
+  assert.equal(json.images.length, 3, 'faltan las imágenes incrustadas del aventurero');
+  assert.deepEqual(
+    json.images.map((image) => image.mimeType),
+    ['image/jpeg', 'image/png', 'image/png'],
+    'se han convertido o reordenado las texturas originales',
+  );
   assert.equal(json.materials[0].doubleSided, true, 'la malla original es de doble cara');
+  const pbr = json.materials[0].pbrMetallicRoughness;
+  assert.ok(pbr.baseColorTexture, 'falta el atlas de color');
+  assert.ok(pbr.metallicRoughnessTexture, 'falta el mapa metallic/roughness');
+  assert.ok(json.materials[0].normalTexture, 'falta el mapa de normales');
 
   const primitive = json.meshes[0].primitives[0];
   const attributes = primitive.attributes;
-  for (const name of ['POSITION', 'NORMAL', 'COLOR_0', 'JOINTS_0', 'WEIGHTS_0']) {
+  for (const name of ['POSITION', 'NORMAL', 'TEXCOORD_0']) {
     assert.ok(attributes[name] !== undefined, `falta el atributo ${name} del aventurero`);
   }
-  assert.equal(attributes.TEXCOORD_0, undefined, 'sobra la UV sin textura');
+  for (const name of ['COLOR_0', 'JOINTS_0', 'WEIGHTS_0']) {
+    assert.equal(attributes[name], undefined, `${name} no pertenece al modelo nuevo`);
+  }
   assert.equal(json.accessors[attributes.POSITION].componentType, 5122, 'POSITION debe ser i16');
   assert.equal(json.accessors[attributes.POSITION].normalized, true, 'POSITION debe ir normalizada');
-  assert.equal(json.accessors[attributes.COLOR_0].componentType, 5121, 'COLOR_0 debe ser u8');
-  assert.equal(json.accessors[attributes.COLOR_0].normalized, true, 'COLOR_0 debe ir normalizado');
-  assert.equal(json.accessors[attributes.JOINTS_0].componentType, 5121, 'JOINTS_0 debe ser u8');
+  assert.equal(json.accessors[attributes.NORMAL].componentType, 5120, 'NORMAL debe ser i8');
+  assert.equal(json.accessors[attributes.TEXCOORD_0].componentType, 5123, 'UV debe ser u16');
+  assert.equal(json.accessors[attributes.TEXCOORD_0].normalized, true, 'UV debe ir normalizada');
 
   const indices = accessor(glb, primitive.indices);
   const triangles = indices.length / 3;
-  assert.ok(triangles > 50000 && triangles < 100000, `${triangles} triángulos: LOD inesperado`);
-  assert.ok(glb.size < 3 * 1024 * 1024, `el GLB pesa ${glb.size} bytes, demasiado para Pages`);
-
-  assert.equal(json.skins.length, 1, 'el aventurero debe tener un esqueleto');
-  const skin = json.skins[0];
-  assert.equal(skin.joints.length, 11, 'el aventurero debe tener 11 huesos');
-  const boneNames = skin.joints.map((joint) => json.nodes[joint].name);
-  for (let bone = 0; bone < 11; bone += 1) {
-    assert.ok(boneNames.includes(`b${bone}`), `falta el hueso b${bone}`);
-  }
-  assert.equal(json.nodes[skin.skeleton].name, 'b0', 'la raíz del esqueleto debe ser b0');
-  const inverseBind = accessor(glb, skin.inverseBindMatrices);
-  assert.equal(inverseBind.length / 16, 11, 'faltan matrices inversas de piel');
-  assert.ok(
-    [...inverseBind].every((value) => Number.isFinite(value)),
-    'matriz inversa de piel con valores no finitos',
-  );
-  assert.ok(
-    json.animations.some((animation) => animation.name === 'idle breathe'),
-    'debe conservarse la respiración original',
-  );
+  const vertices = json.accessors[attributes.POSITION].count;
+  assert.equal(triangles, 78190, 'se han perdido triángulos: la malla debe estar completa');
+  assert.equal(vertices, 45280, 'se han perdido vértices: la malla debe estar completa');
+  assert.ok(glb.size < 6 * 1024 * 1024, `el GLB pesa ${glb.size} bytes, demasiado para Pages`);
+  assert.equal(json.skins, undefined, 'el modelo nuevo no debe tener esqueleto');
+  assert.equal(json.animations, undefined, 'el modelo nuevo no debe traer clips');
 
   const stats = JSON.parse(readFileSync(join(optimized, 'aventurero-stats.json'), 'utf8'));
   assert.equal(stats.bytes, glb.size, 'las estadísticas no cuadran con el tamaño del GLB');
   assert.equal(stats.triangles, triangles, 'las estadísticas no cuadran con los triángulos');
-  assert.equal(stats.vertices, json.accessors[attributes.POSITION].count, 'vértices incorrectos');
-  assert.equal(stats.bones, 11, 'las estadísticas deberían registrar 11 huesos');
-  assert.ok(Math.abs(stats.height - 1.725) < 0.001, 'la altura del modelo cambió');
-  assert.ok(stats.clips.includes('idle breathe'), 'falta el clip original en las estadísticas');
+  assert.equal(stats.sourceTriangles, 78190, 'falta la cifra de triángulos del original');
+  assert.equal(stats.sourceVertices, 45280, 'falta la cifra de vértices del original');
+  assert.equal(stats.vertices, vertices, 'vértices incorrectos');
+  assert.equal(stats.bones, 0, 'el modelo nuevo no tiene huesos');
+  assert.deepEqual(stats.clips, [], 'el modelo nuevo no trae animaciones');
+  assert.equal(stats.textures, 3, 'faltan texturas en las estadísticas');
+  assert.equal(stats.images, 3, 'faltan imágenes en las estadísticas');
+  assert.equal(stats.simplify, false, 'el aventurero no debe simplificarse');
+  assert.ok(Math.abs(stats.height - 1.896885) < 0.001, 'la altura del modelo cambió');
+  assert.ok(Math.abs(stats.groundOffset - 0.951475) < 0.001, 'el apoyo en el suelo cambió');
   assert.ok(stats.extensions.includes('KHR_mesh_quantization'), 'falta la extensión de cuantización');
+  assert.ok(stats.extensions.includes('EXT_meshopt_compression'), 'falta la extensión de Meshopt');
   console.log(
-    `Aventurero: ${triangles} triángulos, ${stats.vertices} vértices, 11 huesos, ` +
-      `${(glb.size / 1024 / 1024).toFixed(2)} MB.`,
+    `Aventurero: ${triangles} triángulos y 3 texturas conservadas, ${stats.vertices} vértices, ` +
+      `${(glb.size / 1024 / 1024).toFixed(2)} MB con Meshopt.`,
   );
 }
 
