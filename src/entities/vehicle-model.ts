@@ -291,11 +291,20 @@ function addWheel(
  * `sit`. El modelo se carga en segundo plano: hasta que llega, el asiento queda vacío y el coche
  * se conduce exactamente igual.
  *
- * El asiento se ancla en la **cadera** (`Hips` a 1,14 en el reparto, 0,951 en el aventurero,
- * cuyo GLB tiene el origen a esa altura) y no en la planta de los pies, para que el cuerpo quede
- * apoyado y no de pie dentro del techo.
+ * El asiento se ancla en la **cadera** (`Hips` a 1,14 en el reparto, 0,922 en el aventurero
+ * riggeado) y no en la planta de los pies, para que el cuerpo quede apoyado y no de pie dentro
+ * del techo.
  */
-const DRIVER_POSE_CLIPS = ['idle', 'walk', 'run', 'jump', 'sit', 'talk'] as const;
+const DRIVER_POSE_CLIPS = [
+  'idle',
+  'walk',
+  'run',
+  'jump',
+  'sit',
+  'talk',
+  'crouch',
+  'punch',
+] as const;
 
 function resolvePoseClip(clip?: string): CharacterClip {
   const name = clip ?? 'sit';
@@ -307,8 +316,8 @@ function resolvePoseClip(clip?: string): CharacterClip {
 
 /**
  * Nombres de huesos de brazo del esqueleto Mixamo del reparto (orden del esqueleto hacia la
- * mano). El aventurero no tiene esqueleto y conserva su malla original en `sit`, así que no se
- * ajusta aquí.
+ * mano). El aventurero tiene el mismo esquema de huesos, pero su clip `sit` ya coloca los brazos;
+ * aquí solo se ajusta al reparto.
  */
 const ARM_BONE_NAMES = ['LeftArm', 'LeftForeArm', 'RightArm', 'RightForeArm'] as const;
 type ArmBoneName = (typeof ARM_BONE_NAMES)[number];
@@ -369,7 +378,7 @@ function addDriver(
   const scale = motorcycle ? 0.5 : THREE.MathUtils.clamp(headroom / 1.9, scaleMin, scaleMax);
   const hipHeight = playerDriver ? ADVENTURER_HIP_HEIGHT : (cfg.hipHeight ?? HIPS_HEIGHT);
   // La escala base está pensada para el modelo del reparto (cadera a 1,14 en 4,867 unidades).
-  // El aventurero está en metros y tiene el origen/caderas a 0,951: se escala para que el asiento
+  // El aventurero riggeado está en metros y tiene `Hips` a 0,922: se escala para que el asiento
   // quede a la misma altura y el personaje no salga media cabeza más bajo.
   const modelScaleFactor = playerDriver ? HIPS_HEIGHT / ADVENTURER_HIP_HEIGHT : 1;
   const characterScale = (cfg.characterScale ?? scale) * modelScaleFactor;
@@ -394,7 +403,7 @@ function addDriver(
       character.root.scale.setScalar(characterScale);
       character.play(resolvePoseClip(cfg.poseClip));
       root.add(character.root);
-      // El aventurero conserva su forma original (el clip `sit` solo inclina el grupo animado);
+      // El clip `sit` del aventurero ya dobla piernas y baja los brazos sobre su propio rig;
       // el reparto necesita el ajuste de huesos Mixamo para acercar las manos al volante.
       if (!playerDriver) adjustDriverArms(character.root);
       driver.character = character;

@@ -34,6 +34,7 @@ export type InputAction =
   | 'run'
   | 'jump'
   | 'attack'
+  | 'crouch'
   | 'useItem';
 
 export type KeyBindings = Record<InputAction, string>;

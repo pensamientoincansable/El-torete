@@ -614,6 +614,7 @@ export class GameScene {
             // se ha metido debajo) se le deja moverse, para no quedarse atrapado.
             !this.world.crowd.collides(x, z, 0.38)) ||
           this.world.crowd.underfoot(0.38),
+        this.input.isDown('crouch'),
       );
       this.player.update(delta);
       this.controlledMotion = Math.min(1, Math.hypot(movement.x, movement.z));

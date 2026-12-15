@@ -33,7 +33,7 @@ export interface VehicleDefinition {
 export interface DriverConfig {
   /** Variante de personaje para el conductor (por defecto 'driver'). */
   variantId?: string;
-  /** Altura de la cadera del modelo del reparto (por defecto 1.14); el aventurero usa 0.951. */
+  /** Altura de la cadera del modelo del reparto (por defecto 1.14); el aventurero usa 0.922. */
   hipHeight?: number;
   /** Escala mínima del personaje (por defecto 0.38). */
   scaleMin?: number;

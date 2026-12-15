@@ -79,16 +79,19 @@ function readBindings(): KeyBindings {
     if (!raw) return { ...DEFAULT_BINDINGS };
     const stored = JSON.parse(raw) as Partial<Record<keyof KeyBindings, unknown>>;
     const actions = Object.keys(DEFAULT_BINDINGS) as Array<keyof KeyBindings>;
-    const values = actions.map((action) => stored[action]);
-    // Una clave solo puede controlar una acción. Si los datos guardados son antiguos o están
-    // dañados, restablecemos el conjunto completo para evitar combinaciones inalcanzables.
-    if (
-      values.every(
-        (value) => typeof value === 'string' && value.length > 0 && value.length <= 40,
-      ) &&
-      new Set(values).size === actions.length
-    ) {
-      return Object.fromEntries(actions.map((action) => [action, stored[action]])) as KeyBindings;
+    // Las partidas antiguas no tienen las acciones nuevas: se rellenan con el valor por defecto
+    // en vez de resetear todos los rebinds del jugador. Una clave solo puede controlar una acción;
+    // si los datos están dañados o generan duplicados, se restablece el conjunto completo.
+    const values = actions.map((action) => {
+      const value = stored[action];
+      return typeof value === 'string' && value.length > 0 && value.length <= 40
+        ? value
+        : DEFAULT_BINDINGS[action];
+    });
+    if (new Set(values).size === actions.length) {
+      return Object.fromEntries(
+        actions.map((action, index) => [action, values[index]]),
+      ) as KeyBindings;
     }
     return { ...DEFAULT_BINDINGS };
   } catch {
