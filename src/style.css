@@ -2391,6 +2391,104 @@ input:focus-visible {
   pointer-events: auto;
 }
 
+/**
+ * Pantalla de carga de la escena del juego: cubre el lienzo mientras cargan las texturas y los
+ * modelos, con la misma estética de la pantalla de arranque (marca BB, fondo radial, acento rosa).
+ */
+.loading-screen {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px;
+  background: radial-gradient(circle at 50% 32%, rgba(240, 80, 184, 0.16), transparent 58%),
+    var(--deep);
+  color: var(--ink);
+  font-family: 'Trebuchet MS', 'Arial Narrow', Arial, sans-serif;
+  text-align: center;
+  pointer-events: auto;
+  transition: opacity 0.28s ease;
+}
+.loading-screen.is-leaving {
+  opacity: 0;
+  pointer-events: none;
+}
+.loading-screen__mark {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 14px 18px;
+  border: 1px solid rgba(240, 80, 184, 0.55);
+  color: var(--pink-bright);
+  font: 700 26px/1 'Courier New', monospace;
+  letter-spacing: 0.06em;
+}
+.loading-screen__mark small {
+  color: var(--cyan);
+  font-size: 11px;
+}
+.loading-screen__title {
+  margin: 10px 0 0;
+  font: 700 16px/1.4 'Courier New', monospace;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+.loading-screen__status {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  animation: loading-pulse 1.9s ease-in-out infinite;
+}
+.loading-screen__bar {
+  margin-top: 14px;
+  width: min(280px, 70vw);
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(232, 219, 201, 0.14);
+  overflow: hidden;
+}
+.loading-screen__bar-fill {
+  display: block;
+  width: 40%;
+  height: 100%;
+  border-radius: 2px;
+  background: linear-gradient(90deg, var(--pink), var(--cyan));
+  animation: loading-slide 1.3s ease-in-out infinite;
+}
+@keyframes loading-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.55;
+  }
+}
+@keyframes loading-slide {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(360%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .loading-screen__status,
+  .loading-screen__bar-fill {
+    animation: none;
+  }
+  .loading-screen__bar-fill {
+    transform: translateX(0);
+    width: 100%;
+    opacity: 0.5;
+  }
+}
+
 @keyframes card-in {
   from {
     opacity: 0;

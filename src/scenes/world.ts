@@ -5,7 +5,13 @@ import {
   makeAsphaltTexture,
   makeFacadeTexture,
   makeGroundTexture,
-  makeSidewalkTexture,
+  makeSmoothConcreteTexture,
+  makeTileSidewalkTexture,
+  makeMetalTexture,
+  makeBenchWoodTexture,
+  makeBenchStoneTexture,
+  resetTextureTracker,
+  whenTexturesReady,
 } from '../core/procedural-textures';
 import { WORLD_MARKERS, type WorldMarkerDefinition } from '../data/missions';
 import { MADRID_LANDMARKS, type LandmarkDefinition } from '../data/landmarks';
@@ -45,6 +51,8 @@ import { SkyDome } from './sky-dome';
 import { SkyEnvironment } from './sky-environment';
 import { planTreeSpots } from './tree-plan';
 import { lampFootprints, planLampSpots } from './street-lamps';
+import { benchFootprints, buildBenches, planBenchSpots, type BenchMaterials } from './benches';
+import type { Fountain } from './fountain';
 import { loadTreeTemplate, plantTrees, treeTrunkRadius, type PlantedTrees } from './trees';
 import { batchStaticMeshes } from './static-batch';
 
@@ -80,6 +88,15 @@ interface RainData {
 const CITY_LIMIT = 105;
 /** Borde este de la ciudad: más allá solo se puede circular por el circuito de derrape. */
 const CITY_EAST_EDGE = 84;
+/**
+ * Zona céntrica del casco histórico (cuadrado alrededor de Puerta del Sol). Las aceras de esta zona
+ * llevan baldosas; fuera de ella, las aceras de edificio llevan hormigón liso.
+ */
+const CENTRAL_ZONE = 30;
+/** True si un punto cae en la zona céntrica (acera con baldosas). */
+function isCentralZone(x: number, z: number): boolean {
+  return Math.abs(x) <= CENTRAL_ZONE && Math.abs(z) <= CENTRAL_ZONE;
+}
 
 function standard(color: number, roughness = 0.92): THREE.MeshStandardMaterial {
   return new THREE.MeshStandardMaterial({ color, roughness });
@@ -117,7 +134,7 @@ export class World {
   readonly scene = new THREE.Scene();
   readonly crowd: CrowdSystem;
   readonly traffic: TrafficSystem;
-  private readonly signals = new TrafficSignalSystem();
+  private readonly signals: TrafficSignalSystem;
   readonly driftTrack = new DriftTrack();
   private facadeDetails: BuildingDetails | null = null;
   readonly exhaust = new ExhaustSmokeSystem();
@@ -163,6 +180,19 @@ export class World {
    * cada fotograma sería un desperdicio, y así solo se mira la celda en la que está el jugador.
    */
   private readonly lampGrid = new Map<string, Array<{ x: number; z: number }>>();
+  /** Fuentes animadas (agua dinámica y chorrero): se actualizan cada fotograma. */
+  private readonly fountains: Fountain[] = [];
+  /** Rectángulos de los bancos, para que los árboles no los solapen. */
+  private readonly benchBounds: Array<{ x: number; z: number; width: number; depth: number }> = [];
+  /** Posiciones de los bancos, para que los peatones no los atraviesen. */
+  private benchSpots: Array<{ x: number; z: number }> = [];
+  /**
+   * Promesa que se resuelve cuando terminan de cargar los recursos asíncronos del mundo (texturas
+   * superpuestas, árboles GLB y personaje). La pantalla de carga de la escena del juego la espera.
+   */
+  private readonly readyPromise: Promise<void>;
+  /** Carga del árbol GLB, para incluirla en `readyPromise`. */
+  private treeLoadPromise: Promise<void> | null = null;
   private readonly follow = new THREE.Vector3();
   /** Posición de la cámara del juego, actualizada desde la escena (para la cúpula del cielo). */
   private readonly viewPosition = new THREE.Vector3();
@@ -176,6 +206,8 @@ export class World {
 
   constructor(settings: GraphicsSettings) {
     this.settings = settings;
+    // El sistema de semáforos lleva el metal estructural con la calidad de texturas del jugador.
+    this.signals = new TrafficSignalSystem(settings.textureQuality);
     // Este mundo va a usar malla, textura y clips del personaje: los retiene hasta su `dispose`.
     acquireCharacterAssets();
     this.scene.background = null;
@@ -212,7 +244,9 @@ export class World {
     this.buildCityBlocks();
     this.buildLandmarks();
     this.buildVegetation();
-    void this.loadTrees();
+    // Se captura la carga del árbol GLB para que la pantalla de carga la espere (antes era
+    // `void`, fire-and-forget).
+    this.treeLoadPromise = this.loadTrees().catch(() => undefined);
     this.buildStreetFurniture();
     this.buildMarkers();
     // Última pasada: funde los cientos de cajas estáticas en una malla por material y celda.
@@ -235,6 +269,23 @@ export class World {
     this.rain = this.createRain();
     this.scene.add(this.rain.points);
     this.createPoliceCars();
+
+    // Los recursos asíncronos del mundo: texturas superpuestas, árbol GLB y personaje. La pantalla
+    // de carga de la escena del juego espera a este conjunto antes de desaparecer. Los `catch`
+    // aseguran que una carga que falla no deje la promesa colgada: el juego sigue sin esa recurso.
+    this.readyPromise = Promise.all([
+      whenTexturesReady(),
+      this.treeLoadPromise ?? Promise.resolve(),
+      loadCharacterAssets().catch(() => undefined),
+    ]).then(() => undefined);
+  }
+
+  /**
+   * Se resuelve cuando terminan de cargar los recursos asíncronos del mundo (texturas, árboles y
+   * personaje). La pantalla de carga de la escena del juego la usa para saber cuándo retirarse.
+   */
+  whenReady(): Promise<void> {
+    return this.readyPromise;
   }
 
   /**
@@ -359,6 +410,8 @@ export class World {
     this.pursuit.update(delta, playerPosition, heat);
     for (const npc of this.npcs) npc.update(delta);
     this.exhaust.update(delta);
+    // Fuentes: agua dinámica y chorrero se anima cada fotograma.
+    for (const fountain of this.fountains) fountain.update(delta);
   }
 
   setActiveMarker(markerId: string): void {
@@ -484,6 +537,9 @@ export class World {
 
   dispose(): void {
     this.treesDisposed = true;
+    // No dejar cargas de texturas colgadas entre partidas: si el mundo se libera a mitad de carga,
+    // el contador se reinicia para que la siguiente pantalla de carga no espera a cargas fantasma.
+    resetTextureTracker();
     for (const npc of this.npcs) {
       npc.root.removeFromParent();
       npc.dispose();
@@ -496,6 +552,8 @@ export class World {
     this.skyEnvironment = null;
     this.plantedTrees?.dispose();
     this.plantedTrees = null;
+    for (const fountain of this.fountains) fountain.dispose();
+    this.fountains.length = 0;
     const geometries = new Set<THREE.BufferGeometry>();
     const materials = new Set<THREE.Material>();
     this.scene.traverse((object) => {
@@ -545,14 +603,19 @@ export class World {
     const asphaltMaterial = standard(0xffffff);
     asphaltMaterial.map = makeAsphaltTexture(this.settings.textureQuality, true);
     asphaltMaterial.roughness = 0.96;
-    const sidewalkMaterial = standard(0xffffff);
-    sidewalkMaterial.map = makeSidewalkTexture(this.settings.textureQuality);
-    sidewalkMaterial.roughness = 0.94;
+    // Dos aceras: hormigón liso en los alrededores de los edificios y baldosas en la zona céntrica.
+    // El trazado de calles es el mismo; solo cambia el material por posición.
+    const concreteSidewalk = standard(0xffffff);
+    concreteSidewalk.map = makeSmoothConcreteTexture(this.settings.textureQuality);
+    concreteSidewalk.roughness = 0.95;
+    const tileSidewalk = standard(0xffffff);
+    tileSidewalk.map = makeTileSidewalkTexture(this.settings.textureQuality);
+    tileSidewalk.roughness = 0.9;
     const curbMaterial = standard(0x8f8b83);
     this.worldRoot.add(
       buildHistoricStreetSurfaces({
         asphalt: asphaltMaterial,
-        sidewalk: sidewalkMaterial,
+        sidewalk: (x, z) => (isCentralZone(x, z) ? tileSidewalk : concreteSidewalk),
         curb: curbMaterial,
       }),
     );
@@ -641,10 +704,11 @@ export class World {
       this.worldRoot.add(crosswalks);
     }
 
-    buildRoundabouts(
+    const { fountains } = buildRoundabouts(
       this.worldRoot,
       roundaboutMaterials({ asphalt: asphaltMaterial, stone: standard(0xa8a195) }),
     );
+    this.fountains.push(...fountains);
 
     addBox(this.worldRoot, [13, 0.06, 40], asphaltMaterial, [0, 0.02, -89]);
     for (let x = -5; x <= 5; x += 2) {
@@ -737,6 +801,7 @@ export class World {
   private refreshCrowdObstacles(): void {
     this.crowd?.setObstacles([
       ...this.lampSpots.map((spot) => ({ x: spot.x, z: spot.z, radius: 0.2 })),
+      ...this.benchSpots.map((spot) => ({ x: spot.x, z: spot.z, radius: 0.6 })),
       ...this.treeBounds.map((tree) => ({ x: tree.x, z: tree.z, radius: tree.radius })),
     ]);
   }
@@ -750,8 +815,14 @@ export class World {
       const template = await loadTreeTemplate();
       if (this.treesDisposed) return;
       const spots = planTreeSpots({
-        // Las farolas también bloquean: sin esto, 40 de las 120 farolas salían dentro de un árbol.
-        blocked: [...this.buildingBounds, ...this.solidBounds, ...lampFootprints()],
+        // Las farolas y los bancos también bloquean: sin esto, 40 de las 120 farolas salían dentro
+        // de un árbol y los bancos quedarían bajo una copa.
+        blocked: [
+          ...this.buildingBounds,
+          ...this.solidBounds,
+          ...lampFootprints(),
+          ...this.benchBounds,
+        ],
         driftContains: (x, z, radius) => this.driftTrack.contains(x, z, radius),
       });
       this.treeBounds.length = 0;
@@ -797,7 +868,15 @@ export class World {
       else this.lampGrid.set(cell, [lamp]);
     }
     this.refreshCrowdObstacles();
-    const poleMaterial = standard(0x39413f, 0.58);
+    // Mástil, brazo y pantalla de chapa llevan la textura de metal (sin tapar la luminaria, que es
+    // la luz y sigue con su material emisivo). El metal es el de las farolas (variante 0).
+    const lampMetalMap = makeMetalTexture(this.settings.textureQuality, 0);
+    const poleMaterial = new THREE.MeshStandardMaterial({
+      map: lampMetalMap,
+      color: 0xffffff,
+      roughness: 0.45,
+      metalness: 0.6,
+    });
     const MAST = 5.2;
     const poles = new THREE.InstancedMesh(
       new THREE.CylinderGeometry(0.06, 0.13, MAST, 7),
@@ -824,9 +903,10 @@ export class World {
       lampSpots.length,
     );
     // Pantalla de chapa sobre la luminaria: evita el deslumbramiento y da la silueta de la época.
+    // Es metal igual que el mástil; la luminaria de abajo (la luz) sigue emisiva.
     const shades = new THREE.InstancedMesh(
       new THREE.CylinderGeometry(0.3, 0.36, 0.12, 8),
-      standard(0x2c3331, 0.7),
+      poleMaterial,
       lampSpots.length,
     );
     const object = new THREE.Object3D();
@@ -889,6 +969,39 @@ export class World {
     });
     this.lampGlowMaterial = glows.material as THREE.MeshBasicMaterial;
     this.worldRoot.add(glows);
+
+    /**
+     * Bancos de barrio: asiento de tablones de madera y soportes de piedra o metal. Se plantan en
+     * la acera, alejados de edificios, farolas y otras estructuras. El metal de los soportes es el
+     * mismo de las farolas, para que todo el metal urbano sea coherente.
+     */
+    const benchSpots = planBenchSpots([
+      ...this.buildingBounds,
+      ...this.solidBounds,
+      ...lampFootprints(),
+    ]);
+    this.benchSpots = benchSpots;
+    this.benchBounds.push(...benchFootprints(benchSpots));
+    const benchMaterials: BenchMaterials = {
+      wood: new THREE.MeshStandardMaterial({
+        map: makeBenchWoodTexture(this.settings.textureQuality),
+        roughness: 0.7,
+        metalness: 0,
+      }),
+      stone: new THREE.MeshStandardMaterial({
+        map: makeBenchStoneTexture(),
+        roughness: 0.95,
+        metalness: 0,
+      }),
+      metal: new THREE.MeshStandardMaterial({
+        map: lampMetalMap,
+        color: 0xffffff,
+        roughness: 0.45,
+        metalness: 0.6,
+      }),
+    };
+    buildBenches(this.worldRoot, benchMaterials, benchSpots);
+    this.refreshCrowdObstacles();
   }
 
   private buildMarkers(): void {

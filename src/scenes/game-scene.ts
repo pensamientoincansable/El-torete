@@ -17,6 +17,7 @@ import { VEHICLES, vehicleValue } from '../data/vehicles';
 import { PARKING_SPOTS } from './parking-lots';
 import { PlayerEntity } from '../entities/player';
 import { VehicleEntity } from '../entities/vehicle';
+import { loadVehicleTemplate } from '../entities/vehicle-model-cache';
 import { EconomySystem } from '../systems/economy';
 import { MissionSystem, type MissionTransition } from '../systems/mission-system';
 import { PoliceSystem } from '../systems/police-system';
@@ -61,6 +62,8 @@ const CAMERA_KEYS = new Set([
   'Minus',
   'NumpadSubtract',
 ]);
+/** Límite de seguridad para la pantalla de carga: si una carga no resuelve, se retira a pesar de todo. */
+const LOADING_FALLBACK_MS = 12000;
 
 function readTimeScale(): number {
   try {
@@ -126,6 +129,10 @@ export class GameScene {
   private resizeTimer = 0;
   private animationFrame = 0;
   private introTimer = 0;
+  /** Pantalla de carga que cubre el lienzo mientras cargan texturas y modelos. */
+  private loadingScreen: HTMLElement | null = null;
+  /** Temporizador de seguridad: la pantalla de carga nunca se queda atrapada si una carga no resuelve. */
+  private loadingTimeout = 0;
   private disposed = false;
   private cameraYaw = 0;
   private cameraPitch = 0;
@@ -319,6 +326,8 @@ export class GameScene {
     this.world.scene.environment = this.environmentTarget.texture;
     // El IBL del cielo sustituye al entorno de estudio en cuanto llega la primera cubemap.
     this.world.attachRenderer(this.renderer);
+    // Pantalla de carga: cubre el lienzo mientras cargan las texturas y los modelos del mundo.
+    this.showLoadingScreen();
     this.camera = new THREE.PerspectiveCamera(
       59,
       window.innerWidth / window.innerHeight,
@@ -386,6 +395,87 @@ export class GameScene {
       }
     }, 500);
     if (this.save.finished) this.hud.showFinish();
+    // Se enciende la carga de texturas y modelos en paralelo al bucle de render; la pantalla se
+    // retira en cuanto termina (o tras el temporizador de seguridad).
+    void this.finishLoading();
+  }
+
+  /**
+   * Muestra la pantalla de carga sobre el lienzo. Se ve desde que se crea la escena del juego hasta
+   * que terminan de cargar las texturas y los modelos, así el material urbano no aparece despiece a
+   * despiece y el jugador no ve la ciudad a medio pintar.
+   */
+  private showLoadingScreen(): void {
+    if (this.loadingScreen) return;
+    const screen = document.createElement('div');
+    screen.className = 'loading-screen';
+    screen.setAttribute('role', 'status');
+    screen.setAttribute('aria-live', 'polite');
+
+    const mark = document.createElement('div');
+    mark.className = 'loading-screen__mark';
+    mark.setAttribute('aria-hidden', 'true');
+    const markMain = document.createElement('span');
+    markMain.textContent = 'BB';
+    const markYear = document.createElement('small');
+    markYear.textContent = '1985';
+    mark.append(markMain, markYear);
+
+    const title = document.createElement('p');
+    title.className = 'loading-screen__title';
+    title.textContent = this.i18n.t('loading.title');
+
+    const status = document.createElement('p');
+    status.className = 'loading-screen__status';
+    status.textContent = this.i18n.t('loading.subtitle');
+
+    const bar = document.createElement('div');
+    bar.className = 'loading-screen__bar';
+    bar.setAttribute('aria-hidden', 'true');
+    const fill = document.createElement('span');
+    fill.className = 'loading-screen__bar-fill';
+    bar.append(fill);
+
+    screen.append(mark, title, status, bar);
+    this.overlayRoot.append(screen);
+    this.loadingScreen = screen;
+    // Temporizador de seguridad: si una carga no resuelve (red lenta, recurso que falla), la pantalla
+    // no se queda atrapada bloqueando el juego.
+    this.loadingTimeout = window.setTimeout(() => this.hideLoadingScreen(), LOADING_FALLBACK_MS);
+  }
+
+  /** Retira la pantalla de carga con una transición suave. */
+  private hideLoadingScreen(): void {
+    window.clearTimeout(this.loadingTimeout);
+    this.loadingTimeout = 0;
+    const screen = this.loadingScreen;
+    if (!screen) return;
+    this.loadingScreen = null;
+    screen.classList.add('is-leaving');
+    const remove = (): void => screen.remove();
+    screen.addEventListener('transitionend', remove, { once: true });
+    window.setTimeout(remove, 400);
+  }
+
+  /**
+   * Espera a que terminen de cargar los recursos asíncronos (texturas del mundo, árbol GLB, personaje
+   * y modelos de vehículos) y luego retira la pantalla de carga. Los `catch` impiden que una carga
+   * que falla deje la pantalla atrapada.
+   */
+  private async finishLoading(): Promise<void> {
+    if (!this.loadingScreen) return;
+    try {
+      const vehicleLoads = VEHICLES.filter((vehicle) => vehicle.modelUrl).map((vehicle) =>
+        loadVehicleTemplate(vehicle.modelUrl as string, vehicle.modelYaw ?? Math.PI).catch(
+          () => undefined,
+        ),
+      );
+      await Promise.all([this.world.whenReady(), ...vehicleLoads]);
+    } catch {
+      // Una carga que falla no debe bloquear el juego: se retira la pantalla de todos modos.
+    } finally {
+      if (this.loadingScreen) this.hideLoadingScreen();
+    }
   }
 
   getSaveSnapshot(): GameSave {
@@ -448,6 +538,8 @@ export class GameScene {
     cancelAnimationFrame(this.animationFrame);
     window.clearTimeout(this.resizeTimer);
     window.clearTimeout(this.introTimer);
+    // Si se libera la escena a mitad de carga, la pantalla de carga no se queda atrapada.
+    this.hideLoadingScreen();
     window.removeEventListener('resize', this.onResize);
     document.removeEventListener('fullscreenchange', this.onViewportChange);
     document.removeEventListener('webkitfullscreenchange', this.onViewportChange);
