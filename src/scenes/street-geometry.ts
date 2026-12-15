@@ -5,7 +5,12 @@ import { MADRID_STREETS, streetJunction } from '../data/madrid-street-plan';
 
 export interface StreetSurfaceOptions {
   asphalt: THREE.Material;
-  sidewalk: THREE.Material;
+  /**
+   * Material de la acera. Puede ser un material fijo (todas las aceras iguales) o una función
+   * que elija el material por posición: así las aceras de zona céntrica llevan baldosas y las
+   * de edificio llevan hormigón liso, con un solo trazado de calles.
+   */
+  sidewalk: THREE.Material | ((x: number, z: number) => THREE.Material);
   curb: THREE.Material;
 }
 
@@ -49,7 +54,11 @@ export function buildHistoricStreetSurfaces(options: StreetSurfaceOptions): THRE
   draw(polygonClipping.difference(roads, ...disks(RING.inner)), options.asphalt, 0.034);
   draw(polygonClipping.difference(edges, roads, ...masks), options.curb, 0.072);
   draw(polygonClipping.difference(network(2.64), edges, ...masks), options.sidewalk, 0.09);
-  function draw(merged: Polygon[], material: THREE.Material, height: number) {
+  function draw(
+    merged: Polygon[],
+    material: THREE.Material | ((x: number, z: number) => THREE.Material),
+    height: number,
+  ) {
     for (const polygon of merged) {
       const outer = polygon[0];
       const shape = new THREE.Shape(outer.slice(0, -1).map(([x, z]) => new THREE.Vector2(x, -z)));
@@ -57,7 +66,12 @@ export function buildHistoricStreetSurfaces(options: StreetSurfaceOptions): THRE
         const path = new THREE.Path(hole.slice(0, -1).map(([x, z]) => new THREE.Vector2(x, -z)));
         shape.holes.push(path);
       }
-      const mesh = new THREE.Mesh(new THREE.ShapeGeometry(shape), material);
+      // La acera céntrica lleva baldosas y la de edificio hormigón liso: se elige por el centro
+      // de cada polígono, no por el material único de toda la calle.
+      const centroid = ringCentroid(outer);
+      const resolved =
+        typeof material === 'function' ? material(centroid.x, centroid.z) : material;
+      const mesh = new THREE.Mesh(new THREE.ShapeGeometry(shape), resolved);
       mesh.rotation.x = -Math.PI / 2;
       mesh.position.y = height;
       mesh.receiveShadow = true;
@@ -66,4 +80,16 @@ export function buildHistoricStreetSurfaces(options: StreetSurfaceOptions): THRE
     }
   }
   return root;
+}
+
+/** Centroide aproximado de un anillo (lista de [x, z]), para elegir el material por zona. */
+function ringCentroid(ring: ReadonlyArray<readonly [number, number]>): { x: number; z: number } {
+  let x = 0;
+  let z = 0;
+  const count = ring.length;
+  for (const [px, pz] of ring) {
+    x += px;
+    z += pz;
+  }
+  return count ? { x: x / count, z: z / count } : { x: 0, z: 0 };
 }

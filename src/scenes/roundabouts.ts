@@ -3,10 +3,10 @@ import {
   makeFoliageTexture,
   makeGroundTexture,
   makeStoneTexture,
-  makeWaterTexture,
 } from '../core/procedural-textures';
 import { RING, ROUNDABOUTS, type RoundaboutDefinition } from './city-layout';
 import { createOrganicCrownGeometry } from './world-geometry';
+import { Fountain } from './fountain';
 
 export interface RoundaboutMaterials {
   asphalt: THREE.Material;
@@ -46,20 +46,27 @@ export function roundaboutMaterials(base: {
  * Construye las cinco rotondas. El anillo queda por encima del asfalto de las calles; la isla
  * central lleva fuente (centro) o parterre ajardinado (esquinas). El árbol de las ajardinadas
  * ya no es un polígono: `trees.ts` planta ahí el modelo GLB con sus niveles de detalle.
+ *
+ * Devuelve además las fuentes construidas, para que el mundo las anime (agua dinámica y chorrero).
  */
-export function buildRoundabouts(root: THREE.Group, materials: RoundaboutMaterials): THREE.Group[] {
+export function buildRoundabouts(
+  root: THREE.Group,
+  materials: RoundaboutMaterials,
+): { groups: THREE.Group[]; fountains: Fountain[] } {
   const groups: THREE.Group[] = [];
+  const fountains: Fountain[] = [];
   for (const definition of ROUNDABOUTS) {
-    const group = buildRoundabout(definition, materials);
+    const group = buildRoundabout(definition, materials, fountains);
     root.add(group);
     groups.push(group);
   }
-  return groups;
+  return { groups, fountains };
 }
 
 function buildRoundabout(
   definition: RoundaboutDefinition,
   materials: RoundaboutMaterials,
+  fountains: Fountain[],
 ): THREE.Group {
   const group = new THREE.Group();
   group.position.set(definition.x, 0, definition.z);
@@ -117,57 +124,13 @@ function buildRoundabout(
   group.add(island);
 
   if (definition.kind === 'fountain') {
-    buildFountain(group, materials);
+    const fountain = new Fountain(materials.stone);
+    group.add(fountain.root);
+    fountains.push(fountain);
   } else {
     buildParterre(group, materials);
   }
   return group;
-}
-
-function buildFountain(group: THREE.Group, materials: RoundaboutMaterials): void {
-  const basin = new THREE.Mesh(new THREE.CylinderGeometry(1.7, 1.9, 0.5, 24), materials.stone);
-  basin.position.y = 0.25;
-  basin.castShadow = true;
-  basin.receiveShadow = true;
-  group.add(basin);
-
-  const rim = new THREE.Mesh(new THREE.TorusGeometry(1.72, 0.1, 8, 32), materials.stone);
-  rim.rotation.x = Math.PI / 2;
-  rim.position.y = 0.52;
-  group.add(rim);
-
-  const water = new THREE.Mesh(
-    new THREE.CylinderGeometry(1.55, 1.55, 0.05, 32),
-    new THREE.MeshPhysicalMaterial({
-      color: 0xffffff,
-      map: makeWaterTexture(),
-      roughness: 0.2,
-      metalness: 0.08,
-      clearcoat: 0.65,
-      transparent: false,
-      opacity: 1,
-    }),
-  );
-  water.position.y = 0.44;
-  group.add(water);
-
-  const column = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.32, 1.4, 16), materials.stone);
-  column.position.y = 1.2;
-  column.castShadow = true;
-  group.add(column);
-
-  const bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.75, 0.3, 0.22, 24), materials.stone);
-  bowl.position.y = 2.0;
-  bowl.castShadow = true;
-  group.add(bowl);
-
-  // Chorro: esfera de agua sobre el cuenco.
-  const jet = new THREE.Mesh(
-    new THREE.SphereGeometry(0.22, 12, 10),
-    new THREE.MeshPhysicalMaterial({ color: 0xbfe6ea, roughness: 0.05, transmission: 0.2 }),
-  );
-  jet.position.y = 2.3;
-  group.add(jet);
 }
 
 function buildParterre(group: THREE.Group, materials: RoundaboutMaterials): void {

@@ -1,10 +1,15 @@
 import * as THREE from 'three';
 import concreteTextureUrl from '../assets/texturas/Concrete/PTP-Concrete_03-512x512.png';
+import smoothConcreteTextureUrl from '../assets/texturas/Concrete/PTP-Concrete_05-512x512.png';
 import pavingTextureUrl from '../assets/texturas/Floor/PTP-Floor_04-512x512.png';
 import brickTextureUrl from '../assets/texturas/Bricks/Bricks_06-512x512.png';
 import grassTextureUrl from '../assets/texturas/Grass/Grass_07-512x512.png';
 import foliageTextureUrl from '../assets/texturas/Foliage/PTP-Foliage_04-512x512.png';
 import stoneTextureUrl from '../assets/texturas/Stone/PTP-Stone_01-512x512.png';
+import metalLampTextureUrl from '../assets/texturas/Metal/PTP-Metal_01-512x512.png';
+import metalSignalTextureUrl from '../assets/texturas/Metal/PTP-Metal_06-512x512.png';
+import benchWoodTextureUrl from '../assets/texturas/Wood/Wood_07-512x512.png';
+import tileSidewalkTextureUrl from '../assets/texturas/Tile/Tile_15-512x512.png';
 
 export type TextureQuality = 'low' | 'high';
 
@@ -19,21 +24,68 @@ function randomGenerator(seed: number): Random {
   };
 }
 
+/**
+ * Rastreo de las cargas de las texturas superpuestas (los PNG que se superponen sobre los lienzos
+ * de los materiales urbanos). La pantalla de carga espera a que terminen estas cargas, así el
+ * material (hormigón, baldosas, metal, madera, piedra…) no aparece de repente despiece a despiece.
+ *
+ * Es un contador a nivel de módulo porque las texturas se cargan desde muchas funciones de creación
+ * y no pasan por un único punto central. `whenTexturesReady` se enlaza a las cargas en curso.
+ */
+let pendingTextureLoads = 0;
+const textureLoadWaiters: Array<() => void> = [];
+
+/** Espera a que terminen de cargar las texturas superpuestas que estén en curso. */
+export function whenTexturesReady(): Promise<void> {
+  if (pendingTextureLoads === 0) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    textureLoadWaiters.push(resolve);
+  });
+}
+
+/** Reinicia el contador; se llama al liberar el mundo para no enredar cargas entre partidas. */
+export function resetTextureTracker(): void {
+  pendingTextureLoads = 0;
+  const waiters = textureLoadWaiters.splice(0);
+  waiters.forEach((resolve) => resolve());
+}
+
+function beginTextureLoad(): void {
+  pendingTextureLoads += 1;
+}
+
+function endTextureLoad(): void {
+  pendingTextureLoads = Math.max(0, pendingTextureLoads - 1);
+  if (pendingTextureLoads === 0) {
+    const waiters = textureLoadWaiters.splice(0);
+    waiters.forEach((resolve) => resolve());
+  }
+}
+
 function overlayTexture(texture: THREE.CanvasTexture, url: string, alpha: number): void {
   // World/layout tests run against a minimal DOM shim; skip browser image loading there.
   if (typeof document.createElementNS !== 'function') return;
-  new THREE.TextureLoader().load(url, (source) => {
-    const canvas = texture.image as HTMLCanvasElement;
-    const context = canvas.getContext('2d');
-    if (!context) return;
-    context.save();
-    context.globalAlpha = alpha;
-    context.globalCompositeOperation = 'multiply';
-    context.drawImage(source.image, 0, 0, canvas.width, canvas.height);
-    context.restore();
-    texture.needsUpdate = true;
-    source.dispose();
-  });
+  beginTextureLoad();
+  new THREE.TextureLoader().load(
+    url,
+    (source) => {
+      const canvas = texture.image as HTMLCanvasElement;
+      const context = canvas.getContext('2d');
+      if (context) {
+        context.save();
+        context.globalAlpha = alpha;
+        context.globalCompositeOperation = 'multiply';
+        context.drawImage(source.image, 0, 0, canvas.width, canvas.height);
+        context.restore();
+        texture.needsUpdate = true;
+      }
+      // Se libera la imagen en cualquier caso, también si el lienzo no tenía contexto 2D.
+      source.dispose();
+      endTextureLoad();
+    },
+    undefined,
+    () => endTextureLoad(),
+  );
 }
 
 function canvasTexture(
@@ -222,6 +274,149 @@ export function makeStoneTexture(): THREE.CanvasTexture {
     context.fillRect(0, 0, width, height);
   });
   overlayTexture(texture, stoneTextureUrl, 0.58);
+  return texture;
+}
+
+/**
+ * Metal estructural: una base de acero neutro con grano y motas de patina, y por encima la
+ * textura de la carpeta `Metal`. Se usa en las partes **estructurales** de farolas y semáforos
+ * (mástil, brazo, carcasa, pantalla), nunca en la lente o la luminaria, que son la luz.
+ *
+ * `variant` elige el acero: 0 = tono calido (farolas de barrio), 1 = acero azulado (semáforos).
+ * Ambos salen de la misma familia `PTP-Metal`, así que el metal de la ciudad se ve coherente.
+ */
+export function makeMetalTexture(quality: TextureQuality, variant = 0): THREE.CanvasTexture {
+  const size = quality === 'high' ? 256 : 96;
+  const texture = canvasTexture(size, size, (context, width, height) => {
+    const random = randomGenerator(variant === 0 ? 530 : 531);
+    context.fillStyle = variant === 0 ? '#474c4f' : '#424c55';
+    context.fillRect(0, 0, width, height);
+    // Grano fino de acero y unas motas tenues de oxido/patina, sin dibujar un patrón marcado.
+    const grains = quality === 'high' ? 1800 : 420;
+    for (let index = 0; index < grains; index += 1) {
+      const light = random() > 0.5;
+      context.fillStyle = light
+        ? `rgba(226,228,230,${0.02 + random() * 0.05})`
+        : `rgba(40,42,46,${0.03 + random() * 0.07})`;
+      context.fillRect(random() * width, random() * height, 1, 1);
+    }
+    for (let patch = 0; patch < 4; patch += 1) {
+      context.fillStyle = `rgba(${variant === 0 ? '74,52,36' : '44,54,66'},${0.03 + random() * 0.06})`;
+      context.beginPath();
+      context.ellipse(
+        random() * width,
+        random() * height,
+        width * (0.1 + random() * 0.2),
+        height * (0.08 + random() * 0.16),
+        random() * Math.PI,
+        0,
+        Math.PI * 2,
+      );
+      context.fill();
+    }
+  });
+  texture.repeat.set(2, 2);
+  overlayTexture(texture, variant === 0 ? metalLampTextureUrl : metalSignalTextureUrl, 0.62);
+  return texture;
+}
+
+/**
+ * Tablones de madera para el asiento de los bancos: grano vertical y tono calido de madera
+ * de barrio. La textura de `Wood` aporta las vetas; se repite en el sentido del largo del
+ * asiento para que se lean varios tablones.
+ */
+export function makeBenchWoodTexture(quality: TextureQuality): THREE.CanvasTexture {
+  const size = quality === 'high' ? 256 : 96;
+  const texture = canvasTexture(size, size, (context, width, height) => {
+    const random = randomGenerator(318);
+    context.fillStyle = '#9a6b3c';
+    context.fillRect(0, 0, width, height);
+    // Vetas verticales discretas, como tablas de madera apiladas.
+    for (let vein = 0; vein < (quality === 'high' ? 26 : 10); vein += 1) {
+      const x = (vein / (quality === 'high' ? 26 : 10)) * width + random() * 6;
+      const shade = 120 + Math.floor(random() * 60);
+      context.fillStyle = `rgba(${shade - 40},${shade - 55},${shade - 70},${0.05 + random() * 0.08})`;
+      context.fillRect(x, 0, 1 + random() * 2, height);
+    }
+  });
+  texture.repeat.set(3, 1);
+  overlayTexture(texture, benchWoodTextureUrl, 0.72);
+  return texture;
+}
+
+/** Soportes de piedra para los bancos: la misma piedra neutra de las rotondas, para coherencia. */
+export function makeBenchStoneTexture(): THREE.CanvasTexture {
+  const texture = canvasTexture(128, 128, (context, width, height) => {
+    context.fillStyle = '#8b887e';
+    context.fillRect(0, 0, width, height);
+  });
+  overlayTexture(texture, stoneTextureUrl, 0.6);
+  texture.repeat.set(2, 2);
+  return texture;
+}
+
+/**
+ * Acera céntrica con baldosas: base crema y la textura de `Tile` (tablero de 4×4 con juntas),
+ * propio del pavimento de las zonas céntricas. Se repite más que el hormigón para que los
+ * cuadritos se lean a escala de acera.
+ */
+export function makeTileSidewalkTexture(quality: TextureQuality): THREE.CanvasTexture {
+  const size = quality === 'high' ? 256 : 96;
+  const texture = canvasTexture(size, size, (context, width, height) => {
+    const random = randomGenerator(642);
+    context.fillStyle = '#d9d3c4';
+    context.fillRect(0, 0, width, height);
+    // Juntas de baldosas: un tablero de 4×4 con líneas tenues, para que el dibujo de losetas
+    // se vea claro aunque la textura de por sí sea suave.
+    const tiles = 4;
+    context.strokeStyle = 'rgba(120,112,98,0.5)';
+    context.lineWidth = Math.max(1, size / 128);
+    for (let index = 1; index < tiles; index += 1) {
+      const pos = Math.round((index / tiles) * width);
+      context.beginPath();
+      context.moveTo(pos, 0);
+      context.lineTo(pos, height);
+      context.moveTo(0, pos);
+      context.lineTo(width, pos);
+      context.stroke();
+    }
+    // Un par de baldosas más oscuras para que no todo sea igual.
+    for (let index = 0; index < 3; index += 1) {
+      context.fillStyle = `rgba(150,140,120,${0.04 + random() * 0.06})`;
+      context.fillRect(
+        Math.floor(random() * tiles) / tiles * width,
+        Math.floor(random() * tiles) / tiles * height,
+        width / tiles,
+        height / tiles,
+      );
+    }
+  });
+  texture.repeat.set(4, 4);
+  overlayTexture(texture, tileSidewalkTextureUrl, 0.6);
+  return texture;
+}
+
+/**
+ * Hormigón liso para las aceras de edificio: una base gris uniforme con la textura de
+ * `Concrete` (poca variación), así de lejos se lee como una superficie continua y lisa,
+ * sin dibujo de losetas.
+ */
+export function makeSmoothConcreteTexture(quality: TextureQuality): THREE.CanvasTexture {
+  const size = quality === 'high' ? 256 : 96;
+  const texture = canvasTexture(size, size, (context, width, height) => {
+    context.fillStyle = '#b8b6b0';
+    context.fillRect(0, 0, width, height);
+    // Un grano muy fino, apenas visible: el hormigón liso no tiene dibujo.
+    const grains = quality === 'high' ? 700 : 180;
+    const random = randomGenerator(705);
+    for (let index = 0; index < grains; index += 1) {
+      const shade = 170 + Math.floor(random() * 36);
+      context.fillStyle = `rgba(${shade},${shade - 2},${shade - 6},${0.03 + random() * 0.06})`;
+      context.fillRect(random() * width, random() * height, 1, 1);
+    }
+  });
+  texture.repeat.set(3, 3);
+  overlayTexture(texture, smoothConcreteTextureUrl, 0.5);
   return texture;
 }
 

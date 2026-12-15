@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { makeMetalTexture, type TextureQuality } from '../core/procedural-textures';
 import {
   CLEAR_SECONDS,
   GREEN_SECONDS,
@@ -254,7 +255,7 @@ export class TrafficSignalSystem {
   private brightness = 1;
   private appliedKey = '';
 
-  constructor() {
+  constructor(quality: TextureQuality = 'high') {
     for (const { x, z } of SIGNAL_INTERSECTIONS) {
       this.controllers.push({
         x,
@@ -319,15 +320,21 @@ export class TrafficSignalSystem {
       }
     }
 
+    // Metal estructural con textura (mástil, brazo, carcasa): la textura de `Metal` da el acero
+    // de la ciudad. Las **lentes** —que son la luz— son mallas aparte con shader y quedan sin
+    // textura, así el metal no tape las luces del semáforo.
+    const metalMap = makeMetalTexture(quality, 1);
     const metal = new THREE.MeshStandardMaterial({
-      color: 0x33393e,
-      roughness: 0.55,
-      metalness: 0.4,
+      map: metalMap,
+      color: 0xffffff,
+      roughness: 0.42,
+      metalness: 0.6,
     });
     const housingMaterial = new THREE.MeshStandardMaterial({
-      color: 0x1b1f22,
+      map: metalMap,
+      color: 0x8c9298,
       roughness: 0.5,
-      metalness: 0.2,
+      metalness: 0.5,
     });
     this.root.add(
       this.instanced(
