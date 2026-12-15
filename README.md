@@ -96,7 +96,7 @@ public/       archivos estáticos de Pages
 ## Decisiones técnicas y optimizaciones
 
 - **Three.js + TypeScript estricto + Vite**, sin framework de UI ni backend. Las pantallas se cargan con `import()` y la salida se minifica; Three.js va en un chunk separado.
-- El protagonista usa el nuevo GLB texturizado del aventurero: conserva sus 78 190 triángulos y sus tres texturas desde todos los ángulos (Meshopt + cuantización, sin simplificar). No tiene esqueleto, así que seis clips de cuerpo rígido mueven un grupo hijo sin deformar frente, perfil ni espalda. Los vecinos, peatones y conductores del tráfico conservan el modelo anterior y sus animaciones Mixamo retargeteadas.
+- El protagonista usa el GLB **riggeado** del aventurero: conserva sus 78 190 triángulos, tres texturas, 22 huesos Mixamo y siete clips CC0 (Meshopt + cuantización, sin simplificar). Se reutilizan `idle`, `walk`, `run`, `jump` y `wave` (como `talk`), y se generan `sit`, `crouch` y `punch` sobre el mismo esqueleto. Los vecinos, peatones y conductores del tráfico conservan el modelo anterior y sus animaciones Mixamo retargeteadas.
 - Ciudad modular con fachadas procedurales, asfalto, aceras, pasos de cebra, comercios y mobiliario urbano, con niebla para acotar el horizonte. Los edificios, ventanas y vegetación repetida usan `InstancedMesh`; los viandantes comparten seis instancias animadas y los vehículos usan `LOD`.
 - Vehículos con carrocería volumétrica, cristales, llantas, retrovisores, pintura con reflejos y ruedas directrices animadas; geometría estática fusionada para reducir llamadas de dibujo.
 - Tráfico con un pool fijo reutilizable y colisiones; lluvia como un único buffer de puntos. No se cargan modelos ni texturas remotas, de modo que no hay peticiones de assets de terceros ni problemas de CORS.
@@ -112,7 +112,7 @@ El objetivo es mantener el arranque y la carga de la ciudad ligeros y sostener a
 - [ ] Cambiar entre Español, Français, English y Português; revisar menús, diálogo y misiones.
 - [ ] Probar perfil Bajo/Medio/Alto/Ultra, sombras, distancia, densidad, efecto CRT y escala dinámica.
 - [ ] Remapear una tecla, cancelar con `Esc` y restaurar las teclas por defecto.
-- [ ] A pie: hablar con Lolo, caminar/correr, saltar, dar un golpe y usar `Q` durante una persecución; verificar que el refresco se consume y baja una estrella, pero no se gasta sin búsqueda activa.
+- [ ] A pie: hablar con Lolo, caminar/correr, saltar, agacharse con `C`, dar un golpe y usar `Q` durante una persecución; verificar que el refresco se consume y baja una estrella, pero no se gasta sin búsqueda activa.
 - [ ] En móvil/tableta: probar el botón táctil de desvío, su contador de refrescos y el resto de acciones.
 - [ ] Forzar un coche con el minijuego, conducir, dañar y venderlo en el desguace; comprobar tasación y estrellas.
 - [ ] Comprar pan y refresco en el mercado y entregarlos en el hogar; verificar recompensa y capítulo siguiente.

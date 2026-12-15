@@ -214,7 +214,7 @@ export class GameHud {
           <span><small data-prompt-name></small><b data-prompt-label></b></span>
           <span class="interaction-prompt__arrow" aria-hidden="true">↗</span>
         </div>
-        <div class="hud-bottom-hint"><span class="key-chip">ESC</span> ${i18n.t('game.pause')} <span class="key-chip">V</span> ${i18n.t('game.cameraShort')} <span class="key-chip">${displayKey(input.getBindings().useItem)}</span> ${i18n.t('game.useItem')} <span class="hud-bottom-hint__weather" data-weather-detail>${i18n.t('game.day')}</span></div>
+        <div class="hud-bottom-hint"><span class="key-chip">ESC</span> ${i18n.t('game.pause')} <span class="key-chip">V</span> ${i18n.t('game.cameraShort')} <span class="key-chip">${displayKey(input.getBindings().crouch)}</span> ${i18n.t('game.mobileCrouch')} <span class="key-chip">${displayKey(input.getBindings().useItem)}</span> ${i18n.t('game.useItem')} <span class="hud-bottom-hint__weather" data-weather-detail>${i18n.t('game.day')}</span></div>
         <div class="debug-readout" data-debug hidden></div>
         <div class="touch-hint" data-touch-hint>${i18n.t('game.touchHint')}</div>
         <div class="touch-stick touch-stick--move" data-stick="move" aria-hidden="true"><div class="touch-stick__ring"></div><div class="touch-stick__knob" data-stick-knob="move"></div><span class="touch-stick__label" data-stick-label>${i18n.t('game.touchMove')}</span></div>
@@ -225,6 +225,7 @@ export class GameHud {
             <button class="touch-action touch-action--hotwire" type="button" data-vaction="steal"><span>⌁</span><b>${i18n.t('game.mobileSteal')}</b></button>
             <button class="touch-action" type="button" data-vaction="attack"><span>✦</span><b>${i18n.t('game.mobileAttack')}</b></button>
             <button class="touch-action touch-action--run" type="button" data-vaction="run"><span>»</span><b>${i18n.t('game.mobileRun')}</b></button>
+            <button class="touch-action" type="button" data-vaction="crouch"><span>↓</span><b>${i18n.t('game.mobileCrouch')}</b></button>
             <button class="touch-action touch-action--use" type="button" data-vaction="useItem" aria-label="${i18n.t('game.useItem')}"><span>◉</span><b>${i18n.t('game.mobileUse')}</b><small class="touch-action__count" data-soda-count>×0</small></button>
           </div>
           <div class="drive-pedals" aria-label="${i18n.t('game.touchDriveHint')}">

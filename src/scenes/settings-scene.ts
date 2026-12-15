@@ -9,6 +9,7 @@ import type {
 } from '../core/types';
 import { settingsForPreset } from '../core/quality';
 import { isFullscreenSupported, onFullscreenChange } from '../core/fullscreen';
+import { DEFAULT_BINDINGS } from '../core/store';
 
 export interface SettingsSceneCallbacks {
   /** El documento está a pantalla completa ahora mismo (lo sabe el navegador, no los ajustes). */
@@ -32,6 +33,7 @@ const actions: Array<{ action: InputAction; label: string }> = [
   { action: 'run', label: 'settings.bindRun' },
   { action: 'jump', label: 'settings.bindJump' },
   { action: 'attack', label: 'settings.bindAttack' },
+  { action: 'crouch', label: 'settings.bindCrouch' },
   { action: 'useItem', label: 'settings.bindUseItem' },
 ];
 
@@ -240,18 +242,7 @@ export function mountSettingsScene(
       render();
     });
     root.querySelector('[data-default-keys]')?.addEventListener('click', () => {
-      bindings = {
-        moveForward: 'KeyW',
-        moveBackward: 'KeyS',
-        moveLeft: 'KeyA',
-        moveRight: 'KeyD',
-        interact: 'KeyE',
-        steal: 'KeyF',
-        run: 'ShiftLeft',
-        jump: 'Space',
-        attack: 'KeyG',
-        useItem: 'KeyQ',
-      };
+      bindings = { ...DEFAULT_BINDINGS };
       callbacks.onBindingsChange({ ...bindings });
       render();
     });

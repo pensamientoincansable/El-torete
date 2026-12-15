@@ -90,8 +90,8 @@ if (!assets.some((name) => name.startsWith('color-') && name.endsWith('.webp')))
   problems.push('falta la textura del personaje color.webp en dist/assets.');
 }
 const adventurerAsset = assets.find((name) => /^aventurero-.*\.glb$/.test(name));
-if (adventurerAsset && statSync(resolve('dist/assets', adventurerAsset)).size > 6 * 1024 * 1024) {
-  problems.push('el GLB del aventurero en dist/assets supera los 6 MB.');
+if (adventurerAsset && statSync(resolve('dist/assets', adventurerAsset)).size > 8 * 1024 * 1024) {
+  problems.push('el GLB del aventurero en dist/assets supera los 8 MB.');
 }
 
 // El GLB del aventurero está comprimido con EXT_meshopt_compression. Si el decodificador o su

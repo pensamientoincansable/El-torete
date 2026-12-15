@@ -11,11 +11,11 @@ type MovementInput = { x: number; z: number };
 /**
  * Jugador principal.
  *
- * La malla es el aventurero nuevo, texturizado y comprimido sin simplificar (ver
+ * La malla es el aventurero riggeado, texturizado y comprimido sin simplificar (ver
  * `adventurer-model.ts`), cargada en segundo plano: mientras llega, la escena ya tiene un grupo
  * vacío con la posición y la orientación correctas, así que el resto del juego no necesita saber
- * si el modelo está listo. No tiene esqueleto; sus clips mueven un grupo hijo como cuerpo rígido
- * para conservar la forma de frente, de perfil y de espalda.
+ * si el modelo está listo. Usa sus 22 huesos Mixamo para andar, correr, saltar, agacharse,
+ * golpear, sentarse y saludar.
  */
 export class PlayerEntity {
   readonly root: THREE.Group;
@@ -24,6 +24,8 @@ export class PlayerEntity {
   private sitting = false;
   private phase = 0;
   private punchTimer = 0;
+  /** `true` durante el primer fotograma del golpe: lanza el clip una sola vez. */
+  private punchClipPending = false;
   private verticalVelocity = 0;
   private jumpHeight = 0;
   /** Tiempo de vuelo que queda del último salto, para no repetir el clip en el aire. */
@@ -62,6 +64,7 @@ export class PlayerEntity {
     cameraYaw: number,
     running: boolean,
     canMoveTo: (x: number, z: number) => boolean,
+    crouching = false,
   ): number {
     const length = Math.min(1, Math.hypot(movement.x, movement.z));
     const forwardX = -Math.sin(cameraYaw);
@@ -98,30 +101,40 @@ export class PlayerEntity {
     }
     this.phase += delta * actualSpeed * 2.1;
     this.punchTimer = Math.max(0, this.punchTimer - delta);
-    this.animate(actualSpeed, running);
+    this.animate(actualSpeed, running, crouching);
     this.updateJump(delta);
     return actualSpeed * delta;
   }
 
   /**
-   * Elige el clip según el estado: salto en el aire, parado, andando o corriendo.
+   * Elige el clip según el estado: salto, golpe, agachado, parado, andando o corriendo.
    *
-   * El salto es un clip de un solo disparo (`LoopOnce`): se lanza **una vez** al despegar y, si el
-   * clip acaba antes de tocar el suelo, se queda sujeto en su último fotograma. Antes se llamaba a
+   * Salto y golpe son clips de un solo disparo (`LoopOnce`): se lanzan **una vez** y, si acaban
+   * antes de que cambie el estado, se quedan sujetos en su último fotograma. Antes se llamaba a
    * `play('jump')` en cada fotograma, lo que reiniciaba el clip sin parar y dejaba al jugador
-   * saltando en bucle; y sin `LoopOnce` el clip se repetía hasta el infinito. El avance del clip
-   * lo hace `update(delta)`, no este método: aquí solo se cambia de acción.
+   * saltando en bucle. El avance del clip lo hace `update(delta)`; aquí solo se cambia de acción.
    */
-  private animate(speed: number, running: boolean): void {
+  private animate(speed: number, running: boolean, crouching: boolean): void {
     const character = this.character;
     if (!character) return;
     if (this.jumping) {
-      // El clip se lanza **una sola vez** al despegar: si se pidiera en cada fotograma se
-      // reiniciaría sin parar (y con `LoopOnce` se quedaría clavado en el primer fotograma).
       if (this.jumpClipPending) {
         character.play('jump', 0.08, true);
         this.jumpClipPending = false;
       }
+      character.mixer.timeScale = 1;
+      return;
+    }
+    if (this.punchTimer > 0) {
+      if (this.punchClipPending) {
+        character.play('punch', 0.05, true);
+        this.punchClipPending = false;
+      }
+      character.mixer.timeScale = 1;
+      return;
+    }
+    if (crouching) {
+      character.play('crouch');
       character.mixer.timeScale = 1;
       return;
     }
@@ -140,6 +153,7 @@ export class PlayerEntity {
 
   punch(): void {
     this.punchTimer = 0.32;
+    this.punchClipPending = true;
   }
 
   jump(): void {
@@ -168,8 +182,8 @@ export class PlayerEntity {
     this.jumpHeight = Math.max(0, this.jumpHeight + this.verticalVelocity * delta);
     if (this.jumpHeight === 0) {
       this.verticalVelocity = 0;
-      // El salto dura ~0,58 s (5,2 / 18); el clip del aventurero mide lo mismo y se corta
-      // al aterrizar si el estado cambia un fotograma antes.
+      // El salto dura ~0,58 s (5,2 / 18); el clip del GLB se acelera en `adventurer-model.ts`
+      // para durar lo mismo y se corta al aterrizar si el estado cambia un fotograma antes.
       this.jumping = false;
       this.jumpClipPending = false;
     }

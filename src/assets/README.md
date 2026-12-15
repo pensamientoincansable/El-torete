@@ -8,16 +8,16 @@ Los decorados, la vegetación, el tráfico y la lluvia se generan con geometría
   Las genera `scripts/optimize-sky.mjs`; `scripts/verify-build.mjs` comprueba que en `dist/assets`
   están las 25 de cada y que no se ha colado ningún PNG.
 - `personajes/`: el original del reparto (`niño rizado.glb`) y las animaciones Mixamo en FBX.
-- `personajes/aventurero/`: el GLB original del protagonista, `Ciudadano aventurero.glb` (~7,1 MB),
-  más tres PNG de referencia (frente en T, perfil y espalda con mochila). Es el archivo de origen
-  y no entra en el bundle.
+- `personajes/aventurero/`: el GLB sin riggear (`Ciudadano aventurero.glb`), tres PNG de referencia
+  y el modelo que usa el juego, `Ciudadano_aventurero_rigged.glb` (~8,8 MB, Grab3D Auto-Rig Studio,
+  esqueleto Mixamo y siete clips CC0). Ninguno entra directamente en el bundle.
 - `personajes/optimized/`: lo que sirve el juego.
-  - `aventurero.glb`: el protagonista, con los 78 190 triángulos, 45 280 vértices y tres texturas
-    del original (color, normales y metallic/roughness). No tiene esqueleto. Se comprime sin
-    simplificar, sin soldar vértices y sin tocar las imágenes con `EXT_meshopt_compression` y
-    `KHR_mesh_quantization` (~5,3 MB); `GLTFLoader` registra el decodificador de Three al cargarlo.
-    Lo genera `scripts/build-adventurer-player.mjs`; `src/entities/adventurer-model.ts` crea seis
-    clips de cuerpo rígido sobre un grupo hijo para conservar frente, perfil y espalda.
+  - `aventurero.glb`: el protagonista riggeado, con 78 190 triángulos, 45 280 vértices, tres
+    texturas, 22 huesos y siete animaciones. Se comprime sin simplificar, sin soldar vértices,
+    sin remuestrear clips y sin tocar las imágenes con `EXT_meshopt_compression` y
+    `KHR_mesh_quantization` (~6,4 MB); `GLTFLoader` registra el decodificador de Three al cargarlo.
+    Lo genera `scripts/build-adventurer-player.mjs`; `src/entities/adventurer-model.ts` reutiliza
+    cinco clips del GLB y crea `sit`, `crouch` y `punch` sobre los mismos huesos.
     `aventurero-stats.json` guarda las cifras del horneado.
   - `character.glb`: malla del reparto y de los conductores del tráfico con esqueleto de 65 huesos
     (89 140 triángulos).

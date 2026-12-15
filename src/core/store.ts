@@ -18,6 +18,7 @@ const defaultBindings: KeyBindings = {
   run: 'ShiftLeft',
   jump: 'Space',
   attack: 'KeyG',
+  crouch: 'KeyC',
   useItem: 'KeyQ',
 };
 
