@@ -2,17 +2,15 @@
 /**
  * Prepara el GLB comprimido del protagonista a partir de `aventurero/Ciudadano aventurero.glb`.
  *
- * El original pesa ~24 MB y tiene 523 204 triángulos con color en `COLOR_0`. Es un relieve con
- * muy poco volumen lateral: **no se simplifica**, porque cualquier reducción empeora las vistas
- * de perfil y trasera, y tampoco se sustituye su topología por una malla nueva. En su lugar:
+ * El modelo nuevo trae 78 190 triángulos, 45 280 vértices, coordenadas UV y tres texturas
+ * (color, normales y metallic/roughness). **No tiene esqueleto ni animaciones**: es una malla
+ * rígida texturizada con vistas de frente, espalda y perfil. Para no repetir el error del modelo
+ * anterior, no se simplifica, no se sueldan vértices, no se remuestrea ni se sustituye ninguna
+ * textura. Solo se podan datos sin usar y se comprimen posiciones, normales, UV e índices con
+ * Meshopt + cuantización; las imágenes JPEG/PNG originales se copian tal cual.
  *
- *  - se conservan todos los triángulos, vértices, pesos de piel, 11 huesos y las 97 muestras
- *    de la animación original; solo se poda la UV que ningún material utiliza;
- *  - se cuantizan atributos a 16/8 bits (`KHR_mesh_quantization`);
- *  - se comprime el buffer con `EXT_meshopt_compression` (~2,4 MB), sin simplificar ni soldar
- *    vértices ni remuestrear claves.
- *
- * El resultado necesita `MeshoptDecoder` en `GLTFLoader`; `adventurer-model.ts` lo registra.
+ * El resultado necesita `MeshoptDecoder` en `GLTFLoader`; `adventurer-model.ts` lo registra y
+ * genera seis clips de cuerpo rígido sobre un grupo hijo, porque la malla no tiene huesos.
  *
  * Uso: npm run build:aventurero
  */
@@ -32,11 +30,10 @@ const statsPath = join(targetDir, 'aventurero-stats.json');
 
 const LEVEL = 'high';
 const QUANTIZE_POSITION = 16;
-const QUANTIZE_NORMAL = 8;
-const QUANTIZE_COLOR = 8;
-const QUANTIZE_WEIGHT = 8;
+const QUANTIZE_NORMAL = 10;
+const QUANTIZE_TEXCOORD = 12;
 
-function meshStats(document) {
+function modelStats(document) {
   let triangles = 0;
   let vertices = 0;
   let minY = Infinity;
@@ -54,7 +51,16 @@ function meshStats(document) {
       maxY = Math.max(maxY, max[1]);
     }
   }
-  return { triangles, vertices, height: maxY - minY };
+  const rootNode = document.getRoot();
+  return {
+    triangles,
+    vertices,
+    height: maxY - minY,
+    groundOffset: -minY,
+    textures: rootNode.listTextures().length,
+    skins: rootNode.listSkins().length,
+    animations: rootNode.listAnimations().length,
+  };
 }
 
 await MeshoptEncoder.ready;
@@ -62,29 +68,26 @@ const io = new NodeIO()
   .registerExtensions([EXTMeshoptCompression, KHRMeshQuantization])
   .registerDependencies({ 'meshopt.encoder': MeshoptEncoder });
 const document = await io.read(source);
-const before = meshStats(document);
+const before = modelStats(document);
 const sourceBytes = statSync(source).size;
 
 await document.transform(
   prune({ keepAttributes: false }),
-  // `meshopt` reordena, cuantiza y marca el buffer para comprimirlo al escribir. No simplifica,
-  // no suelda vértices y no toca las claves de animación.
+  // Reordena, cuantiza y comprime sin pérdida de topología. No toca las imágenes.
   meshopt({
     encoder: MeshoptEncoder,
     level: LEVEL,
     quantizePosition: QUANTIZE_POSITION,
     quantizeNormal: QUANTIZE_NORMAL,
-    quantizeColor: QUANTIZE_COLOR,
-    quantizeWeight: QUANTIZE_WEIGHT,
+    quantizeTexcoord: QUANTIZE_TEXCOORD,
   }),
 );
 
-const after = meshStats(document);
-if (after.triangles !== before.triangles || after.vertices !== before.vertices) {
-  throw new Error(
-    `La compresión cambió la topología: ${before.triangles} → ${after.triangles} triángulos, ` +
-      `${before.vertices} → ${after.vertices} vértices`,
-  );
+const after = modelStats(document);
+for (const key of ['triangles', 'vertices', 'textures', 'skins', 'animations']) {
+  if (after[key] !== before[key]) {
+    throw new Error(`La compresión cambió ${key}: ${before[key]} → ${after[key]}`);
+  }
 }
 const glb = await io.writeBinary(document);
 mkdirSync(targetDir, { recursive: true });
@@ -99,15 +102,17 @@ const stats = {
   sourceVertices: before.vertices,
   vertices: after.vertices,
   height: before.height,
-  bones: document.getRoot().listSkins()[0]?.listJoints().length ?? 0,
-  clips: document.getRoot().listAnimations().map((animation) => animation.getName()),
+  groundOffset: before.groundOffset,
+  bones: 0,
+  clips: [],
+  textures: after.textures,
+  images: document.getRoot().listTextures().length,
   simplify: false,
   compression: 'EXT_meshopt_compression',
   level: LEVEL,
   quantizePosition: QUANTIZE_POSITION,
   quantizeNormal: QUANTIZE_NORMAL,
-  quantizeColor: QUANTIZE_COLOR,
-  quantizeWeight: QUANTIZE_WEIGHT,
+  quantizeTexcoord: QUANTIZE_TEXCOORD,
   extensions: document
     .getRoot()
     .listExtensionsUsed()
@@ -116,7 +121,8 @@ const stats = {
 writeFileSync(statsPath, `${JSON.stringify(stats, null, 2)}\n`);
 
 console.log(
-  `Aventurero: ${before.triangles.toLocaleString('es-ES')} triángulos conservados, ` +
+  `Aventurero: ${before.triangles.toLocaleString('es-ES')} triángulos y ` +
+    `${after.textures} texturas conservadas, ` +
     `${(sourceBytes / 1024 / 1024).toFixed(2)} → ${(glb.byteLength / 1024 / 1024).toFixed(2)} MB`,
 );
 console.log(`GLB: ${output.replace(`${root}/`, '')}`);

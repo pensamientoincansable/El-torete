@@ -1,38 +1,38 @@
 /**
  * Protagonista: el aventurero de `src/assets/personajes/aventurero`.
  *
- * El GLB comprimido conserva **todos** los 523 204 triángulos y 269 896 vértices del original.
- * No es una malla tubular: es un relieve fotográfico con profundidad, con color en `COLOR_0` y
- * once huesos (`b0`…`b10`). Su único clip original anima exclusivamente `b0`. Si se giran por su
- * cuenta los huesos de brazos, piernas o tronco, las capas del relieve se separan: la vista
- * frontal aguanta, pero aparecen cuñas y agujeros en los laterales y la espalda, sobre todo al
- * caminar. Por eso las seis animaciones de este módulo mueven **solo la raíz `b0`**, como cuerpo
- * rígido (balanceo, cabeceo y respiración uniformes), y dejan los otros diez huesos en reposo.
- * La silueta original se mantiene idéntica desde cualquier ángulo y en cualquier clip.
+ * El GLB nuevo es muy distinto del anterior: 78 190 triángulos texturizados con atlas de color,
+ * normales y metallic/roughness, vistas de frente/espalda/perfil, y **sin esqueleto ni clips**.
+ * No se le puede retargetear el Mixamo de 65 huesos del reparto ni girarle brazos o piernas:
+ * cualquier deformación por huesos separaría las caras del modelo. Las seis animaciones de este
+ * módulo mueven por tanto un grupo hijo (`adventurerPose`) como cuerpo rígido: balanceo,
+ * cabeceo, guiñada y escala uniforme. La malla conserva exactamente su forma desde todos los
+ * ángulos y sus tres texturas originales.
  *
- * La nariz mira a **+z**, igual que el modelo anterior y que `atan2(dirX, dirZ)` de `PlayerEntity`.
- * El GLB usa `EXT_meshopt_compression` + `KHR_mesh_quantization`: `GLTFLoader` necesita el
- * `MeshoptDecoder` de Three antes de leerlo. La compresión no elimina geometría.
+ * La nariz mira a **+z**, igual que `atan2(dirX, dirZ)` de `PlayerEntity`. El GLB tiene el origen
+ * en las caderas (los pies caen en `y ≈ -0,951`): se desplaza la malla hacia arriba para apoyarla
+ * en el suelo. Usa `EXT_meshopt_compression` + `KHR_mesh_quantization`, así que `GLTFLoader`
+ * necesita el `MeshoptDecoder` de Three antes de leerlo.
  */
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
-import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 import adventurerUrl from '../assets/personajes/optimized/aventurero.glb?url';
 import type { CharacterClip, CharacterModel } from './character-model';
 
-/** Altura del modelo optimizado en su GLB, en metros. */
-export const ADVENTURER_HEIGHT = 1.725;
-/** Altura de las caderas (`b0`) en reposo, en metros. La usa el ancla del asiento del coche. */
-export const ADVENTURER_HIP_HEIGHT = 0.7537453174591064;
+/** Altura del GLB de origen, en metros (de `y = -0,951` a `y = 0,945`). */
+export const ADVENTURER_HEIGHT = 1.8968850374221802;
+/** Desplazamiento vertical para dejar los pies en `y = 0`; equivale a la altura de caderas. */
+export const ADVENTURER_GROUND_OFFSET = 0.9514750242233276;
+/** Altura aproximada de las caderas tras apoyar el modelo; ancla el asiento de los coches. */
+export const ADVENTURER_HIP_HEIGHT = ADVENTURER_GROUND_OFFSET;
 
-/** Nombres de los once huesos, para comprobar que el esqueleto sigue completo. */
-const BONE_NAMES = ['b0', 'b1', 'b2', 'b3', 'b4', 'b5', 'b6', 'b7', 'b8', 'b9', 'b10'] as const;
-const ROOT_BONE = 'b0';
+/** Nombre del grupo que mueven los clips. La raíz queda libre para la escala del jugador/coche. */
+const POSE_NODE = 'adventurerPose';
 const TAU = Math.PI * 2;
 
 interface RigidPose {
-  /** Desplazamiento de la raíz respecto a su posición de reposo, en metros. */
+  /** Desplazamiento del grupo animado, en metros. */
   x: number;
   y: number;
   z: number;
@@ -44,27 +44,24 @@ interface RigidPose {
   scale: number;
 }
 
-interface RestPose {
-  x: number;
-  y: number;
-  z: number;
-}
-
 export interface AdventurerAssets {
   scene: THREE.Group;
   clips: THREE.AnimationClip[];
+  /** Altura real de la malla cargada, por si el GLB se regenera con otras cotas. */
+  height: number;
+  /** Distancia desde el origen del GLB hasta la planta de los pies. */
+  groundOffset: number;
 }
 
 /**
- * Construye un clip de **cuerpo rígido**: tres pistas, todas sobre `b0`. No se escriben pistas
- * para brazos, piernas ni tronco: así ningún fundido entre clips puede doblar el relieve y romper
- * las vistas laterales o traseras.
+ * Construye un clip de cuerpo rígido sobre `adventurerPose`. No hay pistas para huesos (el GLB
+ * no tiene esqueleto) ni para la raíz: así la escala que aplican `PlayerEntity` y los vehículos
+ * no se pelea con el `AnimationMixer`.
  */
 function buildClip(
   name: CharacterClip,
   duration: number,
   frames: number,
-  rest: RestPose,
   poseAt: (phase: number) => RigidPose,
 ): THREE.AnimationClip {
   const times = new Float32Array(frames);
@@ -78,20 +75,20 @@ function buildClip(
     const phase = frame / (frames - 1);
     const pose = poseAt(phase);
     times[frame] = phase * duration;
-    positions.set([rest.x + pose.x, rest.y + pose.y, rest.z + pose.z], frame * 3);
+    positions.set([pose.x, pose.y, pose.z], frame * 3);
     quaternion.setFromEuler(euler.set(pose.pitch, pose.yaw, pose.roll, 'XYZ'));
     rotations.set([quaternion.x, quaternion.y, quaternion.z, quaternion.w], frame * 4);
     scales.set([pose.scale, pose.scale, pose.scale], frame * 3);
   }
 
   return new THREE.AnimationClip(name, duration, [
-    new THREE.VectorKeyframeTrack(`${ROOT_BONE}.position`, times, positions),
-    new THREE.QuaternionKeyframeTrack(`${ROOT_BONE}.quaternion`, times, rotations),
-    new THREE.VectorKeyframeTrack(`${ROOT_BONE}.scale`, times, scales),
+    new THREE.VectorKeyframeTrack(`${POSE_NODE}.position`, times, positions),
+    new THREE.QuaternionKeyframeTrack(`${POSE_NODE}.quaternion`, times, rotations),
+    new THREE.VectorKeyframeTrack(`${POSE_NODE}.scale`, times, scales),
   ]);
 }
 
-/** Respiración casi imperceptible; el original también animaba únicamente `b0`. */
+/** Respiración casi imperceptible. */
 function idlePose(phase: number): RigidPose {
   const breath = Math.sin(phase * TAU);
   return {
@@ -152,35 +149,15 @@ function talkPose(phase: number): RigidPose {
 }
 
 /** Los seis clips que espera `CharacterModel`, con el mismo nombre que los del reparto. */
-export function createAdventurerClips(scene: THREE.Group): THREE.AnimationClip[] {
-  const missing = BONE_NAMES.filter((name) => !scene.getObjectByName(name));
-  if (missing.length > 0) {
-    throw new Error(`El GLB del aventurero no tiene los huesos ${missing.join(', ')}`);
-  }
-  const root = scene.getObjectByName(ROOT_BONE);
-  const rest: RestPose = {
-    x: root?.position.x ?? 0,
-    y: root?.position.y ?? ADVENTURER_HIP_HEIGHT,
-    z: root?.position.z ?? 0,
-  };
-  const clips: THREE.AnimationClip[] = [
-    buildClip('idle', 3.2, 17, rest, idlePose),
-    buildClip('walk', 1, 17, rest, (phase) => locomotionPose(phase, false)),
-    buildClip('run', 0.62, 17, rest, (phase) => locomotionPose(phase, true)),
-    buildClip('jump', 0.58, 15, rest, jumpPose),
-    buildClip('sit', 1, 2, rest, sittingPose),
-    buildClip('talk', 2.4, 17, rest, talkPose),
+export function createAdventurerClips(): THREE.AnimationClip[] {
+  return [
+    buildClip('idle', 3.2, 17, idlePose),
+    buildClip('walk', 1, 17, (phase) => locomotionPose(phase, false)),
+    buildClip('run', 0.62, 17, (phase) => locomotionPose(phase, true)),
+    buildClip('jump', 0.58, 15, jumpPose),
+    buildClip('sit', 1, 2, sittingPose),
+    buildClip('talk', 2.4, 17, talkPose),
   ];
-  // Defensa frente a futuros cambios: si una pista toca otro hueso, las capas del relieve se
-  // separarían otra vez en las vistas de perfil y espalda.
-  for (const clip of clips) {
-    for (const track of clip.tracks) {
-      if (track.name.split('.')[0] !== ROOT_BONE) {
-        throw new Error(`El clip ${clip.name} deforma el aventurero con la pista ${track.name}`);
-      }
-    }
-  }
-  return clips;
 }
 
 /** Carga el GLB del protagonista y prepara sus clips; la caché vive en `character-model.ts`. */
@@ -188,6 +165,10 @@ export async function loadAdventurerAssets(): Promise<AdventurerAssets> {
   await MeshoptDecoder.ready;
   const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
   const gltf = await loader.loadAsync(adventurerUrl);
+  gltf.scene.updateMatrixWorld(true);
+  const bounds = new THREE.Box3().setFromObject(gltf.scene);
+  const height = bounds.max.y - bounds.min.y;
+  const groundOffset = -bounds.min.y;
   gltf.scene.traverse((object) => {
     if (!(object instanceof THREE.Mesh)) return;
     object.castShadow = true;
@@ -197,46 +178,76 @@ export async function loadAdventurerAssets(): Promise<AdventurerAssets> {
     object.userData.sharedGeometry = true;
     object.userData.sharedTexture = true;
   });
-  return { scene: gltf.scene, clips: createAdventurerClips(gltf.scene) };
+  return { scene: gltf.scene, clips: createAdventurerClips(), height, groundOffset };
 }
 
-/** Libera la malla y el material original cuando ya no queda ningún mundo en pantalla. */
+/** Libera la malla, el material y las tres texturas del caché cuando ya no queda ningún mundo. */
 export function disposeAdventurerAssets(assets: AdventurerAssets): void {
+  const textures = new Set<THREE.Texture>();
   assets.scene.traverse((object) => {
     if (!(object instanceof THREE.Mesh)) return;
     object.geometry.dispose();
     const materials = Array.isArray(object.material) ? object.material : [object.material];
-    materials.forEach((material) => material.dispose());
+    materials.forEach((material) => {
+      const mapped = material as THREE.MeshStandardMaterial;
+      for (const key of [
+        'map',
+        'normalMap',
+        'roughnessMap',
+        'metalnessMap',
+        'aoMap',
+        'emissiveMap',
+        'bumpMap',
+        'alphaMap',
+      ] as const) {
+        const texture = mapped[key];
+        if (texture) textures.add(texture);
+      }
+      material.dispose();
+    });
   });
+  textures.forEach((texture) => texture.dispose());
 }
 
 /**
- * Crea una instancia del aventurero. `SkeletonUtils.clone` duplica los 11 huesos pero comparte la
- * geometría: el jugador a pie y el conductor de sus coches usan la misma malla cacheada.
+ * Crea una instancia del aventurero. La malla y sus texturas se comparten entre instancias;
+ * cada una clona solo el material (para que `World.dispose` pueda liberarlo) y crea un grupo
+ * `adventurerPose` que es el único que mueven los clips.
  */
 export function createAdventurerModel(assets: AdventurerAssets, height: number): CharacterModel {
-  const root = cloneSkinned(assets.scene) as THREE.Group;
-  const material = new THREE.MeshStandardMaterial({
-    vertexColors: true,
-    roughness: 0.86,
-    metalness: 0,
-    // El mismo relleno cálido que el reparto: evita que la ropa se hunda en negro de noche.
-    emissive: 0x28231d,
-    emissiveIntensity: 0.28,
-    side: THREE.DoubleSide,
-  });
-  material.name = 'adventurer';
-  material.userData.sharedTexture = true;
-  root.traverse((object) => {
+  const root = new THREE.Group();
+  root.name = 'adventurer';
+  root.scale.setScalar(height / assets.height);
+  const pose = new THREE.Group();
+  pose.name = POSE_NODE;
+  root.add(pose);
+  const model = assets.scene.clone(true);
+  model.position.y = assets.groundOffset;
+  pose.add(model);
+
+  const materials: THREE.MeshStandardMaterial[] = [];
+  model.traverse((object) => {
     if (!(object instanceof THREE.Mesh)) return;
-    object.material = material;
+    const source = Array.isArray(object.material) ? object.material[0] : object.material;
+    const copy = source.clone() as THREE.MeshStandardMaterial;
+    copy.name = 'adventurer';
+    // Relleno cálido muy tenue, como en el reparto: evita que la textura se hunda en negro
+    // de noche o en las caras opuestas al sol.
+    copy.emissive.set(0x28231d);
+    copy.emissiveIntensity = 0.28;
+    copy.side = THREE.DoubleSide;
+    // Las texturas viven en el caché de assets, no en este material clonado.
+    copy.userData.sharedTexture = true;
+    object.material = copy;
+    materials.push(copy);
     object.castShadow = true;
     object.receiveShadow = true;
     object.frustumCulled = true;
     object.userData.sharedGeometry = true;
     object.userData.sharedTexture = true;
   });
-  root.scale.setScalar(height / ADVENTURER_HEIGHT);
+  if (materials.length === 0) throw new Error('El GLB del aventurero no trae ningún material');
+  const resolvedMaterial = materials[0];
 
   const mixer = new THREE.AnimationMixer(root);
   const actions: Partial<Record<CharacterClip, THREE.AnimationAction>> = {};
@@ -247,12 +258,12 @@ export function createAdventurerModel(assets: AdventurerAssets, height: number):
   }
   let current: CharacterClip | null = null;
   let oneShot: THREE.AnimationAction | null = null;
-  const model: CharacterModel = {
+  const modelInstance: CharacterModel = {
     root,
-    material,
+    material: resolvedMaterial,
     mixer,
     actions,
-    // El aventurero lleva el color horneado en `COLOR_0`: no tiene regiones que retintar.
+    // El aventurero lleva el color en su atlas: no tiene regiones que retintar.
     setRegionColor(region, color) {
       void region;
       void color;
@@ -287,10 +298,10 @@ export function createAdventurerModel(assets: AdventurerAssets, height: number):
     },
     dispose() {
       mixer.stopAllAction();
-      material.dispose();
+      resolvedMaterial.dispose();
       root.removeFromParent();
     },
   };
-  model.play('idle', 0);
-  return model;
+  modelInstance.play('idle', 0);
+  return modelInstance;
 }

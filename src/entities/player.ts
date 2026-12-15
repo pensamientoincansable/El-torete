@@ -11,10 +11,11 @@ type MovementInput = { x: number; z: number };
 /**
  * Jugador principal.
  *
- * La malla es el aventurero comprimido sin simplificar (ver `adventurer-model.ts`), cargada en
- * segundo plano: mientras llega, la escena ya tiene un grupo vacío con la posición y la orientación
- * correctas, así que el resto del juego no necesita saber si el modelo está listo. Sus clips de
- * idle, andar, correr y salto mueven solo la raíz para no deformar el relieve de perfil/espalda.
+ * La malla es el aventurero nuevo, texturizado y comprimido sin simplificar (ver
+ * `adventurer-model.ts`), cargada en segundo plano: mientras llega, la escena ya tiene un grupo
+ * vacío con la posición y la orientación correctas, así que el resto del juego no necesita saber
+ * si el modelo está listo. No tiene esqueleto; sus clips mueven un grupo hijo como cuerpo rígido
+ * para conservar la forma de frente, de perfil y de espalda.
  */
 export class PlayerEntity {
   readonly root: THREE.Group;

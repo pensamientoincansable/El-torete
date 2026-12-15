@@ -12,9 +12,8 @@ await MeshoptDecoder.ready;
  * no se ve a simple vista:
  *
  *  - que el archivo sea un GLB válido (cabecera, bloque JSON, bloque BIN y longitudes),
- *  - que el GLB comprimido del protagonista conserve los 523 204 triángulos, 269 896 vértices,
- *    el color, los 11 huesos y las 97 muestras de respiración, con Meshopt y cuantización pero
- *    sin simplificar ni remuestrear,
+ *  - que el GLB comprimido del protagonista conserve los 78 190 triángulos, 45 280 vértices y
+ *    las tres texturas del modelo nuevo, sin esqueleto, sin simplificar y sin tocar las imágenes,
  *  - que la malla del reparto tenga **una sola primitiva** con el atributo `aregion`, con solo
  *    los valores 0, 1 y 2 y con las tres regiones no vacías (si una región se quedara sin
  *    triángulos, esa parte del personaje no se teñiría),
@@ -141,69 +140,60 @@ function accessor(glb, index) {
   assert.equal(json.meshes.length, 1, 'el aventurero debe ser una sola malla');
   assert.equal(json.meshes[0].primitives.length, 1, 'el aventurero debe tener una primitiva');
   assert.equal(json.materials.length, 1, 'el aventurero debe tener un solo material');
-  assert.equal(json.textures, undefined, 'el aventurero no debe llevar texturas');
-  assert.equal(json.images, undefined, 'el aventurero no debe llevar imágenes');
+  assert.equal(json.textures.length, 3, 'faltan las texturas del aventurero');
+  assert.equal(json.images.length, 3, 'faltan las imágenes incrustadas del aventurero');
+  assert.deepEqual(
+    json.images.map((image) => image.mimeType),
+    ['image/jpeg', 'image/png', 'image/png'],
+    'se han convertido o reordenado las texturas originales',
+  );
   assert.equal(json.materials[0].doubleSided, true, 'la malla original es de doble cara');
+  const pbr = json.materials[0].pbrMetallicRoughness;
+  assert.ok(pbr.baseColorTexture, 'falta el atlas de color');
+  assert.ok(pbr.metallicRoughnessTexture, 'falta el mapa metallic/roughness');
+  assert.ok(json.materials[0].normalTexture, 'falta el mapa de normales');
 
   const primitive = json.meshes[0].primitives[0];
   const attributes = primitive.attributes;
-  for (const name of ['POSITION', 'NORMAL', 'COLOR_0', 'JOINTS_0', 'WEIGHTS_0']) {
+  for (const name of ['POSITION', 'NORMAL', 'TEXCOORD_0']) {
     assert.ok(attributes[name] !== undefined, `falta el atributo ${name} del aventurero`);
   }
-  assert.equal(attributes.TEXCOORD_0, undefined, 'sobra la UV sin textura');
+  for (const name of ['COLOR_0', 'JOINTS_0', 'WEIGHTS_0']) {
+    assert.equal(attributes[name], undefined, `${name} no pertenece al modelo nuevo`);
+  }
   assert.equal(json.accessors[attributes.POSITION].componentType, 5122, 'POSITION debe ser i16');
   assert.equal(json.accessors[attributes.POSITION].normalized, true, 'POSITION debe ir normalizada');
-  assert.equal(json.accessors[attributes.COLOR_0].componentType, 5121, 'COLOR_0 debe ser u8');
-  assert.equal(json.accessors[attributes.COLOR_0].normalized, true, 'COLOR_0 debe ir normalizado');
-  assert.equal(json.accessors[attributes.JOINTS_0].componentType, 5121, 'JOINTS_0 debe ser u8');
+  assert.equal(json.accessors[attributes.NORMAL].componentType, 5120, 'NORMAL debe ser i8');
+  assert.equal(json.accessors[attributes.TEXCOORD_0].componentType, 5123, 'UV debe ser u16');
+  assert.equal(json.accessors[attributes.TEXCOORD_0].normalized, true, 'UV debe ir normalizada');
 
   const indices = accessor(glb, primitive.indices);
   const triangles = indices.length / 3;
   const vertices = json.accessors[attributes.POSITION].count;
-  assert.equal(triangles, 523204, 'se han perdido triángulos: el relieve debe estar completo');
-  assert.equal(vertices, 269896, 'se han perdido vértices: el relieve debe estar completo');
-  assert.ok(glb.size < 3 * 1024 * 1024, `el GLB pesa ${glb.size} bytes, demasiado para Pages`);
-
-  assert.equal(json.skins.length, 1, 'el aventurero debe tener un esqueleto');
-  const skin = json.skins[0];
-  assert.equal(skin.joints.length, 11, 'el aventurero debe tener 11 huesos');
-  const boneNames = skin.joints.map((joint) => json.nodes[joint].name);
-  for (let bone = 0; bone < 11; bone += 1) {
-    assert.ok(boneNames.includes(`b${bone}`), `falta el hueso b${bone}`);
-  }
-  assert.equal(json.nodes[skin.skeleton].name, 'b0', 'la raíz del esqueleto debe ser b0');
-  const inverseBind = accessor(glb, skin.inverseBindMatrices);
-  assert.equal(inverseBind.length / 16, 11, 'faltan matrices inversas de piel');
-  assert.ok(
-    [...inverseBind].every((value) => Number.isFinite(value)),
-    'matriz inversa de piel con valores no finitos',
-  );
-  const breathe = json.animations.find((animation) => animation.name === 'idle breathe');
-  assert.ok(breathe, 'debe conservarse la respiración original');
-  assert.equal(
-    json.accessors[breathe.samplers[0].input].count,
-    97,
-    'se han remuestreado las claves de la animación original',
-  );
-  for (const channel of breathe.channels) {
-    assert.equal(json.nodes[channel.target.node].name, 'b0', 'la respiración solo debe mover b0');
-  }
+  assert.equal(triangles, 78190, 'se han perdido triángulos: la malla debe estar completa');
+  assert.equal(vertices, 45280, 'se han perdido vértices: la malla debe estar completa');
+  assert.ok(glb.size < 6 * 1024 * 1024, `el GLB pesa ${glb.size} bytes, demasiado para Pages`);
+  assert.equal(json.skins, undefined, 'el modelo nuevo no debe tener esqueleto');
+  assert.equal(json.animations, undefined, 'el modelo nuevo no debe traer clips');
 
   const stats = JSON.parse(readFileSync(join(optimized, 'aventurero-stats.json'), 'utf8'));
   assert.equal(stats.bytes, glb.size, 'las estadísticas no cuadran con el tamaño del GLB');
   assert.equal(stats.triangles, triangles, 'las estadísticas no cuadran con los triángulos');
-  assert.equal(stats.sourceTriangles, 523204, 'falta la cifra de triángulos del original');
-  assert.equal(stats.sourceVertices, 269896, 'falta la cifra de vértices del original');
+  assert.equal(stats.sourceTriangles, 78190, 'falta la cifra de triángulos del original');
+  assert.equal(stats.sourceVertices, 45280, 'falta la cifra de vértices del original');
   assert.equal(stats.vertices, vertices, 'vértices incorrectos');
-  assert.equal(stats.bones, 11, 'las estadísticas deberían registrar 11 huesos');
+  assert.equal(stats.bones, 0, 'el modelo nuevo no tiene huesos');
+  assert.deepEqual(stats.clips, [], 'el modelo nuevo no trae animaciones');
+  assert.equal(stats.textures, 3, 'faltan texturas en las estadísticas');
+  assert.equal(stats.images, 3, 'faltan imágenes en las estadísticas');
   assert.equal(stats.simplify, false, 'el aventurero no debe simplificarse');
-  assert.ok(Math.abs(stats.height - 1.725) < 0.001, 'la altura del modelo cambió');
-  assert.ok(stats.clips.includes('idle breathe'), 'falta el clip original en las estadísticas');
+  assert.ok(Math.abs(stats.height - 1.896885) < 0.001, 'la altura del modelo cambió');
+  assert.ok(Math.abs(stats.groundOffset - 0.951475) < 0.001, 'el apoyo en el suelo cambió');
   assert.ok(stats.extensions.includes('KHR_mesh_quantization'), 'falta la extensión de cuantización');
   assert.ok(stats.extensions.includes('EXT_meshopt_compression'), 'falta la extensión de Meshopt');
   console.log(
-    `Aventurero: ${triangles} triángulos originales conservados, ${stats.vertices} vértices, ` +
-      `11 huesos, ${(glb.size / 1024 / 1024).toFixed(2)} MB con Meshopt.`,
+    `Aventurero: ${triangles} triángulos y 3 texturas conservadas, ${stats.vertices} vértices, ` +
+      `${(glb.size / 1024 / 1024).toFixed(2)} MB con Meshopt.`,
   );
 }
 
