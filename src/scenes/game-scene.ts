@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { soundFX } from '../core/sound';
 import type { I18n } from '../core/i18n';
 import { InputManager } from '../core/input';
+import { isMobileDevice } from '../core/quality';
 import {
   configureRenderer,
   createEnvironment,
@@ -122,6 +123,7 @@ export class GameScene {
   private settings: GraphicsSettings;
   private save: GameSave;
   private readonly character: PlayableCharacter;
+  private readonly isMobile = isMobileDevice();
   private activeVehicle: VehicleEntity | null = null;
   private selectedVehicle: VehicleEntity | null = null;
   private hotwireAttempts = 1;
@@ -561,7 +563,11 @@ export class GameScene {
 
   /** Crea, reconfigura o libera la cadena de post-proceso según el perfil gráfico. */
   private syncPost(): void {
-    if (this.settings.postEffect === 'none') {
+    const mobile = Boolean(this.isMobile);
+    // En móvil `vignette` y `scanlines` ya se dibujan como superposición CSS ligera: evitar
+    // `EffectComposer` HalfFloat + `DepthTexture` + 22 muestreos atmosféricos duplica los FPS
+    // manteniendo el mismo acabado visual. Solo se activa la cadena completa con `bloom`.
+    if (this.settings.postEffect === 'none' || (mobile && this.settings.postEffect !== 'bloom')) {
       this.post?.dispose();
       this.post = null;
       return;
@@ -569,8 +575,9 @@ export class GameScene {
     const cinematic = this.settings.postEffect === 'bloom';
     const options = {
       cinematic,
-      ambientOcclusion: cinematic && this.settings.shadows === 'pcf',
-      samples: this.settings.resolutionScale >= 0.95 ? 4 : 0,
+      ambientOcclusion: !mobile && cinematic && this.settings.shadows === 'pcf',
+      samples: !mobile && this.settings.resolutionScale >= 0.95 ? 4 : 0,
+      lightweight: mobile,
     };
     if (this.post) {
       this.post.configure(options);
@@ -648,8 +655,13 @@ export class GameScene {
   private readonly frame = (now: number): void => {
     if (this.disposed) return;
     this.animationFrame = requestAnimationFrame(this.frame);
-    const frameLimit = 1000 / this.settings.fpsTarget;
-    if (now - this.lastRenderTime < frameLimit - 1) return;
+    // En pantallas de 60 Hz, un margen de solo 1 ms descarta ticks tempranos (~32 ms) cuando el
+    // objetivo es 30 FPS y hace caer el ritmo efectivo a 15–20 FPS. Con 5 ms de margen se alinea
+    // con el vsync; a >= 60 FPS no se aplica recorte artificial.
+    if (this.settings.fpsTarget < 60) {
+      const frameLimit = 1000 / this.settings.fpsTarget;
+      if (now - this.lastRenderTime < frameLimit - 5) return;
+    }
     const delta = Math.min(this.maxFrameDelta, Math.max(0, (now - this.lastFrameTime) / 1000));
     this.lastFrameTime = now;
     this.lastRenderTime = now;
@@ -679,7 +691,7 @@ export class GameScene {
       this.fpsFrames = 0;
       this.fpsElapsed = 0;
     }
-    if (this.settings.dynamicResolution && this.dynamicCheckElapsed >= 2.4) {
+    if (this.settings.dynamicResolution && this.dynamicCheckElapsed >= 1.2) {
       this.adjustDynamicResolution();
       this.dynamicCheckElapsed = 0;
     }
@@ -690,7 +702,8 @@ export class GameScene {
       });
     }
 
-    this.updateHud();
+    if (this.hud.activeModal === 'none') this.updateHud();
+    else this.hud.releaseSticks();
     this.renderFrame();
   };
 
@@ -1441,10 +1454,16 @@ export class GameScene {
       this.hud.showToast(this.i18n.t('shop.bought', { item: this.i18n.t(item.nameKey) }));
       void this.persistQuick();
     } else {
-      this.hud.showToast(this.i18n.t('shop.notEnough'));
+      this.hud.showToast(this.i18n.t('shop.notEnough', this.protagonistVars()));
     }
     this.world.setActiveMarker(this.missions.activeMarker(this.save));
     this.hud.refreshMarket(this.save);
+  }
+
+  private protagonistVars(): { name: string; Name: string } {
+    const character = this.character ?? normalizeCharacter(this.save?.character);
+    const label = this.i18n.t(`character.${character}`);
+    return { name: label.toLowerCase(), Name: label };
   }
 
   private applyTransition(transition: MissionTransition): void {
@@ -1456,14 +1475,17 @@ export class GameScene {
     this.hud.showChapterDialogue(
       next.number,
       this.i18n.t(next.titleKey),
-      this.i18n.t(next.dialogueKey),
+      this.i18n.t(next.dialogueKey, this.protagonistVars()),
     );
   }
 
   private showTutorial(): void {
+    const character = this.character ?? normalizeCharacter(this.save?.character);
+    const bodyKey = character === 'madrilena' ? 'tutorial.body.madrilena' : 'tutorial.body';
     this.hud.showGenericDialog(
       this.i18n.t('tutorial.title'),
-      this.i18n.t('tutorial.body', {
+      this.i18n.t(bodyKey, {
+        ...this.protagonistVars(),
         forward: this.input.getBindings().moveForward.replace('Key', ''),
         interact: this.keyLabel('interact'),
         steal: this.keyLabel('steal'),
@@ -1499,7 +1521,7 @@ export class GameScene {
                 return;
               }
               if (this.save.money < cost) {
-                this.hud.showToast(this.i18n.t('shop.notEnough'));
+                this.hud.showToast(this.i18n.t('shop.notEnough', this.protagonistVars()));
                 return;
               }
               this.save.money -= cost;
@@ -1516,7 +1538,7 @@ export class GameScene {
     const repairCost = Math.ceil((1 - vehicle.condition) * 250);
     const spend = (cost: number, action: () => void): void => {
       if (this.save.money < cost) {
-        this.hud.showToast(this.i18n.t('shop.notEnough'));
+        this.hud.showToast(this.i18n.t('shop.notEnough', this.protagonistVars()));
         return;
       }
       this.save.money -= cost;
@@ -1688,7 +1710,10 @@ export class GameScene {
     jobs.deliveryDone = true;
     this.save.money += 120;
     this.reputation.add(this.save, 'barrioReputation', 5);
-    this.hud.showGenericDialog(this.i18n.t('npc.neighbor'), this.i18n.t('side.deliveryDone'));
+    this.hud.showGenericDialog(
+      this.i18n.t('npc.neighbor'),
+      this.i18n.t('side.deliveryDone', this.protagonistVars()),
+    );
     void this.persistQuick();
   }
 
@@ -1698,7 +1723,7 @@ export class GameScene {
     this.hud.showIntroDialogue(
       current.number,
       this.i18n.t(current.titleKey),
-      this.i18n.t(current.dialogueKey),
+      this.i18n.t(current.dialogueKey, this.protagonistVars()),
     );
   }
 
@@ -2024,12 +2049,14 @@ export class GameScene {
     this.resizing = false;
   }
 
+  private maxPixelRatio(): number {
+    return Math.min(window.devicePixelRatio || 1, this.isMobile ? 1.15 : 2);
+  }
+
   private applyRenderScale(): void {
-    const dpr = window.devicePixelRatio || 1;
-    const coarse = matchMedia('(pointer: coarse)').matches;
-    const maxDpr = coarse ? 1.4 : 2;
+    const baseDpr = this.maxPixelRatio();
     const scale = this.runtimeResolutionScale || this.settings.resolutionScale;
-    const ratio = Math.min(dpr, maxDpr) * scale;
+    const ratio = Math.max(0.5, baseDpr * scale);
     resizeRenderer(
       this.renderer,
       this.camera,
@@ -2038,25 +2065,23 @@ export class GameScene {
       ratio,
       this.settings.drawDistance + 90,
     );
-    this.post?.resize(window.innerWidth, window.innerHeight, Math.max(0.5, ratio));
+    this.post?.resize(window.innerWidth, window.innerHeight, ratio);
   }
 
   private adjustDynamicResolution(): void {
-    const goal = this.settings.fpsTarget;
+    // En móvil se defiende un suelo holgado de 34 FPS para mantenerse siempre por encima de 30 FPS
+    // sin degradar nitidez cuando el dispositivo ya va fluido.
+    const target = this.settings.fpsTarget;
+    const floorGoal = this.isMobile ? (target <= 30 ? Math.max(24, target - 2) : 34) : target - 4;
+    const riseGoal = this.isMobile ? (target <= 30 ? target - 1 : 44) : target + 7;
+    const baseDpr = this.maxPixelRatio();
+    const ceiling = Math.max(0.5, baseDpr * this.settings.resolutionScale);
     const current = this.renderer.getPixelRatio();
     let next = current;
-    if (this.fps < goal - 4) next = Math.max(0.55, current - 0.05);
-    else if (this.fps > goal + 7) {
-      const ceiling = Math.min(
-        window.devicePixelRatio || 1,
-        matchMedia('(pointer: coarse)').matches ? 1.4 : 2,
-      );
-      next = Math.min(ceiling, current + 0.035);
-    }
+    if (this.fps > 0 && this.fps < floorGoal) next = Math.max(0.5, current - 0.08);
+    else if (this.fps > riseGoal) next = Math.min(ceiling, current + 0.04);
     if (Math.abs(next - current) < 0.01) return;
-    this.runtimeResolutionScale =
-      next /
-      Math.min(window.devicePixelRatio || 1, matchMedia('(pointer: coarse)').matches ? 1.4 : 2);
+    this.runtimeResolutionScale = next / baseDpr;
     this.renderer.setPixelRatio(next);
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
     this.post?.resize(window.innerWidth, window.innerHeight, next);

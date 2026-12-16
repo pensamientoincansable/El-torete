@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { isMobileDevice } from './quality';
 import concreteTextureUrl from '../assets/texturas/Concrete/PTP-Concrete_03-512x512.png';
 import smoothConcreteTextureUrl from '../assets/texturas/Concrete/PTP-Concrete_05-512x512.png';
 import pavingTextureUrl from '../assets/texturas/Floor/PTP-Floor_04-512x512.png';
@@ -101,7 +102,7 @@ function canvasTexture(
   paint(context, width, height);
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = 4;
+  texture.anisotropy = isMobileDevice() ? 1 : 4;
   texture.wrapS = THREE.RepeatWrapping;
   texture.wrapT = THREE.RepeatWrapping;
   texture.magFilter = THREE.LinearFilter;

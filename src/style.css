@@ -4280,3 +4280,32 @@ input:focus-visible {
     padding-top: 8px;
   }
 }
+
+/* En móvil táctil, `backdrop-filter: blur()` obliga al compositor a leer y desenfocar el lienzo
+   WebGL entero cada fotograma detrás del HUD. Se sustituye por fondos ligeramente más opacos. */
+@media (pointer: coarse) {
+  .credits-layer,
+  .hud-topbar,
+  .hud-vehicle,
+  .interaction-prompt,
+  .dialog-shade,
+  .fatal-error {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+  .hud-topbar {
+    background: linear-gradient(90deg, rgba(17, 16, 23, 0.94), rgba(17, 16, 23, 0.84));
+  }
+  .hud-vehicle {
+    background: rgba(17, 16, 23, 0.94);
+  }
+  .dialog-shade {
+    background: rgba(8, 7, 13, 0.82);
+  }
+  .credits-layer {
+    background: rgba(8, 7, 13, 0.88);
+  }
+  .fatal-error {
+    background: rgba(8, 7, 13, 0.95);
+  }
+}

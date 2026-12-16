@@ -42,7 +42,21 @@ function readSettings(profile: DeviceProfile): GraphicsSettings {
     const raw = localStorage.getItem(SETTINGS_KEY);
     if (!raw) return recommended;
     const stored = JSON.parse(raw) as Partial<GraphicsSettings>;
-    const merged = { ...recommended, ...stored };
+    // Si el dispositivo móvil conservaba el perfil `auto` legado (topado a 30 FPS con el antiguo
+    // preset medio), se actualiza al perfil recomendado respetando brillo y depuración.
+    const isLegacyMobileAuto =
+      profile.mobile &&
+      stored.preset === 'auto' &&
+      stored.resolutionScale === 0.82 &&
+      stored.drawDistance === 128 &&
+      stored.fpsTarget === 30;
+    const merged = isLegacyMobileAuto
+      ? {
+          ...recommended,
+          brightness: stored.brightness ?? recommended.brightness,
+          debug: stored.debug ?? recommended.debug,
+        }
+      : { ...recommended, ...stored };
     if (
       !['auto', 'low', 'medium', 'high', 'ultra'].includes(merged.preset) ||
       !['off', 'basic', 'pcf'].includes(merged.shadows) ||

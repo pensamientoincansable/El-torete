@@ -13,6 +13,8 @@ export interface PostOptions {
   ambientOcclusion: boolean;
   /** Muestras MSAA del búfer HDR. */
   samples: number;
+  /** Modo ligero (móvil): evita los 22 muestreos de rayos solares y el grano por píxel. */
+  lightweight?: boolean;
 }
 
 const ATMOSPHERE_SHADER = {
@@ -213,16 +215,19 @@ class AtmospherePass extends Pass {
 
 /**
  * Cadena de post-proceso cinematográfica: niebla volumétrica → AO → bloom → gradación → salida.
- * Se crea solo en perfiles medio/alto/ultra; en bajo se renderiza directamente.
+ * `GTAOPass` y `UnrealBloomPass` se crean de forma diferida solo cuando se activan para no
+ * reservar decenas de render targets en VRAM móvil sin usarlos.
  */
 export class PostPipeline {
   private readonly composer: EffectComposer;
+  private readonly scene: THREE.Scene;
+  private readonly camera: THREE.PerspectiveCamera;
   private readonly renderPass: RenderPass;
   private readonly atmosphere: AtmospherePass;
-  private readonly bloom: UnrealBloomPass;
-  private readonly ao: GTAOPass;
+  private bloom: UnrealBloomPass | null = null;
+  private ao: GTAOPass | null = null;
   private readonly output: OutputPass;
-  private readonly size = new THREE.Vector2();
+  private readonly size = new THREE.Vector2(1, 1);
   private readonly sunDirection = new THREE.Vector3(-40, 62, 26);
   private readonly sunColor = new THREE.Color(0xffdfad);
   private readonly fogColor = new THREE.Color(0xb6c3b3);
@@ -233,6 +238,8 @@ export class PostPipeline {
     camera: THREE.PerspectiveCamera,
     options: PostOptions,
   ) {
+    this.scene = scene;
+    this.camera = camera;
     const target = new THREE.WebGLRenderTarget(1, 1, {
       type: THREE.HalfFloatType,
       samples: options.samples,
@@ -244,22 +251,41 @@ export class PostPipeline {
     this.composer.addPass(this.renderPass);
     this.atmosphere = new AtmospherePass();
     this.composer.addPass(this.atmosphere);
-    this.ao = new GTAOPass(scene, camera, 1, 1);
-    this.ao.output = GTAOPass.OUTPUT.Default;
-    this.composer.addPass(this.ao);
-    this.bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.3, 0.55, 0.92);
-    this.composer.addPass(this.bloom);
     this.output = new OutputPass();
     this.composer.addPass(this.output);
     this.configure(options);
   }
 
+  private insertBeforeOutput(pass: Pass): void {
+    const outputIndex = this.composer.passes.indexOf(this.output);
+    this.composer.insertPass(pass, outputIndex >= 0 ? outputIndex : this.composer.passes.length);
+  }
+
   configure(options: PostOptions): void {
-    this.bloom.enabled = options.cinematic;
-    this.ao.enabled = options.cinematic && options.ambientOcclusion;
+    const wantAo = options.cinematic && options.ambientOcclusion;
+    if (wantAo && !this.ao) {
+      this.ao = new GTAOPass(this.scene, this.camera, this.size.x, this.size.y);
+      this.ao.output = GTAOPass.OUTPUT.Default;
+      this.insertBeforeOutput(this.ao);
+    }
+    if (this.ao) this.ao.enabled = wantAo;
+
+    if (options.cinematic && !this.bloom) {
+      this.bloom = new UnrealBloomPass(
+        new THREE.Vector2(Math.max(1, this.size.x >> 1), Math.max(1, this.size.y >> 1)),
+        0.3,
+        0.55,
+        0.92,
+      );
+      this.insertBeforeOutput(this.bloom);
+    }
+    if (this.bloom) this.bloom.enabled = options.cinematic;
+
+    const light = Boolean(options.lightweight);
     this.atmosphere.uniforms.uSaturation.value = options.cinematic ? 1.12 : 1.04;
-    this.atmosphere.uniforms.uShaftStrength.value = options.cinematic ? 0.32 : 0.12;
+    this.atmosphere.uniforms.uShaftStrength.value = light ? 0 : options.cinematic ? 0.32 : 0.12;
     this.atmosphere.uniforms.uVignette.value = options.cinematic ? 0.32 : 0.18;
+    this.atmosphere.uniforms.uGrain.value = light ? 0 : 0.025;
   }
 
   resize(width: number, height: number, pixelRatio: number): void {
@@ -268,8 +294,8 @@ export class PostPipeline {
     this.size.set(w, h);
     this.composer.setPixelRatio(1);
     this.composer.setSize(w, h);
-    this.bloom.setSize(Math.max(1, w >> 1), Math.max(1, h >> 1));
-    this.ao.setSize(w, h);
+    this.bloom?.setSize(Math.max(1, w >> 1), Math.max(1, h >> 1));
+    this.ao?.setSize(w, h);
     this.atmosphere.uniforms.uResolution.value.set(w, h);
   }
 
@@ -304,8 +330,8 @@ export class PostPipeline {
   dispose(): void {
     this.composer.dispose();
     this.atmosphere.dispose();
-    this.bloom.dispose();
-    this.ao.dispose();
+    this.bloom?.dispose();
+    this.ao?.dispose();
     this.output.dispose();
   }
 }

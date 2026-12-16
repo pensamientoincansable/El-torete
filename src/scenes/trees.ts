@@ -19,6 +19,7 @@
 
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { isMobileDevice } from '../core/quality';
 // `?url` deja que Vite empaquete el GLB y devuelva su ruta final (con hash) en producción.
 import treeModelUrl from '../assets/decorativos/trees/tree.glb?url';
 
@@ -27,8 +28,9 @@ export const MODEL_HEIGHT = 27.46;
 
 /** Lado de la celda de agrupación para descarte y LOD (metros). */
 const CLUSTER_SIZE = 62;
-/** Distancias (m) a las que cada nivel deja paso al siguiente. */
-const LOD_DISTANCES = [70, 130] as const;
+/** Distancias (m) a las que cada nivel deja paso al siguiente (escritorio y móvil). */
+const LOD_DISTANCES_DESKTOP = [70, 130] as const;
+const LOD_DISTANCES_MOBILE = [42, 85] as const;
 
 export interface TreeSpot {
   x: number;
@@ -64,7 +66,7 @@ export interface PlantedTrees {
   count: number;
   clusters: number;
   /** Ajusta el nivel de detalle y la visibilidad de cada celda según la cámara. */
-  update(cameraPosition: THREE.Vector3): void;
+  update(cameraPosition: THREE.Vector3, maxDistance?: number): void;
   dispose(): void;
 }
 
@@ -179,11 +181,10 @@ export function plantTrees(
         const material = part.material.clone();
         applyInstanceShader(material, isLeaf);
 
-        // `instancedMesh.geometry` es de solo lectura en three: se instancia una malla clonada
-        // por primitiva (comparte buffers de posición/UV/normal) y se le añaden los atributos
-        // por instancia propios de esta celda.
-        const source = new THREE.Mesh(part.geometry, material);
-        const mesh = new THREE.InstancedMesh(source.geometry, source.material, group.length);
+        // Se clona la geometría (comparte buffers GPU de posición/UV/normal) para no mezclar
+        // `aSeed`/`aTint` entre celdas ni liberar la plantilla dos veces en `dispose()`.
+        const geometry = part.geometry.clone();
+        const mesh = new THREE.InstancedMesh(geometry, material, group.length);
         mesh.name = `trees-lod${levelIndex}-${isLeaf ? 'leaf' : 'trunk'}-${clusters.length}`;
         mesh.userData.level = levelIndex;
         mesh.castShadow = levelIndex === 0;
@@ -218,18 +219,24 @@ export function plantTrees(
     clusters.push({ center, layers });
   }
 
+  const lodDistances = isMobileDevice() ? LOD_DISTANCES_MOBILE : LOD_DISTANCES_DESKTOP;
+
   return {
     root,
     count: spots.length,
     clusters: clusters.length,
-    update(cameraPosition: THREE.Vector3) {
+    update(cameraPosition: THREE.Vector3, maxDistance = Infinity) {
+      const cullDistance = maxDistance + CLUSTER_SIZE * 0.6;
       for (const cluster of clusters) {
         const distance = cameraPosition.distanceTo(cluster.center);
+        const inRange = distance <= cullDistance;
         // Nivel elegido: primer umbral que la distancia no supera (el último si está lejos).
         let level = 0;
-        while (level < LOD_DISTANCES.length && distance > LOD_DISTANCES[level]) level += 1;
+        if (inRange) {
+          while (level < lodDistances.length && distance > lodDistances[level]) level += 1;
+        }
         for (const layer of cluster.layers) {
-          const visible = layer.level === level;
+          const visible = inRange && layer.level === level;
           for (const mesh of layer.meshes) {
             if (mesh.visible !== visible) mesh.visible = visible;
             const shadows = visible && level === 0;
