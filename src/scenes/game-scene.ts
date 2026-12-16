@@ -388,16 +388,29 @@ export class GameScene {
     this.lastFrameTime = performance.now();
     this.lastRenderTime = this.lastFrameTime;
     this.animationFrame = requestAnimationFrame(this.frame);
-    this.introTimer = window.setTimeout(() => {
-      if (!this.save.finished && this.hud.activeModal === 'none') {
-        if (this.save.tutorialCompleted === false) this.showTutorial();
-        else this.showCurrentChapterIntro();
-      }
-    }, 500);
+    // El mensaje de entrada no se muestra hasta que termine la carga: así, al cerrarlo el
+    // personaje ya está en pantalla y no queda el retardo de aparecer descartando assets.
+    this.introTimer = window.setTimeout(() => this.showIntroWhenReady(), 500);
     if (this.save.finished) this.hud.showFinish();
     // Se enciende la carga de texturas y modelos en paralelo al bucle de render; la pantalla se
     // retira en cuanto termina (o tras el temporizador de seguridad).
     void this.finishLoading();
+  }
+
+  /**
+   * Muestra el mensaje de entrada (tutorial o capítulo) solo cuando la carga ya terminó. Si aún se
+   * está cargando, lo pospone: `finishLoading` lo invoca al terminar, para que al cerrar el mensaje
+   * el personaje y los materiales ya estén en pantalla.
+   */
+  private showIntroWhenReady(): void {
+    if (this.disposed) return;
+    if (this.loadingScreen) {
+      // Todavía cargando: se retrasa hasta que `finishLoading` lo llame de nuevo.
+      return;
+    }
+    if (this.save.finished || this.hud.activeModal !== 'none') return;
+    if (this.save.tutorialCompleted === false) this.showTutorial();
+    else this.showCurrentChapterIntro();
   }
 
   /**
@@ -460,21 +473,27 @@ export class GameScene {
   /**
    * Espera a que terminen de cargar los recursos asíncronos (texturas del mundo, árbol GLB, personaje
    * y modelos de vehículos) y luego retira la pantalla de carga. Los `catch` impiden que una carga
-   * que falla deje la pantalla atrapada.
+   * que falla deje la pantalla atrapada. Al terminar, si el mensaje de entrada aún no se ha mostrado
+   * (porque la carga estaba en curso), se invoca para que aparezca justo cuando el personaje ya está
+   * en pantalla.
    */
   private async finishLoading(): Promise<void> {
-    if (!this.loadingScreen) return;
+    if (!this.loadingScreen) {
+      this.showIntroWhenReady();
+      return;
+    }
     try {
       const vehicleLoads = VEHICLES.filter((vehicle) => vehicle.modelUrl).map((vehicle) =>
         loadVehicleTemplate(vehicle.modelUrl as string, vehicle.modelYaw ?? Math.PI).catch(
           () => undefined,
         ),
       );
-      await Promise.all([this.world.whenReady(), ...vehicleLoads]);
+      await Promise.all([this.world.whenReady(), this.player.whenReady(), ...vehicleLoads]);
     } catch {
       // Una carga que falla no debe bloquear el juego: se retira la pantalla de todos modos.
     } finally {
       if (this.loadingScreen) this.hideLoadingScreen();
+      this.showIntroWhenReady();
     }
   }
 
