@@ -72,6 +72,7 @@ if (skyChunk) {
 // que es el tipo de fallo que no se ve en desarrollo con la caché caliente.
 const characterAssets = [
   'aventurero',
+  'madrilena',
   'character',
   'crowd-head',
   'crowd-torso',
@@ -89,9 +90,18 @@ for (const base of characterAssets) {
 if (!assets.some((name) => name.startsWith('color-') && name.endsWith('.webp'))) {
   problems.push('falta la textura del personaje color.webp en dist/assets.');
 }
+for (const portrait of ['portrait-madrileno', 'portrait-madrilena']) {
+  if (!assets.some((name) => name.startsWith(`${portrait}-`) && name.endsWith('.jpg'))) {
+    problems.push(`falta el retrato del selector ${portrait}.jpg en dist/assets.`);
+  }
+}
 const adventurerAsset = assets.find((name) => /^aventurero-.*\.glb$/.test(name));
 if (adventurerAsset && statSync(resolve('dist/assets', adventurerAsset)).size > 8 * 1024 * 1024) {
   problems.push('el GLB del aventurero en dist/assets supera los 8 MB.');
+}
+const madrilenaAsset = assets.find((name) => /^madrilena-.*\.glb$/.test(name));
+if (madrilenaAsset && statSync(resolve('dist/assets', madrilenaAsset)).size > 8 * 1024 * 1024) {
+  problems.push('el GLB de la madrileña en dist/assets supera los 8 MB.');
 }
 
 // El GLB del aventurero está comprimido con EXT_meshopt_compression. Si el decodificador o su

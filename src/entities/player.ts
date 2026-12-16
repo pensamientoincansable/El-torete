@@ -1,8 +1,8 @@
 import * as THREE from 'three';
+import { DEFAULT_CHARACTER, type PlayableCharacter } from '../core/types';
 import {
-  CHARACTER_VARIANTS,
-  createCharacter,
-  loadCharacterAssets,
+  createProtagonistModel,
+  loadProtagonistAssets,
   type CharacterModel,
 } from './character-model';
 
@@ -20,7 +20,9 @@ type MovementInput = { x: number; z: number };
 export class PlayerEntity {
   readonly root: THREE.Group;
   readonly position: THREE.Vector3;
+  readonly playableCharacter: PlayableCharacter;
   private character: CharacterModel | null = null;
+  private disposed = false;
   private sitting = false;
   private phase = 0;
   private punchTimer = 0;
@@ -41,18 +43,23 @@ export class PlayerEntity {
    */
   private readonly readyPromise: Promise<void>;
 
-  constructor(position: { x: number; z: number; yaw: number }) {
+  constructor(
+    position: { x: number; z: number; yaw: number },
+    character: PlayableCharacter = DEFAULT_CHARACTER,
+  ) {
+    this.playableCharacter = character;
     this.root = new THREE.Group();
     this.root.name = 'player';
     this.position = this.root.position;
     this.position.set(position.x, 0, position.z);
     this.root.rotation.y = position.yaw;
-    this.readyPromise = loadCharacterAssets()
+    this.readyPromise = loadProtagonistAssets(character)
       .then((loaded) => {
-        const character = createCharacter(CHARACTER_VARIANTS.player, loaded);
-        this.character = character;
-        this.root.add(character.root);
-        character.root.visible = !this.sitting;
+        if (this.disposed) return;
+        const model = createProtagonistModel(character, loaded);
+        this.character = model;
+        this.root.add(model.root);
+        model.root.visible = !this.sitting;
       })
       .catch(() => {
         // Sin modelo el jugador sigue siendo un grupo vacío: se mueve y colisiona igual.
@@ -210,6 +217,7 @@ export class PlayerEntity {
   }
 
   dispose(): void {
+    this.disposed = true;
     // La geometría y la textura son compartidas por todas las instancias del personaje: aquí solo
     // se libera el material propio de esta.
     this.character?.dispose();

@@ -18,7 +18,7 @@ import { MADRID_LANDMARKS, type LandmarkDefinition } from '../data/landmarks';
 import { VEHICLES, type VehicleDefinition } from '../data/vehicles';
 import { CrowdSystem } from '../entities/crowd';
 import { buildSidewalkGraph } from '../entities/sidewalk-graph';
-import { MADRID_STREETS, streetJunction } from '../data/madrid-street-plan';
+import { MADRID_STREETS, isMadridRoad, streetJunction } from '../data/madrid-street-plan';
 import { PolicePursuitSystem } from '../entities/police-pursuit';
 import {
   CHARACTER_VARIANTS,
@@ -46,7 +46,7 @@ import { createTrafficCar } from '../entities/vehicle';
 import { DriftTrack, buildDriftTrack, buildEastFence } from './drift-track';
 import { SERVICE_POINTS, fillerBuildings, npcYaw, type BuildingRecord } from './city-plan';
 import { buildBusinesses, type SolidBox } from './city-businesses';
-import { buildCivicBuildings } from './civic-buildings';
+import { buildCivicBuildings, type CivicBuildResult } from './civic-buildings';
 import { SkyDome } from './sky-dome';
 import { SkyEnvironment } from './sky-environment';
 import { planTreeSpots } from './tree-plan';
@@ -80,8 +80,9 @@ interface PoliceCar {
 }
 
 interface RainData {
-  points: THREE.Points;
+  lines: THREE.LineSegments;
   positions: Float32Array;
+  lengths: Float32Array;
   elapsed: number;
 }
 
@@ -175,6 +176,8 @@ export class World {
   private lampGlowMaterial: THREE.MeshBasicMaterial | null = null;
   /** Posiciones de las farolas, para que los peatones no las atraviesen. */
   private lampSpots: Array<{ x: number; z: number }> = [];
+  private lampBounds: Array<{ x: number; z: number; width: number; depth: number }> = [];
+  private civicBuildings: CivicBuildResult | null = null;
   /**
    * Las farolas indexadas en una rejilla de 8 m: comprobar la colisión contra 120 mástiles en
    * cada fotograma sería un desperdicio, y así solo se mira la celda en la que está el jugador.
@@ -267,7 +270,7 @@ export class World {
     this.setSettings(settings);
     this.sky.preload(START_HOUR);
     this.rain = this.createRain();
-    this.scene.add(this.rain.points);
+    this.scene.add(this.rain.lines);
     this.createPoliceCars();
 
     // Los recursos asíncronos del mundo: texturas superpuestas, árbol GLB y personaje. La pantalla
@@ -554,10 +557,18 @@ export class World {
     this.plantedTrees = null;
     for (const fountain of this.fountains) fountain.dispose();
     this.fountains.length = 0;
+    this.civicBuildings?.dispose();
+    this.civicBuildings = null;
     const geometries = new Set<THREE.BufferGeometry>();
     const materials = new Set<THREE.Material>();
     this.scene.traverse((object) => {
-      if (!(object instanceof THREE.Mesh || object instanceof THREE.Points)) return;
+      if (!(
+        object instanceof THREE.Mesh ||
+        object instanceof THREE.Points ||
+        object instanceof THREE.LineSegments
+      )) {
+        return;
+      }
       // La malla del personaje es **compartida** entre instancias y sobrevive al mundo (vive en
       // el caché de `character-model`): liberarla aquí dejaría a los personajes del siguiente
       // mundo sin geometría. Su dueño es ese caché, no la escena.
@@ -620,7 +631,66 @@ export class World {
       }),
     );
 
-    // Marcas de carril muestreadas a lo largo de las polilíneas históricas, no sobre ejes globales.
+    // Un único paso de cebra perpendicular por cada brazo entrante de un cruce semaforizado real
+    // (grado >= 2): evita bandas en fondos de saco y cruces solapados con z-fighting.
+    const crosswalkCenters: Array<{ x: number; z: number }> = [];
+    const crosswalkBars: Array<{ x: number; z: number; yaw: number }> = [];
+    for (const signal of SIGNAL_INTERSECTIONS) {
+      const arms: Array<{ tx: number; tz: number; width: number; length: number }> = [];
+      for (const route of MADRID_STREETS) {
+        for (let i = 0; i < route.points.length; i += 1) {
+          const current = streetJunction(route.points[i]);
+          if (Math.hypot(current.x - signal.x, current.z - signal.z) > 0.5) continue;
+          for (const neighborIndex of [i - 1, i + 1]) {
+            if (neighborIndex < 0 || neighborIndex >= route.points.length) continue;
+            const neighbor = streetJunction(route.points[neighborIndex]);
+            const dx = neighbor.x - current.x;
+            const dz = neighbor.z - current.z;
+            const length = Math.hypot(dx, dz);
+            if (length < 10) continue;
+            const tx = dx / length;
+            const tz = dz / length;
+            // Descarta brazos duplicados o casi colineales en la misma dirección (< 28°).
+            if (arms.some((arm) => arm.tx * tx + arm.tz * tz > 0.88)) continue;
+            arms.push({ tx, tz, width: route.width, length });
+          }
+        }
+      }
+      if (arms.length < 2) continue;
+      for (const arm of arms) {
+        let placed: { x: number; z: number } | null = null;
+        for (let step = 0; step < 5; step += 1) {
+          const setback = Math.max(6.8, arm.width * 0.78) + step * 1.1;
+          if (setback > arm.length - 5) break;
+          const cx = signal.x + arm.tx * setback;
+          const cz = signal.z + arm.tz * setback;
+          if (!isMadridRoad(cx, cz)) continue;
+          if (nearRoundabout(cx, cz, ROUNDABOUT_BLOCK)) continue;
+          if (crosswalkCenters.some((other) => Math.hypot(other.x - cx, other.z - cz) < 4.2)) {
+            continue;
+          }
+          placed = { x: cx, z: cz };
+          break;
+        }
+        if (!placed) continue;
+        crosswalkCenters.push(placed);
+        const yaw = Math.atan2(-arm.tz, arm.tx);
+        const nx = -arm.tz;
+        const nz = arm.tx;
+        const span = Math.max(3.4, arm.width - 1.8);
+        const count = Math.max(4, Math.floor(span / 0.68));
+        for (let stripe = 0; stripe < count; stripe += 1) {
+          const offset = (stripe - (count - 1) / 2) * (span / Math.max(1, count - 1));
+          crosswalkBars.push({
+            x: placed.x + nx * offset,
+            z: placed.z + nz * offset,
+            yaw,
+          });
+        }
+      }
+    }
+
+    // Marcas de carril muestreadas a lo largo de las polilíneas históricas, sin pisar cebras ni rotondas.
     const dashes: Array<{ x: number; z: number; yaw: number }> = [];
     for (const route of MADRID_STREETS) {
       for (let segment = 1; segment < route.points.length; segment += 1) {
@@ -632,19 +702,27 @@ export class World {
         const yaw = Math.atan2(-dz, dx);
         for (let distance = 8; distance < length - 8; distance += 8) {
           const t = distance / length;
-          dashes.push({ x: a.x + dx * t, z: a.z + dz * t, yaw });
+          const x = a.x + dx * t;
+          const z = a.z + dz * t;
+          if (nearRoundabout(x, z, ROUNDABOUT_BLOCK)) continue;
+          if (crosswalkCenters.some((cw) => Math.hypot(cw.x - x, cw.z - z) < 2.9)) continue;
+          dashes.push({ x, z, yaw });
         }
       }
     }
     const dashObject = new THREE.Object3D();
     if (dashes.length) {
+      const dashMaterial = standard(0xd8cda9);
+      dashMaterial.polygonOffset = true;
+      dashMaterial.polygonOffsetFactor = -1;
+      dashMaterial.polygonOffsetUnits = -1;
       const dashMesh = new THREE.InstancedMesh(
-        new THREE.BoxGeometry(2.8, 0.025, 0.11),
-        standard(0xd8cda9),
+        new THREE.BoxGeometry(2.8, 0.008, 0.12),
+        dashMaterial,
         dashes.length,
       );
       dashes.forEach((dash, index) => {
-        dashObject.position.set(dash.x, 0.055, dash.z);
+        dashObject.position.set(dash.x, 0.045, dash.z);
         dashObject.rotation.y = dash.yaw;
         dashObject.updateMatrix();
         dashMesh.setMatrixAt(index, dashObject.matrix);
@@ -653,49 +731,18 @@ export class World {
       this.worldRoot.add(dashMesh);
     }
 
-    // Bandas de paso generadas desde los enlaces de cruce del grafo peatonal.
-    const walkGraph = buildSidewalkGraph();
-    const crosswalkBars: Array<{ x: number; z: number; yaw: number }> = [];
-    for (let from = 0; from < walkGraph.nodes.length; from += 1) {
-      const start = walkGraph.nodes[from];
-      for (const link of start.links) {
-        if (!link.crosswalk || from >= link.to || !link.crossing) continue;
-        // Cebra solo en intersecciones semaforizadas (las glorietas y calles secundarias quedan
-        // limpias); routing conserva los cruces peatonales lógicos aunque no tengan pintura.
-        const crossing = link.crossing;
-        if (
-          !SIGNAL_INTERSECTIONS.some(
-            (signal) => Math.hypot(signal.x - crossing.x, signal.z - crossing.z) < 8,
-          )
-        )
-          continue;
-        const end = walkGraph.nodes[link.to];
-        const dx = end.x - start.x;
-        const dz = end.z - start.z;
-        const length = Math.hypot(dx, dz) || 1;
-        const yaw = Math.atan2(-dz, dx);
-        const across = Math.min(3.6, length * 0.72);
-        const count = Math.max(3, Math.floor(across / 0.55));
-        const midpointX = (start.x + end.x) / 2;
-        const midpointZ = (start.z + end.z) / 2;
-        for (let stripe = 0; stripe < count; stripe += 1) {
-          const offset = (stripe - (count - 1) / 2) * 0.55;
-          crosswalkBars.push({
-            x: midpointX - (dz / length) * offset,
-            z: midpointZ + (dx / length) * offset,
-            yaw,
-          });
-        }
-      }
-    }
     if (crosswalkBars.length) {
+      const crosswalkMaterial = standard(0xdcd8c6);
+      crosswalkMaterial.polygonOffset = true;
+      crosswalkMaterial.polygonOffsetFactor = -2;
+      crosswalkMaterial.polygonOffsetUnits = -2;
       const crosswalks = new THREE.InstancedMesh(
-        new THREE.BoxGeometry(2.9, 0.025, 0.28),
-        standard(0xd7d3bd),
+        new THREE.BoxGeometry(2.5, 0.008, 0.34),
+        crosswalkMaterial,
         crosswalkBars.length,
       );
       crosswalkBars.forEach((entry, index) => {
-        dashObject.position.set(entry.x, 0.062, entry.z);
+        dashObject.position.set(entry.x, 0.046, entry.z);
         dashObject.rotation.y = entry.yaw;
         dashObject.updateMatrix();
         crosswalks.setMatrixAt(index, dashObject.matrix);
@@ -706,7 +753,7 @@ export class World {
 
     const { fountains } = buildRoundabouts(
       this.worldRoot,
-      roundaboutMaterials({ asphalt: asphaltMaterial, stone: standard(0xa8a195) }),
+      roundaboutMaterials({ asphalt: asphaltMaterial, stone: standard(0xdcd7cc) }),
     );
     this.fountains.push(...fountains);
 
@@ -790,6 +837,7 @@ export class World {
     this.buildingBounds.push(...businesses.records);
     this.solidBounds.push(...businesses.solids);
     const civic = buildCivicBuildings(this.worldRoot);
+    this.civicBuildings = civic;
     this.buildingBounds.push(...civic.records);
   }
 
@@ -820,7 +868,7 @@ export class World {
         blocked: [
           ...this.buildingBounds,
           ...this.solidBounds,
-          ...lampFootprints(),
+          ...this.lampBounds,
           ...this.benchBounds,
         ],
         driftContains: (x, z, radius) => this.driftTrack.contains(x, z, radius),
@@ -858,8 +906,9 @@ export class World {
      * cada 28): la calle tiene que verse iluminada de forma continua, sin tramos negros entre
      * farola y farola.
      */
-    const lampSpots = planLampSpots();
+    const lampSpots = planLampSpots([...this.buildingBounds, ...this.solidBounds]);
     this.lampSpots = lampSpots.map((spot) => ({ x: spot.x, z: spot.z }));
+    this.lampBounds = lampFootprints(lampSpots);
     this.lampGrid.clear();
     for (const lamp of this.lampSpots) {
       const cell = `${Math.floor(lamp.x / LAMP_CELL)},${Math.floor(lamp.z / LAMP_CELL)}`;
@@ -978,7 +1027,7 @@ export class World {
     const benchSpots = planBenchSpots([
       ...this.buildingBounds,
       ...this.solidBounds,
-      ...lampFootprints(),
+      ...this.lampBounds,
     ]);
     this.benchSpots = benchSpots;
     this.benchBounds.push(...benchFootprints(benchSpots));
@@ -1103,38 +1152,66 @@ export class World {
   }
 
   private createRain(): RainData {
-    const count = 260;
-    const positions = new Float32Array(count * 3);
+    // Trazos finos en vez de `Points` (que en WebGL se ven como cuadrados pixelados).
+    const count = 360;
+    const positions = new Float32Array(count * 6);
+    const lengths = new Float32Array(count);
     for (let index = 0; index < count; index += 1) {
-      positions[index * 3] = (Math.random() - 0.5) * 38;
-      positions[index * 3 + 1] = Math.random() * 24;
-      positions[index * 3 + 2] = (Math.random() - 0.5) * 38;
+      const x = (Math.random() - 0.5) * 38;
+      const y = Math.random() * 24;
+      const z = (Math.random() - 0.5) * 38;
+      const len = 0.55 + Math.random() * 0.35;
+      lengths[index] = len;
+      const base = index * 6;
+      positions[base] = x;
+      positions[base + 1] = y;
+      positions[base + 2] = z;
+      positions[base + 3] = x + 0.08;
+      positions[base + 4] = y + len;
+      positions[base + 5] = z + 0.04;
     }
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    const points = new THREE.Points(
+    const lines = new THREE.LineSegments(
       geometry,
-      new THREE.PointsMaterial({ color: 0x9bc4ce, size: 0.075, transparent: true, opacity: 0.7 }),
+      new THREE.LineBasicMaterial({
+        color: 0xbcd8e6,
+        transparent: true,
+        opacity: 0.45,
+        depthWrite: false,
+      }),
     );
-    points.visible = false;
-    return { points, positions, elapsed: 0 };
+    lines.visible = false;
+    lines.frustumCulled = false;
+    return { lines, positions, lengths, elapsed: 0 };
   }
 
   private updateRain(delta: number, playerPosition: THREE.Vector3): void {
     this.rain.elapsed += delta;
-    this.rain.points.position.set(playerPosition.x, 0, playerPosition.z);
-    this.rain.points.visible = this.weather === 'rain';
-    if (!this.rain.points.visible) return;
-    for (let index = 0; index < this.rain.positions.length / 3; index += 1) {
-      const heightIndex = index * 3 + 1;
-      this.rain.positions[heightIndex] -= delta * 13;
-      if (this.rain.positions[heightIndex] < 0) {
-        this.rain.positions[heightIndex] = 15 + Math.random() * 8;
-        this.rain.positions[index * 3] = (Math.random() - 0.5) * 38;
-        this.rain.positions[index * 3 + 2] = (Math.random() - 0.5) * 38;
+    this.rain.lines.position.set(playerPosition.x, 0, playerPosition.z);
+    this.rain.lines.visible = this.weather === 'rain';
+    if (!this.rain.lines.visible) return;
+    const { positions, lengths } = this.rain;
+    const fall = delta * 22;
+    for (let index = 0; index < lengths.length; index += 1) {
+      const base = index * 6;
+      const nextY = positions[base + 1] - fall;
+      if (nextY < -lengths[index]) {
+        const x = (Math.random() - 0.5) * 38;
+        const y = 16 + Math.random() * 8;
+        const z = (Math.random() - 0.5) * 38;
+        positions[base] = x;
+        positions[base + 1] = y;
+        positions[base + 2] = z;
+        positions[base + 3] = x + 0.08;
+        positions[base + 4] = y + lengths[index];
+        positions[base + 5] = z + 0.04;
+      } else {
+        positions[base + 1] = nextY;
+        positions[base + 4] = nextY + lengths[index];
       }
     }
-    (this.rain.points.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    (this.rain.lines.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
   }
 
   private updateClockAndLighting(delta: number): void {

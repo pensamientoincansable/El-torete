@@ -1,10 +1,52 @@
-import type { GameSave, VehicleStatus } from './types';
+import {
+  DEFAULT_CHARACTER,
+  PLAYABLE_CHARACTERS,
+  type GameSave,
+  type PlayableCharacter,
+  type VehicleStatus,
+} from './types';
 import { logger } from './logger';
 
 const DATABASE_NAME = 'barrio-bajo-local';
 const STORE_NAME = 'saves';
 const QUICK_KEY = 'quick';
-export const SLOT_COUNT = 10;
+/** Número de ranuras dedicadas a cada personaje jugable (`madrileño` y `madrileña`). */
+export const SLOTS_PER_CHARACTER = 5;
+export const SLOT_COUNT = SLOTS_PER_CHARACTER * PLAYABLE_CHARACTERS.length;
+
+export interface CharacterSlotEntry {
+  /** Índice global en el almacenamiento (`1..5` madrileño, `6..10` madrileña). */
+  slot: number;
+  /** Índice visible dentro de las 5 ranuras del personaje (`1..5`). */
+  localSlot: number;
+  save: GameSave | null;
+}
+
+export function normalizeCharacter(value: unknown): PlayableCharacter {
+  return value === 'madrilena' ? 'madrilena' : DEFAULT_CHARACTER;
+}
+
+export function characterSlotRange(character: PlayableCharacter): { start: number; end: number } {
+  const index = character === 'madrilena' ? 1 : 0;
+  const start = index * SLOTS_PER_CHARACTER + 1;
+  return { start, end: start + SLOTS_PER_CHARACTER - 1 };
+}
+
+export function characterForSlot(slot: number): PlayableCharacter {
+  return slot > SLOTS_PER_CHARACTER ? 'madrilena' : DEFAULT_CHARACTER;
+}
+
+export function toGlobalSlot(character: PlayableCharacter, localSlot: number): number {
+  if (!Number.isInteger(localSlot) || localSlot < 1 || localSlot > SLOTS_PER_CHARACTER) {
+    throw new Error(`Character save slot must be between 1 and ${SLOTS_PER_CHARACTER}`);
+  }
+  return characterSlotRange(character).start + localSlot - 1;
+}
+
+export function toLocalSlot(slot: number): number {
+  const clamped = Math.min(SLOT_COUNT, Math.max(1, Math.floor(slot || 1)));
+  return ((clamped - 1) % SLOTS_PER_CHARACTER) + 1;
+}
 
 export class SaveStorageError extends Error {}
 
@@ -70,6 +112,23 @@ export class SaveManager {
 
   async listSlots(): Promise<Array<GameSave | null>> {
     return Promise.all(Array.from({ length: SLOT_COUNT }, (_, index) => this.readSlot(index + 1)));
+  }
+
+  /** Devuelve las 5 ranuras pertenecientes al personaje indicado (`1..5` o `6..10`). */
+  async listCharacterSlots(character: PlayableCharacter): Promise<CharacterSlotEntry[]> {
+    const { start } = characterSlotRange(character);
+    return Promise.all(
+      Array.from({ length: SLOTS_PER_CHARACTER }, async (_, index) => {
+        const slot = start + index;
+        return { slot, localSlot: index + 1, save: await this.readSlot(slot) };
+      }),
+    );
+  }
+
+  /** Devuelve la primera ranura libre del personaje o, si las 5 están llenas, su primera ranura. */
+  async findFirstFreeSlot(character: PlayableCharacter): Promise<number> {
+    const entries = await this.listCharacterSlots(character);
+    return entries.find((entry) => entry.save === null)?.slot ?? entries[0].slot;
   }
 
   async saveQuick(save: GameSave): Promise<void> {
@@ -196,6 +255,7 @@ export class SaveManager {
     return {
       ...save,
       slot: Math.floor(clamp(save.slot || 1, 1, SLOT_COUNT)),
+      character: normalizeCharacter(save.character),
       chapter: Math.floor(clamp(save.chapter || 1, 1, 5)),
       money: Math.floor(clamp(save.money, 0, 9999999)),
       barrioReputation: clamp(save.barrioReputation, 0, 100),

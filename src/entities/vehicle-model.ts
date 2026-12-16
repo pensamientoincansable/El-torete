@@ -1,30 +1,115 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import type { PlayableCharacter } from '../core/types';
 import type { VehicleDefinition, DriverConfig } from '../data/vehicles';
 import { makeVehicleShadowTexture } from '../core/procedural-textures';
 import {
   CHARACTER_VARIANTS,
   createCharacter,
+  createProtagonistModel,
+  getSeatedMetrics,
   loadCharacterAssets,
+  loadProtagonistAssets,
   type CharacterClip,
   type CharacterModel,
+  type SeatedMetrics,
 } from './character-model';
-import { ADVENTURER_HIP_HEIGHT } from './adventurer-model';
+import { buildWorldPoseClip, MOTO_SIT_POSE } from './adventurer-model';
 import { bakeVehicleMeshes } from './vehicle-bake';
+
+export type DriverKind = PlayableCharacter | 'driver';
+export type PlayerDriverOption = boolean | PlayableCharacter;
 
 /** Conductor de un vehículo: un ancla que ya existe y el personaje que llega después. */
 export interface VehicleDriver {
   root: THREE.Group;
   character: CharacterModel | null;
-  /** Altura de la cadera en el espacio del modelo elegido, para anclar el asiento. */
-  hipHeight: number;
+  kind: DriverKind;
+  /** Escala local de `character.root` que corresponde a altura real (escala de conductor = 1). */
+  baseScale: number;
+  /** Métricas de la pose sentada a escala de conductor = 1 (metros). */
+  metrics: SeatedMetrics;
   /** Aviso de que el personaje ya está montado (para refrescar la visibilidad). */
   onReady: (() => void) | null;
 }
 
-/** Altura de la cadera del personaje en reposo, dentro de su propio GLB (metros). */
-const HIPS_HEIGHT = 1.14;
+/** Posición y escala resultantes de sentar un conductor en un vehículo. */
+export interface SeatedPlacement {
+  seatX: number;
+  seatY: number;
+  seatZ: number;
+  driverScale: number;
+  recline: number;
+  modelOffsetY: number;
+  crownY: number;
+}
+
+/**
+ * Calcula de forma determinista e idempotente la colocación de un conductor en su vehículo:
+ * apoya la base de la pelvis sobre `seatY` y, si el vehículo tiene techo (`!driverOpen` y no moto),
+ * reduce la escala lo mínimo necesario para mantener `headroomClearance` bajo `roofY`.
+ */
+export function computeDriverPlacement(
+  definition: VehicleDefinition,
+  metrics: SeatedMetrics,
+  fallbackBounds?: THREE.Box3 | null,
+): SeatedPlacement {
+  const cfg = definition.driver ?? {};
+  const motorcycle = definition.bodyStyle === 'motorcycle';
+  const fallbackSizeY =
+    fallbackBounds && !fallbackBounds.isEmpty()
+      ? fallbackBounds.max.y - fallbackBounds.min.y
+      : motorcycle
+        ? 1.05
+        : 1.4;
+  const fallbackMinY = fallbackBounds && !fallbackBounds.isEmpty() ? fallbackBounds.min.y : 0;
+
+  const seatX = cfg.seatX ?? (motorcycle ? 0 : -definition.width * 0.18);
+  const seatY = cfg.seatY ?? fallbackMinY + fallbackSizeY * (motorcycle ? 0.48 : 0.3);
+  const seatZ = cfg.seatZ ?? (motorcycle ? 0.16 : 0.15);
+  const recline = cfg.recline ?? 0;
+
+  let driverScale = cfg.scale ?? 1;
+  const seatedSpan = Math.max(0.2, metrics.crownY - metrics.pelvisY);
+  const closedRoof = !definition.driverOpen && !motorcycle;
+  if (closedRoof) {
+    const roofY =
+      cfg.roofY ?? (fallbackBounds && !fallbackBounds.isEmpty() ? fallbackBounds.max.y : undefined);
+    if (roofY !== undefined && Number.isFinite(roofY)) {
+      const clearance = cfg.headroomClearance ?? 0.09;
+      const available = Math.max(0.42, roofY - clearance - seatY);
+      driverScale = Math.min(driverScale, available / seatedSpan);
+    }
+  } else if (!motorcycle && seatedSpan > 1.1) {
+    // El reparto (`character.glb`) tiene cabeza estilizada muy alta (~1,19 m de pelvis a coronilla);
+    // en descapotables se ajusta para que la cabeza quede proporcionada tras el parabrisas.
+    driverScale = Math.min(driverScale, 0.78);
+  }
+  const modelOffsetY = -metrics.pelvisY * driverScale;
+  const crownY = seatY + seatedSpan * driverScale;
+  return { seatX, seatY, seatZ, driverScale, recline, modelOffsetY, crownY };
+}
+
+/** Aplica la colocación calculada al ancla y a la malla del conductor (si ya está cargada). */
+export function applyDriverPlacement(
+  driver: VehicleDriver,
+  definition: VehicleDefinition,
+  fallbackBounds?: THREE.Box3 | null,
+): SeatedPlacement {
+  const placement = computeDriverPlacement(definition, driver.metrics, fallbackBounds);
+  driver.root.position.set(placement.seatX, placement.seatY, placement.seatZ);
+  driver.root.rotation.order = 'YXZ';
+  // `rotation.y = Math.PI` orienta el frente del modelo (`+Z`) hacia el morro del coche (`-Z`).
+  // Un `-recline` en X inclina el torso suavemente hacia el respaldo (`+Z`).
+  driver.root.rotation.set(-placement.recline, Math.PI, 0);
+  if (driver.character) {
+    driver.character.root.scale.setScalar(driver.baseScale * placement.driverScale);
+    driver.character.root.position.y = placement.modelOffsetY;
+    driver.character.update(0);
+  }
+  return placement;
+}
 
 export interface WheelRig {
   pivot: THREE.Group;
@@ -314,107 +399,90 @@ function resolvePoseClip(clip?: string): CharacterClip {
   return 'sit' as CharacterClip;
 }
 
-/**
- * Nombres de huesos de brazo del esqueleto Mixamo del reparto (orden del esqueleto hacia la
- * mano). El aventurero tiene el mismo esquema de huesos, pero su clip `sit` ya coloca los brazos;
- * aquí solo se ajusta al reparto.
- */
-const ARM_BONE_NAMES = ['LeftArm', 'LeftForeArm', 'RightArm', 'RightForeArm'] as const;
-type ArmBoneName = (typeof ARM_BONE_NAMES)[number];
-
-/**
- * Ajusta los huesos de brazo del personaje para la pose de conducción (manos en el volante).
- *
- * La pose busca una postura uniforme en todos los vehículos: mirando al frente, sentado sobre el
- * asiento, con las manos en la posición habitual del volante. Los ángulos se eligen para que el
- * personaje tenga los brazos extendidos hacia adelante y ligeramente hacia abajo, como quien
- * sostiene un volante a la altura del pecho.
- *
- * Los huesos se convierten a espacio local del personaje antes de ajustar sus rotaciones, para que
- * la pose sea coherente independientemente de cómo esté orientado el vehículo.
- */
-function adjustDriverArms(characterRoot: THREE.Group): void {
-  // Ángulos de rotación para llevar los brazos al volante (eje X local de cada hueso).
-  // Upper arm: rota desde "colgado" (~90° hacia adelante) hasta alcanzar el volante.
-  // Forearm: ligera flexión de codo para que la mano quede en posición de conducción.
-  const UPPER_ARM_ROTX = -0.55; // ~31° hacia adelante desde la vertical
-  const FOREARM_ROTX = -0.85; // ~49° de flexión, mano hacia adelante y ligeramente abajo
-
-  characterRoot.traverse((object) => {
-    if (!(object instanceof THREE.Bone)) return;
-    const name = object.name as string;
-    if (!ARM_BONE_NAMES.includes(name as ArmBoneName)) return;
-
-    // Los huesos del esqueleto ya están en su espacio local; ajustar rotación X directamente.
-    // `rotation` es un Euler en el orden de los huesos del GLB (usualmente XYZ); manteniendo Y y Z
-    // preservamos la orientación lateral del brazo (izquierdo vs derecho).
-    const current = object.rotation.clone();
-    if (name === 'LeftArm' || name === 'RightArm') {
-      object.rotation.x = UPPER_ARM_ROTX;
-    } else {
-      object.rotation.x = FOREARM_ROTX;
-    }
-    // Conservar componentes Y y Z originales para no perder la orientación lateral.
-    object.rotation.y = current.y;
-    object.rotation.z = current.z;
-  });
+function resolveDriverKind(playerDriver: PlayerDriverOption): DriverKind {
+  if (playerDriver === false) return 'driver';
+  if (playerDriver === true) return 'madrileno';
+  return playerDriver;
 }
 
 function addDriver(
   body: THREE.Group,
-  width: number,
-  bodyTop: number,
-  cabinHeight: number,
-  cabinZ: number,
-  motorcycle: boolean,
+  definition: VehicleDefinition,
   driverConfig: DriverConfig = {},
-  playerDriver = false,
+  playerDriver: PlayerDriverOption = false,
 ): VehicleDriver {
-  const cfg = driverConfig;
-  const seatHeight = motorcycle ? 0.92 : bodyTop * 0.73;
-  const headroom = Math.max(0.55, bodyTop * 0.27 + cabinHeight - 0.02);
-  const scaleMin = cfg.scaleMin ?? 0.38;
-  const scaleMax = cfg.scaleMax ?? 0.58;
-  const scale = motorcycle ? 0.5 : THREE.MathUtils.clamp(headroom / 1.9, scaleMin, scaleMax);
-  const hipHeight = playerDriver ? ADVENTURER_HIP_HEIGHT : (cfg.hipHeight ?? HIPS_HEIGHT);
-  // La escala base está pensada para el modelo del reparto (cadera a 1,14 en 4,867 unidades).
-  // El aventurero riggeado está en metros y tiene `Hips` a 0,922: se escala para que el asiento
-  // quede a la misma altura y el personaje no salga media cabeza más bajo.
-  const modelScaleFactor = playerDriver ? HIPS_HEIGHT / ADVENTURER_HIP_HEIGHT : 1;
-  const characterScale = (cfg.characterScale ?? scale) * modelScaleFactor;
-  const seatOffset = hipHeight * characterScale;
-
+  const kind = resolveDriverKind(playerDriver);
+  const metrics = getSeatedMetrics(kind);
   const root = new THREE.Group();
   root.name = 'driver';
-  root.position.set(motorcycle ? 0 : -width * 0.17, seatHeight - seatOffset, cabinZ);
   root.visible = false;
   body.add(root);
 
   // `onReady` lo llama `VehicleEntity` para volver a aplicar la visibilidad cuando el personaje
   // termina de cargar: si el jugador ya estaba conduciendo, el conductor debe aparecer solo.
-  const driver: VehicleDriver = { root, character: null, hipHeight, onReady: null };
-  void loadCharacterAssets()
-    .then((assets) => {
-      if (!root.parent) return; // el coche se desmontó mientras cargaba
-      const variant = playerDriver
-        ? CHARACTER_VARIANTS.player
-        : (CHARACTER_VARIANTS[cfg.variantId ?? 'driver'] ?? CHARACTER_VARIANTS.driver);
-      const character = createCharacter(variant, assets);
-      character.root.scale.setScalar(characterScale);
-      character.play(resolvePoseClip(cfg.poseClip));
-      root.add(character.root);
-      // El clip `sit` del aventurero ya dobla piernas y baja los brazos sobre su propio rig;
-      // el reparto necesita el ajuste de huesos Mixamo para acercar las manos al volante.
-      if (!playerDriver) adjustDriverArms(character.root);
-      driver.character = character;
-      // No se toca `root.visible`: lo gobierna `applyPerspectiveVisibility` según haya conductor
-      // al volante. Poniéndolo a `true` aquí, los coches aparcados y vacíos mostraban un muñeco
-      // sentado en el asiento.
-      driver.onReady?.();
-    })
-    .catch(() => {
-      // Sin modelo, el coche se conduce sin conductor visible.
-    });
+  const driver: VehicleDriver = {
+    root,
+    character: null,
+    kind,
+    baseScale: 1,
+    metrics,
+    onReady: null,
+  };
+  applyDriverPlacement(driver, definition);
+
+  const attach = (character: CharacterModel, restScene?: THREE.Group): void => {
+    if (!root.parent) {
+      character.dispose();
+      return;
+    }
+    driver.baseScale = character.root.scale.y || 1;
+    const poseClip = resolvePoseClip(driverConfig.poseClip);
+    if (
+      definition.bodyStyle === 'motorcycle' &&
+      kind !== 'driver' &&
+      restScene &&
+      poseClip === 'sit'
+    ) {
+      const motoClip = buildWorldPoseClip(
+        'sit',
+        1,
+        [0, 1],
+        [MOTO_SIT_POSE, MOTO_SIT_POSE],
+        restScene,
+      );
+      const motoAction = character.mixer.clipAction(motoClip);
+      motoAction.enabled = true;
+      character.actions.sit = motoAction;
+    }
+    character.play(poseClip, 0);
+    character.update(0);
+    root.add(character.root);
+    // El clip `sit` de protagonistas y reparto (`animations.glb`) ya adelanta los brazos hacia el
+    // volante; sobreescribir `rotation.x` en espacio local invertía los hombros en pose T/Y.
+    driver.character = character;
+    applyDriverPlacement(driver, definition);
+    driver.onReady?.();
+  };
+
+  if (kind === 'driver') {
+    void loadCharacterAssets()
+      .then((assets) => {
+        const variant =
+          CHARACTER_VARIANTS[driverConfig.variantId ?? 'driver'] ?? CHARACTER_VARIANTS.driver;
+        attach(createCharacter(variant, assets));
+      })
+      .catch(() => {
+        // Sin modelo, el coche se conduce sin conductor visible.
+      });
+  } else {
+    void loadProtagonistAssets(kind)
+      .then((assets) => {
+        attach(createProtagonistModel(kind, assets), assets.scene);
+      })
+      .catch(() => {
+        // Sin modelo, el coche se conduce sin conductor visible.
+      });
+  }
   return driver;
 }
 
@@ -437,7 +505,7 @@ function addShadow(group: THREE.Group, width: number, length: number): void {
 function buildMotorcycle(
   definition: VehicleDefinition,
   withDriver: boolean,
-  playerDriver: boolean,
+  playerDriver: PlayerDriverOption,
 ): VehicleAssembly {
   const group = new THREE.Group();
   const body = new THREE.Group();
@@ -517,16 +585,14 @@ function buildMotorcycle(
   for (const wheel of wheels) bakeVehicleMeshes(wheel.spinner);
   // El conductor se cuelga **después** de hornear: si entrara antes, el horneado recorrería su
   // ancla y la daría por malla de carrocería.
-  const driver = withDriver
-    ? addDriver(body, definition.width, 0.82, 0.3, 0, true, definition.driver, playerDriver)
-    : null;
+  const driver = withDriver ? addDriver(body, definition, definition.driver, playerDriver) : null;
   return { group, body, wheels, driver };
 }
 
 function buildDetailed(
   definition: VehicleDefinition,
   withDriver: boolean,
-  playerDriver: boolean,
+  playerDriver: PlayerDriverOption,
 ): VehicleAssembly {
   if (definition.bodyStyle === 'motorcycle')
     return buildMotorcycle(definition, withDriver, playerDriver);
@@ -815,9 +881,7 @@ function buildDetailed(
   // La carrocería se hornea, salvo las superficies que `setPaint` puede repintar en caliente.
   bakeVehicleMeshes(body, { preserve: [paint, trimPaint] });
   for (const wheel of wheels) bakeVehicleMeshes(wheel.spinner);
-  const driver = withDriver
-    ? addDriver(body, width, bodyTop, cabinHeight, cabinZ, false, definition.driver, playerDriver)
-    : null;
+  const driver = withDriver ? addDriver(body, definition, definition.driver, playerDriver) : null;
   return { group, body, wheels, driver };
 }
 
@@ -1013,13 +1077,14 @@ function createCockpit(
 export function buildVehicle(
   definition: VehicleDefinition,
   withDriver = true,
-  playerDriver = false,
+  playerDriver: PlayerDriverOption = false,
 ): BuiltVehicle {
   const detailed = buildDetailed(definition, withDriver, playerDriver);
   const lod = new THREE.LOD();
   lod.addLevel(detailed.group, 0);
   lod.addLevel(buildLowPoly(definition), 48);
   const { cockpit, eye } = createCockpit(definition, withDriver);
+  if (definition.driver?.seatX !== undefined) eye.x = definition.driver.seatX;
   const wrapper = new THREE.Group();
   wrapper.add(lod, cockpit);
   return { ...detailed, group: wrapper, visual: lod, cockpit, eye };

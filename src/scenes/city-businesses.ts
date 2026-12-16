@@ -96,7 +96,7 @@ function frontBox(
   box(parent, size, spec.color, [p.x, spec.y, p.z]);
 }
 
-/** Rótulo suelto en un punto, mirando hacia `yaw`. */
+/** Rótulo exento de doble cara: se lee al derecho desde ambos lados, nunca espejado. */
 function planeAt(
   parent: THREE.Object3D,
   spec: {
@@ -111,16 +111,29 @@ function planeAt(
     bg: string;
   },
 ): void {
-  const plane = new THREE.Mesh(
-    new THREE.PlaneGeometry(spec.width, spec.height),
-    new THREE.MeshBasicMaterial({
-      map: makeSignTexture(spec.text, spec.fg, spec.bg),
-      side: THREE.DoubleSide,
-    }),
+  const holder = new THREE.Group();
+  holder.position.set(spec.x, spec.y, spec.z);
+  holder.rotation.y = spec.yaw;
+  const backing = new THREE.Mesh(
+    new THREE.BoxGeometry(spec.width + 0.08, spec.height + 0.08, 0.08),
+    material(0x2f3130),
   );
-  plane.position.set(spec.x, spec.y, spec.z);
-  plane.rotation.y = spec.yaw;
-  parent.add(plane);
+  backing.castShadow = true;
+  backing.receiveShadow = true;
+  holder.add(backing);
+
+  const faceMaterial = new THREE.MeshBasicMaterial({
+    map: makeSignTexture(spec.text, spec.fg, spec.bg),
+    side: THREE.FrontSide,
+  });
+  const front = new THREE.Mesh(new THREE.PlaneGeometry(spec.width, spec.height), faceMaterial);
+  front.position.z = 0.045;
+  holder.add(front);
+  const back = new THREE.Mesh(new THREE.PlaneGeometry(spec.width, spec.height), faceMaterial);
+  back.position.z = -0.045;
+  back.rotation.y = Math.PI;
+  holder.add(back);
+  parent.add(holder);
 }
 
 function sign(
@@ -143,7 +156,7 @@ function sign(
     new THREE.PlaneGeometry(spec.width, spec.height),
     new THREE.MeshBasicMaterial({
       map: makeSignTexture(spec.text, spec.fg, spec.bg),
-      side: THREE.DoubleSide,
+      side: THREE.FrontSide,
     }),
   );
   plane.position.set(p.x, spec.y, p.z);
@@ -490,15 +503,20 @@ function buildYard(
   };
   const gate = { z0: YARD_BLOCK.z - 3, z1: YARD_BLOCK.z + 3 };
   const fenceColor = 0x6d6a63;
+  // Solera de tierra/grava compactada para que la chatarra no repose sobre césped.
+  const pad = box(parent, [20.4, 0.04, 20.4], 0x5c574d, [YARD_BLOCK.x, 0.02, YARD_BLOCK.z]);
+  pad.castShadow = false;
   const segment = (ax: number, az: number, bx: number, bz: number): void => {
     const length = Math.hypot(bx - ax, bz - az);
     const cx = (ax + bx) / 2;
     const cz = (az + bz) / 2;
     const yaw = Math.atan2(bz - az, bx - ax);
-    const rail = new THREE.Mesh(new THREE.BoxGeometry(length, 0.08, 0.08), material(fenceColor));
-    rail.position.set(cx, 1.2, cz);
-    rail.rotation.y = -yaw;
-    parent.add(rail);
+    for (const railY of [0.62, 1.24]) {
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(length, 0.08, 0.08), material(fenceColor));
+      rail.position.set(cx, railY, cz);
+      rail.rotation.y = -yaw;
+      parent.add(rail);
+    }
     for (let step = 0; step <= length; step += 2) {
       const t = length === 0 ? 0 : step / length;
       box(parent, [0.12, 1.5, 0.12], fenceColor, [ax + (bx - ax) * t, 0.75, az + (bz - az) * t]);
@@ -517,47 +535,79 @@ function buildYard(
   segment(bounds.x1, bounds.z1, bounds.x1, bounds.z0);
   segment(bounds.x1, bounds.z0, bounds.x0, bounds.z0);
 
-  // Coches donantes y montones de chatarra, siempre dentro del recinto.
+  // Coches donantes y montones de chatarra con proporciones reales y ruedas apoyadas en el suelo.
   const { x: cx, z: cz } = YARD_BLOCK;
   const cars: Array<{ x: number; z: number; color: number; yaw: number }> = [
-    { x: cx + -5.5, z: cz + -6, color: 0x798274, yaw: 0 },
-    { x: cx + -0.5, z: cz + -6, color: 0x9e7659, yaw: 0 },
-    { x: cx + 4.5, z: cz + -6, color: 0x57717a, yaw: 0 },
-    { x: cx + -5, z: cz + 5.5, color: 0x8d6b63, yaw: 0 },
-    { x: cx + 0.5, z: cz + 5.5, color: 0x6a7b5e, yaw: 0 },
+    { x: cx - 5.5, z: cz - 6, color: 0x626b5d, yaw: 0.08 },
+    { x: cx - 1.2, z: cz - 6.1, color: 0x805c44, yaw: -0.1 },
+    { x: cx + 3.4, z: cz - 5.8, color: 0x455b63, yaw: 0.05 },
+    { x: cx - 5.1, z: cz + 5.6, color: 0x73544d, yaw: -0.07 },
+    { x: cx - 0.4, z: cz + 5.4, color: 0x55644b, yaw: 0.12 },
   ];
+  const wheelGeo = new THREE.CylinderGeometry(0.28, 0.28, 0.2, 10);
+  wheelGeo.rotateZ(Math.PI / 2);
   for (const car of cars) {
     const group = new THREE.Group();
-    box(group, [3.3, 0.6, 5.0], car.color, [0, 0.55, 0]);
-    box(group, [2.6, 0.45, 2.3], 0x37363d, [0, 1.05, -0.2]);
-    group.position.set(car.x, 0, car.z);
+    // Carrocería baja, capó y cabina con parabrisas oscuro.
+    box(group, [1.85, 0.48, 4.1], car.color, [0, 0.48, 0]);
+    box(group, [1.62, 0.44, 1.9], car.color, [0, 0.92, -0.18]);
+    box(group, [1.64, 0.28, 1.68], 0x26292e, [0, 0.93, -0.18]);
+    box(group, [1.9, 0.14, 0.18], 0x3b3d3e, [0, 0.34, 2.04]);
+    box(group, [1.9, 0.14, 0.18], 0x3b3d3e, [0, 0.34, -2.04]);
+    for (const wx of [-0.88, 0.88]) {
+      for (const wz of [-1.25, 1.25]) {
+        const wheel = new THREE.Mesh(wheelGeo, material(0x1f2022));
+        wheel.position.set(wx, 0.28, wz);
+        wheel.castShadow = true;
+        group.add(wheel);
+      }
+    }
+    group.position.set(car.x, 0.04, car.z);
     group.rotation.y = car.yaw;
     parent.add(group);
-    build.solids.push({ x: car.x, z: car.z, width: 3.3, depth: 5.0 });
+    build.solids.push({ x: car.x, z: car.z, width: 2.1, depth: 4.3 });
   }
+  const scrapColors = [0x615b52, 0x735647, 0x4c5457, 0x6b675b];
   for (let index = 0; index < 4; index += 1) {
-    box(parent, [1.6, 1.1, 1.6], 0x777166, [
-      cx + 2 + (index % 2) * 1.8,
-      0.55,
-      cz + 1 + Math.floor(index / 2) * 1.8,
-    ]);
+    const h = 0.65 + (index % 3) * 0.28;
+    const sx = cx + 2.4 + (index % 2) * 1.95;
+    const sz = cz + 0.6 + Math.floor(index / 2) * 1.85;
+    box(parent, [1.55, h, 1.25], scrapColors[index], [sx, h / 2 + 0.04, sz], index * 0.22);
+    if (index % 2 === 0) {
+      box(
+        parent,
+        [1.05, 0.42, 0.9],
+        scrapColors[(index + 1) % 4],
+        [sx + 0.08, h + 0.25, sz],
+        -0.35,
+      );
+    }
   }
-  // Cobertizo de chatarra en la esquina norte del recinto.
+  // Cobertizo de chatarra en la esquina norte del recinto, con puerta metálica.
   build.records.push({ x: cx + 6, z: cz + 7, width: 6, depth: 4, height: 3.6, color: 0x6d6a63 });
   box(parent, [6, 3.6, 4], 0x6d6a63, [cx + 6, 1.8, cz + 7]);
-  box(parent, [6.2, 0.2, 4.2], 0x4b494b, [cx + 6, 3.7, cz + 7]);
+  box(parent, [6.2, 0.22, 4.2], 0x4b494b, [cx + 6, 3.7, cz + 7]);
+  box(parent, [0.1, 2.35, 2.2], 0x3b3e40, [cx + 2.98, 1.18, cz + 7]);
 
-  // Rótulo sobre la puerta (en el lateral oeste, mirando a la calle).
+  // Pórtico metálico de acceso sosteniendo el rótulo (nunca flotando) y legible por ambas caras.
+  for (const gz of [gate.z0, gate.z1]) {
+    box(parent, [0.18, 3.15, 0.18], 0x3f4345, [bounds.x0 - 0.06, 1.58, gz]);
+  }
+  box(parent, [0.14, 0.14, gate.z1 - gate.z0 + 0.18], 0x3f4345, [
+    bounds.x0 - 0.06,
+    3.12,
+    YARD_BLOCK.z,
+  ]);
   planeAt(parent, {
     x: bounds.x0 - 0.06,
-    y: 2.6,
+    y: 2.62,
     z: YARD_BLOCK.z,
     yaw: -Math.PI / 2,
-    width: 6,
-    height: 0.9,
+    width: 5.8,
+    height: 0.88,
     text: definition.name,
     fg: '#f0d29b',
-    bg: '#4e5d59',
+    bg: '#3f504c',
   });
 }
 

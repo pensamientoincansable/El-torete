@@ -77,6 +77,7 @@ export function instantiateVehicleModel(
   const paintable: THREE.MeshStandardMaterial[] = [];
   model.traverse((child) => {
     if (!(child instanceof THREE.Mesh)) return;
+    child.userData.sharedGeometry = true;
     const source = Array.isArray(child.material) ? child.material : [child.material];
     const copies = source.map((material) => {
       const copy = material.clone();

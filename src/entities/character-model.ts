@@ -33,12 +33,20 @@ import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 import characterUrl from '../assets/personajes/optimized/character.glb?url';
 import animationsUrl from '../assets/personajes/optimized/animations.glb?url';
 import colorUrl from '../assets/personajes/optimized/color.webp?url';
+import { DEFAULT_CHARACTER, type PlayableCharacter } from '../core/types';
 import {
   createAdventurerModel,
   disposeAdventurerAssets,
   loadAdventurerAssets,
   type AdventurerAssets,
 } from './adventurer-model';
+import {
+  createMadrilenaModel,
+  disposeMadrilenaAssets,
+  loadMadrilenaAssets,
+  MADRILENA_GAME_HEIGHT,
+  type MadrilenaAssets,
+} from './madrilena-model';
 
 /** Altura real del personaje en el juego. */
 export const CHARACTER_HEIGHT = 1.74;
@@ -76,6 +84,11 @@ export const CHARACTER_VARIANTS: Record<string, CharacterVariant> = {
     palette: { head: 0xffffff, torso: 0xffffff, legs: 0xffffff },
     height: CHARACTER_HEIGHT,
   },
+  madrilena: {
+    id: 'madrilena',
+    palette: { head: 0xffffff, torso: 0xffffff, legs: 0xffffff },
+    height: MADRILENA_GAME_HEIGHT,
+  },
   neighbor: {
     id: 'neighbor',
     palette: { head: 0xffd9b3, torso: 0xc4553d, legs: 0x3f3a35 },
@@ -103,13 +116,75 @@ interface CharacterAssets {
   adventurer: AdventurerAssets;
 }
 
+export type ProtagonistAssets = AdventurerAssets | MadrilenaAssets;
+
+/** Alturas medidas en metros de la pose `sit` a escala 1 del personaje (para apoyar en el cojín). */
+export interface SeatedMetrics {
+  /** Base de la pelvis/muslos (punto que apoya sobre el asiento). */
+  pelvisY: number;
+  /** Coronilla de la cabeza en la pose `sit`. */
+  crownY: number;
+  /** Altura de la vista en primera persona sentado, medida desde la base del cojín. */
+  eyeAboveSeat: number;
+}
+
+/** Devuelve la altura total en el juego (metros) para un protagonista. */
+export function getProtagonistHeight(character: PlayableCharacter): number {
+  return character === 'madrilena' ? MADRILENA_GAME_HEIGHT : CHARACTER_HEIGHT;
+}
+
+/**
+ * Métricas medidas sobre la malla skinned en la pose `sit` (a altura real del juego):
+ * garantizan apoyar las caderas justo sobre el cojín y evitar sobresalir del techo.
+ */
+export function getSeatedMetrics(kind: PlayableCharacter | 'driver'): SeatedMetrics {
+  if (kind === 'madrilena') {
+    return { pelvisY: 0.704, crownY: 1.577, eyeAboveSeat: 0.74 };
+  }
+  if (kind === 'madrileno') {
+    return { pelvisY: 0.633, crownY: 1.626, eyeAboveSeat: 0.82 };
+  }
+  // Reparto del tráfico/policía (malla `character.glb`, escalada a 1,74 m): cabeza estilizada alta.
+  return { pelvisY: 0.545, crownY: 1.737, eyeAboveSeat: 0.88 };
+}
+
 let assets: Promise<CharacterAssets> | null = null;
+const protagonistCache: Partial<Record<PlayableCharacter, Promise<ProtagonistAssets>>> = {};
 /** Referencias vivas: mientras haya un mundo montado, los assets **no** se liberan. */
 let assetsInUse = 0;
 
 /**
- * Carga (una sola vez) ambos modelos, las animaciones y la textura. Las cuatro peticiones van en
- * paralelo; las instancias comparten las mallas, la textura y los clips, que son inmutables.
+ * Carga bajo demanda (y cachea por sesión) el GLB del protagonista elegido (`madrileño` o
+ * `madrileña`). Solo se descarga el personaje de la partida activa.
+ */
+export function loadProtagonistAssets(
+  character: PlayableCharacter = DEFAULT_CHARACTER,
+): Promise<ProtagonistAssets> {
+  const cached = protagonistCache[character];
+  if (cached) return cached;
+  const pending = character === 'madrilena' ? loadMadrilenaAssets() : loadAdventurerAssets();
+  protagonistCache[character] = pending;
+  pending.catch(() => {
+    if (protagonistCache[character] === pending) delete protagonistCache[character];
+  });
+  return pending;
+}
+
+/** Crea una instancia con esqueleto propio del protagonista elegido a su altura real. */
+export function createProtagonistModel(
+  character: PlayableCharacter,
+  loaded: ProtagonistAssets,
+  height = getProtagonistHeight(character),
+): CharacterModel {
+  if (character === 'madrilena') {
+    return createMadrilenaModel(loaded as MadrilenaAssets, height);
+  }
+  return createAdventurerModel(loaded as AdventurerAssets, height);
+}
+
+/**
+ * Carga (una sola vez) los modelos del reparto, las animaciones y la textura. Las peticiones van
+ * en paralelo; las instancias comparten las mallas, la textura y los clips, que son inmutables.
  */
 export function loadCharacterAssets(): Promise<CharacterAssets> {
   if (assets) return assets;
@@ -119,7 +194,7 @@ export function loadCharacterAssets(): Promise<CharacterAssets> {
       loader.loadAsync(characterUrl),
       loader.loadAsync(animationsUrl),
       new THREE.TextureLoader().loadAsync(colorUrl),
-      loadAdventurerAssets(),
+      loadProtagonistAssets('madrileno'),
     ]);
     texture.colorSpace = THREE.SRGBColorSpace;
     texture.flipY = false;
@@ -169,20 +244,31 @@ export function characterAssetsInUse(): number {
 /** Suelta la referencia de un mundo; los assets se liberan cuando no queda ninguno. */
 export function releaseCharacterAssets(): void {
   assetsInUse = Math.max(0, assetsInUse - 1);
-  if (assetsInUse > 0 || !assets) return;
+  if (assetsInUse > 0) return;
   const current = assets;
   assets = null;
-  // `.catch` explícito: si la carga falló (o aún no había terminado y falla), no hay nada que
-  // liberar y no debe quedar un rechazo sin manejar.
-  void current
-    .then((loaded) => {
-      loaded.scene.traverse((object) => {
-        if (object instanceof THREE.Mesh) object.geometry.dispose();
-      });
-      loaded.texture.dispose();
-      disposeAdventurerAssets(loaded.adventurer);
-    })
-    .catch(() => undefined);
+  if (current) {
+    // `.catch` explícito: si la carga falló (o aún no había terminado y falla), no hay nada que
+    // liberar y no debe quedar un rechazo sin manejar.
+    void current
+      .then((loaded) => {
+        loaded.scene.traverse((object) => {
+          if (object instanceof THREE.Mesh) object.geometry.dispose();
+        });
+        loaded.texture.dispose();
+      })
+      .catch(() => undefined);
+  }
+  const madrileno = protagonistCache.madrileno;
+  delete protagonistCache.madrileno;
+  if (madrileno) {
+    void madrileno.then((loaded) => disposeAdventurerAssets(loaded)).catch(() => undefined);
+  }
+  const madrilena = protagonistCache.madrilena;
+  delete protagonistCache.madrilena;
+  if (madrilena) {
+    void madrilena.then((loaded) => disposeMadrilenaAssets(loaded)).catch(() => undefined);
+  }
 }
 
 export interface CharacterModel {

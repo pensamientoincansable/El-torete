@@ -35,7 +35,8 @@ export const MADRID_JUNCTIONS: readonly StreetJunction[] = [
   { id: 'sol', x: 0, z: 0, place: 'Puerta del Sol' },
   { id: 'plaza-mayor', x: -27, z: -20, place: 'Plaza Mayor' },
   { id: 'atocha-north', x: 16, z: -24 },
-  { id: 'atocha-south', x: 36, z: -62, place: 'Atocha', signal: true },
+  // Fondo de saco: sin semáforo ni paso de cebra en la glorieta de giro final.
+  { id: 'atocha-south', x: 36, z: -62, place: 'Atocha' },
   { id: 'latin-west', x: -47, z: -38 },
   { id: 'segovia', x: -67, z: -22 },
   { id: 'lavapies-north', x: -12, z: -42 },

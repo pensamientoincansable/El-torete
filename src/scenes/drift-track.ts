@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { isMadridRoad } from '../data/madrid-street-plan';
 
 /**
  * Circuito de derrape: sale de la rotonda del noreste (72, -72) y vuelve a entrar
@@ -174,6 +175,7 @@ export function buildEastFence(edgeX: number): THREE.Group {
   const gaps = [DRIFT_TRACK_START.z, DRIFT_TRACK_END.z];
   for (let z = -110; z <= 110; z += 4) {
     if (gaps.some((gap) => Math.abs(gap - z) < HALF_WIDTH + 1)) continue;
+    if (isMadridRoad(edgeX, z, 0.8)) continue;
     const post = new THREE.Mesh(geometry, material);
     post.position.set(edgeX, 0.24, z);
     post.castShadow = true;

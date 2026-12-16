@@ -251,12 +251,12 @@ export function makeSidewalkTexture(quality: TextureQuality): THREE.CanvasTextur
 
 export function makeWaterTexture(): THREE.CanvasTexture {
   const texture = canvasTexture(128, 128, (context, width, height) => {
-    context.fillStyle = '#347d88';
+    context.fillStyle = '#48aec2';
     context.fillRect(0, 0, width, height);
     for (let row = 0; row < 18; row += 1) {
       const y = row * 8 + 3;
-      context.strokeStyle = `rgba(190,225,218,${0.12 + (row % 3) * 0.05})`;
-      context.lineWidth = 1.5;
+      context.strokeStyle = `rgba(220,248,250,${0.22 + (row % 3) * 0.08})`;
+      context.lineWidth = 1.6;
       context.beginPath();
       context.moveTo(0, y);
       for (let x = 0; x <= width; x += 12) context.lineTo(x, y + Math.sin(x * 0.09 + row) * 2);
@@ -270,10 +270,66 @@ export function makeWaterTexture(): THREE.CanvasTexture {
 
 export function makeStoneTexture(): THREE.CanvasTexture {
   const texture = canvasTexture(128, 128, (context, width, height) => {
-    context.fillStyle = '#8b887e';
+    context.fillStyle = '#c4bfb4';
     context.fillRect(0, 0, width, height);
   });
-  overlayTexture(texture, stoneTextureUrl, 0.58);
+  overlayTexture(texture, stoneTextureUrl, 0.36);
+  return texture;
+}
+
+/** Caja de madera con listones, marco perimetral y refuerzo diagonal para el objeto interactivo. */
+export function makeCrateTexture(): THREE.CanvasTexture {
+  const texture = canvasTexture(256, 256, (context, width, height) => {
+    context.fillStyle = '#a87542';
+    context.fillRect(0, 0, width, height);
+    // Listones horizontales con ligera variación de tono y juntas oscuras.
+    const slats = 5;
+    const slatH = height / slats;
+    for (let i = 0; i < slats; i += 1) {
+      context.fillStyle = i % 2 === 0 ? 'rgba(255,220,175,0.08)' : 'rgba(55,30,10,0.08)';
+      context.fillRect(0, i * slatH, width, slatH);
+      context.fillStyle = 'rgba(42,24,10,0.55)';
+      context.fillRect(0, i * slatH, width, 3);
+    }
+    // Refuerzo diagonal central.
+    context.save();
+    context.strokeStyle = '#926133';
+    context.lineWidth = 24;
+    context.beginPath();
+    context.moveTo(26, height - 26);
+    context.lineTo(width - 26, 26);
+    context.stroke();
+    context.strokeStyle = 'rgba(42,24,10,0.5)';
+    context.lineWidth = 2;
+    context.beginPath();
+    context.moveTo(18, height - 34);
+    context.lineTo(width - 34, 18);
+    context.moveTo(34, height - 18);
+    context.lineTo(width - 18, 34);
+    context.stroke();
+    context.restore();
+    // Marco exterior de madera.
+    const border = 24;
+    context.fillStyle = '#8b5b2e';
+    context.fillRect(0, 0, width, border);
+    context.fillRect(0, height - border, width, border);
+    context.fillRect(0, 0, border, height);
+    context.fillRect(width - border, 0, border, height);
+    context.strokeStyle = 'rgba(38,22,10,0.65)';
+    context.lineWidth = 3;
+    context.strokeRect(border, border, width - border * 2, height - border * 2);
+    context.strokeRect(1.5, 1.5, width - 3, height - 3);
+    // Clavos en las esquinas.
+    context.fillStyle = '#36322e';
+    for (const cx of [12, width - 12]) {
+      for (const cy of [12, height - 12]) {
+        context.beginPath();
+        context.arc(cx, cy, 3.2, 0, Math.PI * 2);
+        context.fill();
+      }
+    }
+  });
+  texture.wrapS = texture.wrapT = THREE.ClampToEdgeWrapping;
   return texture;
 }
 
@@ -384,8 +440,8 @@ export function makeTileSidewalkTexture(quality: TextureQuality): THREE.CanvasTe
     for (let index = 0; index < 3; index += 1) {
       context.fillStyle = `rgba(150,140,120,${0.04 + random() * 0.06})`;
       context.fillRect(
-        Math.floor(random() * tiles) / tiles * width,
-        Math.floor(random() * tiles) / tiles * height,
+        (Math.floor(random() * tiles) / tiles) * width,
+        (Math.floor(random() * tiles) / tiles) * height,
         width / tiles,
         height / tiles,
       );

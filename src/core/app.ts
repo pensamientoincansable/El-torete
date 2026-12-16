@@ -4,8 +4,21 @@ import { ErrorBoundary } from './error-boundary';
 import type { GameScene } from '../scenes/game-scene';
 import { detectDeviceProfile, settingsForPreset } from './quality';
 import { enterLandscapeFullscreen, exitFullscreen, isFullscreenActive } from './fullscreen';
-import type { DeviceProfile, GameSave, GraphicsSettings, KeyBindings, Locale } from './types';
-import { saveManager, SaveStorageError } from './save';
+import type {
+  DeviceProfile,
+  GameSave,
+  GraphicsSettings,
+  KeyBindings,
+  Locale,
+  PlayableCharacter,
+} from './types';
+import {
+  characterSlotRange,
+  normalizeCharacter,
+  saveManager,
+  SaveStorageError,
+  SLOT_COUNT,
+} from './save';
 import { logger } from './logger';
 
 const LANGUAGE_KEY = 'bb85.language';
@@ -161,29 +174,51 @@ export class GameApp {
     const route = ++this.routeVersion;
     this.store.setState({ activeScene: 'menu' });
     this.overlayRoot.innerHTML = '';
-    const quick = await saveManager.readQuick();
+    const [quick, madrilenoSlots, madrilenaSlots] = await Promise.all([
+      saveManager.readQuick(),
+      saveManager.listCharacterSlots('madrileno'),
+      saveManager.listCharacterSlots('madrilena'),
+    ]);
+    const slotCounts: Record<PlayableCharacter, number> = {
+      madrileno: madrilenoSlots.filter((entry) => entry.save !== null).length,
+      madrilena: madrilenaSlots.filter((entry) => entry.save !== null).length,
+    };
     const { mountMenuScene } = await import('../scenes/menu-scene');
     if (route !== this.routeVersion) return;
-    mountMenuScene(this.sceneRoot, this.i18n, Boolean(quick), {
-      onStart: () => void this.continueGame(),
-      onNewGame: () => void this.startGame(createNewSave(1)),
-      onSlots: () => void this.showSlots('menu'),
-      onSettings: () => void this.showSettings('menu'),
-      onCredits: () => undefined,
-    });
+    mountMenuScene(
+      this.sceneRoot,
+      this.i18n,
+      Boolean(quick),
+      {
+        onStart: () => void this.continueGame(),
+        onNewGame: (character) => void this.startNewGame(character),
+        onSlots: () => void this.showSlots('menu'),
+        onSettings: () => void this.showSettings('menu'),
+        onCredits: () => undefined,
+      },
+      slotCounts,
+    );
+  }
+
+  async startNewGame(character: PlayableCharacter): Promise<void> {
+    const slot = await saveManager.findFirstFreeSlot(character);
+    await this.startGame(createNewSave(slot, character), { persistSlot: true });
   }
 
   async continueGame(): Promise<void> {
     const quick = await saveManager.readQuick();
-    await this.startGame(quick ?? createNewSave(1));
+    if (quick) await this.startGame(quick, { persistSlot: false });
+    else await this.startNewGame('madrileno');
   }
 
-  async startGame(save: GameSave): Promise<void> {
+  async startGame(save: GameSave, options: { persistSlot?: boolean } = {}): Promise<void> {
+    const persistSlot = options.persistSlot ?? true;
     this.disposeCurrentGame();
     this.disposeSettings();
     const route = ++this.routeVersion;
     const normalized = JSON.parse(JSON.stringify(save)) as GameSave;
-    normalized.slot = Math.min(10, Math.max(1, normalized.slot || 1));
+    normalized.character = normalizeCharacter(normalized.character);
+    normalized.slot = Math.min(SLOT_COUNT, Math.max(1, normalized.slot || 1));
     this.store.setState({ activeScene: 'game', activeSave: normalized });
     this.sceneRoot.innerHTML = '';
     this.overlayRoot.innerHTML = '';
@@ -199,15 +234,20 @@ export class GameApp {
       {
         onSettings: (snapshot) => void this.showSettings('game', snapshot),
         onSlots: (snapshot) => void this.showSlots('game', snapshot),
+        onLoadSave: (loaded) => {
+          this.returnSave = null;
+          void this.startGame(loaded, { persistSlot: false });
+        },
         onMenu: (snapshot) => {
           this.store.setState({ activeSave: snapshot });
           void this.showMenu();
         },
       },
     );
-    void saveManager
-      .saveSlot(normalized, normalized.slot)
-      .catch(() => this.showNotice(this.i18n.t('toast.saveFailed')));
+    const persist = persistSlot
+      ? saveManager.saveSlot(normalized, normalized.slot)
+      : saveManager.saveQuick(normalized);
+    void persist.catch(() => this.showNotice(this.i18n.t('toast.saveFailed')));
   }
 
   async showSettings(returnTo: 'menu' | 'game', saveOverride?: GameSave): Promise<void> {
@@ -280,15 +320,19 @@ export class GameApp {
     const currentSave = this.slotsReturn === 'game' ? this.returnSave : null;
     mountSlotsScene(this.sceneRoot, this.i18n, slots, quick, currentSave, {
       onBack: () => this.leaveSlots(),
-      onChooseSlot: (slot, loaded) => {
-        const save = loaded ?? createNewSave(slot);
+      onChooseSlot: (slot, loaded, character) => {
+        const isNew = !loaded;
+        const save = loaded ?? createNewSave(slot, character);
         save.slot = slot;
         this.returnSave = null;
-        void this.startGame(save);
+        void this.startGame(save, { persistSlot: isNew });
       },
       onSaveSlot: (slot) => {
         if (!this.returnSave) return;
-        const save = { ...this.returnSave, slot };
+        const character = normalizeCharacter(this.returnSave.character);
+        const { start, end } = characterSlotRange(character);
+        if (slot < start || slot > end) return;
+        const save: GameSave = { ...this.returnSave, slot, character };
         void saveManager
           .saveSlot(save, slot)
           .then(() => {
@@ -301,7 +345,7 @@ export class GameApp {
         void saveManager.readQuick().then((save) => {
           if (save) {
             this.returnSave = null;
-            void this.startGame(save);
+            void this.startGame(save, { persistSlot: false });
           }
         });
       },
@@ -336,7 +380,7 @@ export class GameApp {
     if (this.slotsReturn === 'game' && this.returnSave) {
       const save = this.returnSave;
       this.returnSave = null;
-      await this.startGame(save);
+      await this.startGame(save, { persistSlot: false });
     } else {
       await this.showMenu();
     }

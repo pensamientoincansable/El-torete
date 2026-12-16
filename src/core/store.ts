@@ -1,4 +1,11 @@
-import type { GameSave, GraphicsSettings, KeyBindings, Locale } from './types';
+import {
+  DEFAULT_CHARACTER,
+  type GameSave,
+  type GraphicsSettings,
+  type KeyBindings,
+  type Locale,
+  type PlayableCharacter,
+} from './types';
 
 export interface RuntimeState {
   locale: Locale;
@@ -39,10 +46,14 @@ export const DEFAULT_SETTINGS: GraphicsSettings = {
   brightness: 1,
 };
 
-export function createNewSave(slot = 1): GameSave {
+export function createNewSave(
+  slot = 1,
+  character: PlayableCharacter = DEFAULT_CHARACTER,
+): GameSave {
   return {
     version: 1,
     slot,
+    character,
     chapter: 1,
     money: 380,
     barrioReputation: 18,

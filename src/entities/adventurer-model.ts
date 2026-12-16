@@ -32,6 +32,18 @@ interface RigPose {
   hipsY?: number;
 }
 
+export interface WorldRigPose {
+  /**
+   * Rotación adicional en el espacio del personaje (`+X` izquierda, `+Y` arriba, `+Z` frente),
+   * en radianes (Euler XYZ) aplicada antes de la orientación mundial de reposo de cada hueso.
+   */
+  bones?: Record<string, BoneDelta>;
+  /** Desplazamiento vertical de `Hips` respecto a su posición de reposo. */
+  hipsY?: number;
+  /** Desplazamiento en profundidad de `Hips` respecto a su posición de reposo. */
+  hipsZ?: number;
+}
+
 export interface AdventurerAssets {
   scene: THREE.Group;
   clips: THREE.AnimationClip[];
@@ -58,23 +70,6 @@ const CROUCH: RigPose = {
     LeftFoot: [-0.35, 0, 0],
     RightFoot: [-0.35, 0, 0],
     ...ARMS_DOWN,
-  },
-};
-
-const SIT: RigPose = {
-  hipsY: -0.2,
-  bones: {
-    Spine: [0.02, 0, 0],
-    LeftUpLeg: [-1.15, 0, 0],
-    RightUpLeg: [1.15, 0, 0],
-    LeftLeg: [1.35, 0, 0],
-    RightLeg: [-1.35, 0, 0],
-    LeftFoot: [-0.25, 0, 0],
-    RightFoot: [0.25, 0, 0],
-    LeftArm: [-0.7, 0, -0.9],
-    RightArm: [-0.7, 0, 0.9],
-    LeftForeArm: [-0.5, 0, 0],
-    RightForeArm: [-0.5, 0, 0],
   },
 };
 
@@ -156,6 +151,169 @@ function buildPoseClip(
   return new THREE.AnimationClip(name, duration, tracks);
 }
 
+/**
+ * Pose de conducción de coche en espacio del personaje (`+Z` frente, `+X` izquierda, `+Y` arriba):
+ * piernas extendidas hacia los pedales (evita que las botas sobresalgan por debajo del chasis en
+ * deportivos bajos) y ambas manos adelantadas a la altura del volante.
+ */
+export const DRIVING_SIT_POSE: WorldRigPose = {
+  hipsY: -0.1,
+  bones: {
+    Hips: [-0.14, 0, 0],
+    Spine: [-0.08, 0, 0],
+    Spine1: [-0.06, 0, 0],
+    Spine2: [-0.03, 0, 0],
+    Neck: [0.08, 0, 0],
+    Head: [0.04, 0, 0],
+    LeftUpLeg: [-1.52, 0.14, 0],
+    RightUpLeg: [-1.52, -0.14, 0],
+    LeftLeg: [-0.98, 0.08, 0],
+    RightLeg: [-0.98, -0.08, 0],
+    LeftFoot: [-0.28, 0.08, 0],
+    RightFoot: [-0.28, -0.08, 0],
+    // Desde T-pose (`LeftArm` en `+X`, `RightArm` en `-X`): adelanta los brazos hacia el volante.
+    LeftShoulder: [0, -0.12, -0.06],
+    RightShoulder: [0, 0.12, 0.06],
+    LeftArm: [0, -1.08, -0.54],
+    RightArm: [0, 1.08, 0.54],
+    LeftForeArm: [0, -1.62, 0.18],
+    RightForeArm: [0, 1.62, -0.18],
+    LeftHand: [0, -1.58, 0.12],
+    RightHand: [0, 1.58, -0.12],
+  },
+};
+
+/**
+ * Pose de conducción en moto/Vespa: piernas a escuadra para apoyar las botas en la plataforma y
+ * brazos algo más bajos y adelantados para sujetar el manillar.
+ */
+export const MOTO_SIT_POSE: WorldRigPose = {
+  hipsY: -0.1,
+  bones: {
+    Hips: [0.04, 0, 0],
+    Spine: [0.08, 0, 0],
+    Spine1: [0.1, 0, 0],
+    Spine2: [0.08, 0, 0],
+    Neck: [-0.02, 0, 0],
+    Head: [-0.04, 0, 0],
+    LeftUpLeg: [-1.22, 0.22, 0],
+    RightUpLeg: [-1.22, -0.22, 0],
+    LeftLeg: [-0.14, 0.1, 0],
+    RightLeg: [-0.14, -0.1, 0],
+    LeftFoot: [0.02, 0.08, 0],
+    RightFoot: [0.02, -0.08, 0],
+    LeftShoulder: [0, -0.15, -0.08],
+    RightShoulder: [0, 0.15, 0.08],
+    LeftArm: [0, -1.08, -0.82],
+    RightArm: [0, 1.08, 0.82],
+    LeftForeArm: [0, -1.35, -0.25],
+    RightForeArm: [0, 1.35, 0.25],
+    LeftHand: [0, -1.38, -0.2],
+    RightHand: [0, 1.38, 0.2],
+  },
+};
+
+/** Desplazamiento vertical de `Hips` respecto al reposo en el clip `sit` de ambos protagonistas. */
+export const DRIVING_SIT_HIPS_DROP = -(DRIVING_SIT_POSE.hipsY ?? 0);
+
+/**
+ * Construye un clip a partir de rotaciones absolutas (respecto al reposo en T) definidas en el
+ * espacio del personaje. Evita depender del signo de los ejes locales de cada rig Mixamo.
+ */
+export function buildWorldPoseClip(
+  name: CharacterClip,
+  duration: number,
+  times: number[],
+  poses: WorldRigPose[],
+  scene: THREE.Group,
+): THREE.AnimationClip {
+  scene.updateMatrixWorld(true);
+  const hips = scene.getObjectByName('Hips');
+  if (!hips) throw new Error('Falta el hueso Hips en el esqueleto');
+  // Incluye tanto los `THREE.Bone` del skin como nodos intermedios del árbol (p. ej. `RightHandMiddle2`
+  // en `madrilena.glb`, que GLTFLoader instancia como `Object3D` al no estar en `skin.joints`).
+  const bones: THREE.Object3D[] = [];
+  const collect = (node: THREE.Object3D): void => {
+    bones.push(node);
+    for (const child of node.children) collect(child);
+  };
+  collect(hips);
+  const boneSet = new Set(bones);
+  const hipsRest = hips.position.clone();
+  const restWorld = new Map(
+    bones.map((bone) => [bone.name, bone.getWorldQuaternion(new THREE.Quaternion())]),
+  );
+  const restLocal = new Map(bones.map((bone) => [bone.name, bone.quaternion.clone()]));
+  const rootParentWorld = new THREE.Quaternion();
+  if (hips.parent) hips.parent.getWorldQuaternion(rootParentWorld);
+
+  const timeArray = new Float32Array(times);
+  const positions = new Float32Array(times.length * 3);
+  const rotations = new Map<string, Float32Array>();
+  for (const bone of bones) rotations.set(bone.name, new Float32Array(times.length * 4));
+
+  const delta = new THREE.Quaternion();
+  const euler = new THREE.Euler(0, 0, 0, 'YXZ');
+  const invParent = new THREE.Quaternion();
+  const local = new THREE.Quaternion();
+
+  poses.forEach((pose, frame) => {
+    positions.set(
+      [hipsRest.x, hipsRest.y + (pose.hipsY ?? 0), hipsRest.z + (pose.hipsZ ?? 0)],
+      frame * 3,
+    );
+    const computedWorld = new Map<string, THREE.Quaternion>();
+    for (const bone of bones) {
+      const parentName = bone.parent && boneSet.has(bone.parent) ? bone.parent.name : null;
+      const parentWorld = parentName ? computedWorld.get(parentName) : rootParentWorld;
+      const angles = pose.bones?.[bone.name];
+      const world = new THREE.Quaternion();
+      if (angles) {
+        // Orden YXZ: primero baja/alza en X/Z si corresponde y orienta en yaw Y alrededor del eje vertical.
+        euler.set(angles[0], angles[1], angles[2], 'YXZ');
+        delta.setFromEuler(euler);
+        world.multiplyQuaternions(delta, restWorld.get(bone.name)!).normalize();
+      } else if (parentWorld) {
+        world.multiplyQuaternions(parentWorld, restLocal.get(bone.name)!).normalize();
+      } else {
+        world.copy(restWorld.get(bone.name)!);
+      }
+      computedWorld.set(bone.name, world);
+      if (parentWorld) {
+        invParent.copy(parentWorld).invert();
+        local.multiplyQuaternions(invParent, world).normalize();
+      } else {
+        local.copy(world);
+      }
+      const arr = rotations.get(bone.name)!;
+      if (frame > 0) {
+        const prev = (frame - 1) * 4;
+        const dot =
+          arr[prev] * local.x +
+          arr[prev + 1] * local.y +
+          arr[prev + 2] * local.z +
+          arr[prev + 3] * local.w;
+        if (dot < 0) local.set(-local.x, -local.y, -local.z, -local.w);
+      }
+      arr.set([local.x, local.y, local.z, local.w], frame * 4);
+    }
+  });
+
+  const tracks: THREE.KeyframeTrack[] = [
+    new THREE.VectorKeyframeTrack('Hips.position', timeArray, positions),
+  ];
+  for (const bone of bones) {
+    tracks.push(
+      new THREE.QuaternionKeyframeTrack(
+        `${bone.name}.quaternion`,
+        timeArray,
+        rotations.get(bone.name)!,
+      ),
+    );
+  }
+  return new THREE.AnimationClip(name, duration, tracks);
+}
+
 /** Clips que consume `CharacterModel`, combinando los del GLB con tres poses procedurales. */
 export function createAdventurerClips(
   scene: THREE.Group,
@@ -189,7 +347,7 @@ export function createAdventurerClips(
     renameClip(byName.get('run')!, 'run'),
     renameClip(byName.get('jump')!, 'jump'),
     renameClip(byName.get('wave')!, 'talk'),
-    buildPoseClip('sit', 1, [0, 1], [SIT, SIT], boneNames, rest, hipsRest),
+    buildWorldPoseClip('sit', 1, [0, 1], [DRIVING_SIT_POSE, DRIVING_SIT_POSE], scene),
     buildPoseClip(
       'crouch',
       1,
@@ -266,18 +424,25 @@ export function disposeAdventurerAssets(assets: AdventurerAssets): void {
 }
 
 /** Crea una instancia con esqueleto propio; geometría y texturas se comparten desde el caché. */
-export function createAdventurerModel(assets: AdventurerAssets, height: number): CharacterModel {
+export function createAdventurerModel(
+  assets: AdventurerAssets,
+  height: number,
+  options: { name?: string; jumpTimeScale?: number } = {},
+): CharacterModel {
+  const modelName = options.name ?? 'adventurer';
+  const jumpTimeScale = options.jumpTimeScale ?? 1.9;
+  const scale = height / assets.height;
   const root = cloneSkinned(assets.scene) as THREE.Group;
-  root.name = 'adventurer';
-  root.scale.setScalar(height / assets.height);
-  root.position.y = assets.groundOffset;
+  root.name = modelName;
+  root.scale.setScalar(scale);
+  root.position.y = assets.groundOffset * scale;
 
   const materials: THREE.MeshStandardMaterial[] = [];
   root.traverse((object) => {
     if (!(object instanceof THREE.Mesh)) return;
     const source = Array.isArray(object.material) ? object.material[0] : object.material;
     const copy = source.clone() as THREE.MeshStandardMaterial;
-    copy.name = 'adventurer';
+    copy.name = modelName;
     copy.emissive.set(0x28231d);
     copy.emissiveIntensity = 0.28;
     copy.side = THREE.DoubleSide;
@@ -290,7 +455,7 @@ export function createAdventurerModel(assets: AdventurerAssets, height: number):
     object.userData.sharedGeometry = true;
     object.userData.sharedTexture = true;
   });
-  if (materials.length === 0) throw new Error('El GLB del aventurero no trae ningún material');
+  if (materials.length === 0) throw new Error(`El GLB de ${modelName} no trae ningún material`);
   const resolvedMaterial = materials[0];
 
   const mixer = new THREE.AnimationMixer(root);
@@ -298,8 +463,8 @@ export function createAdventurerModel(assets: AdventurerAssets, height: number):
   for (const clip of assets.clips) {
     const action = mixer.clipAction(clip);
     action.enabled = true;
-    // El salto del GLB dura 1,1 s y la física del jugador 0,58 s: se acelera para que cuadren.
-    if (clip.name === 'jump') action.timeScale = 1.9;
+    // El salto se acelera para cuadrar con la física del jugador (0,58 s).
+    if (clip.name === 'jump') action.timeScale = jumpTimeScale;
     actions[clip.name as CharacterClip] = action;
   }
   let current: CharacterClip | null = null;
@@ -344,7 +509,7 @@ export function createAdventurerModel(assets: AdventurerAssets, height: number):
     },
     dispose() {
       mixer.stopAllAction();
-      resolvedMaterial.dispose();
+      for (const material of materials) material.dispose();
       root.removeFromParent();
     },
   };
