@@ -34,6 +34,12 @@ export class PlayerEntity {
   private jumpClipPending = false;
   private velocityX = 0;
   private velocityZ = 0;
+  /**
+   * Se resuelve cuando el modelo del personaje está adosado al grupo (o cuando la carga falla).
+   * La pantalla de carga de la escena espera esta promesa: así, al cerrar el mensaje de entrada el
+   * personaje ya está en pantalla y no aparece con retraso descartando assets en segundo plano.
+   */
+  private readonly readyPromise: Promise<void>;
 
   constructor(position: { x: number; z: number; yaw: number }) {
     this.root = new THREE.Group();
@@ -41,7 +47,7 @@ export class PlayerEntity {
     this.position = this.root.position;
     this.position.set(position.x, 0, position.z);
     this.root.rotation.y = position.yaw;
-    void loadCharacterAssets()
+    this.readyPromise = loadCharacterAssets()
       .then((loaded) => {
         const character = createCharacter(CHARACTER_VARIANTS.player, loaded);
         this.character = character;
@@ -51,6 +57,11 @@ export class PlayerEntity {
       .catch(() => {
         // Sin modelo el jugador sigue siendo un grupo vacío: se mueve y colisiona igual.
       });
+  }
+
+  /** Espera a que el modelo del personaje esté listo y adosado al grupo. */
+  whenReady(): Promise<void> {
+    return this.readyPromise;
   }
 
   /** Modelo cargado (para pruebas y para el HUD de depuración). */
