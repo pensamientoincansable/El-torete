@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { MADRID_STREETS, streetJunction } from '../data/madrid-street-plan';
 import { VEHICLES, type VehicleDefinition } from '../data/vehicles';
-import { createTrafficCar } from './vehicle';
+import { createTrafficCar, getTrafficDriver, getTrafficWheels } from './vehicle';
+import { updateWheelRig } from './vehicle-wheels';
 import type { ExhaustEmitterState, ExhaustSmokeSystem } from './exhaust-smoke';
 import { LANE_OFFSET, RING, ROUNDABOUTS } from '../scenes/city-layout';
 import type { TrafficSignalSystem } from '../scenes/traffic-signals';
@@ -25,6 +26,7 @@ interface VehicleAgent {
   progress: number;
   speed: number;
   cruise: number;
+  steer: number;
   active: boolean;
   x: number;
   z: number;
@@ -68,6 +70,7 @@ export class HistoricTrafficSystem {
   readonly root = new THREE.Group();
   private readonly agents: VehicleAgent[] = [];
   private density = 0.5;
+  private activeCount = -1;
 
   constructor(private readonly signals: TrafficSignalSystem) {
     const routes = MADRID_STREETS.map(trafficLane);
@@ -86,6 +89,7 @@ export class HistoricTrafficSystem {
         progress,
         speed: 0,
         cruise: 5.5 + (index % 4) * 1.1,
+        steer: 0,
         active: true,
         x: 0,
         z: 0,
@@ -126,11 +130,14 @@ export class HistoricTrafficSystem {
   }
 
   setDensity(density: number): void {
-    this.density = THREE.MathUtils.clamp(density, 0, 1);
-    const activeCount = Math.round(this.agents.length * this.density);
+    const next = THREE.MathUtils.clamp(density, 0, 1);
+    const activeCount = Math.round(this.agents.length * next);
+    this.density = next;
+    if (activeCount === this.activeCount) return;
+    this.activeCount = activeCount;
     this.agents.forEach((agent, index) => {
       agent.active = index < activeCount;
-      agent.group.visible = agent.active;
+      agent.group.visible = agent.active && Boolean(agent.definition.modelUrl);
     });
   }
 
@@ -140,8 +147,16 @@ export class HistoricTrafficSystem {
     );
   }
 
-  update(delta: number, smoke?: ExhaustSmokeSystem, near?: { x: number; z: number }): void {
+  update(
+    delta: number,
+    smoke?: ExhaustSmokeSystem,
+    near?: { x: number; z: number },
+    maxDistance = Infinity,
+    driverRange = Infinity,
+  ): void {
     const step = Math.min(delta, 0.05);
+    const maxDistSq = maxDistance * maxDistance;
+    const driverDistSq = driverRange * driverRange;
     for (const agent of this.agents) {
       if (!agent.active) continue;
       const start = agent.lane.points[agent.segment];
@@ -214,12 +229,14 @@ export class HistoricTrafficSystem {
           ? Math.min(targetSpeed, agent.speed + ACCELERATION * step)
           : Math.max(targetSpeed, agent.speed - BRAKE * step);
       const proposedAdvance = agent.speed * step;
+      let moved = 0;
       if (
         proposedAdvance > 0 &&
         this.wouldOverlap(agent, agent.x + fx * proposedAdvance, agent.z + fz * proposedAdvance)
       ) {
         agent.speed = 0;
       } else {
+        moved = proposedAdvance;
         let distance = agent.progress * length + proposedAdvance;
         let span = length;
         const points = agent.lane.points;
@@ -234,11 +251,34 @@ export class HistoricTrafficSystem {
         this.place(agent);
       }
 
-      if (!smoke || !near) {
+      let distSq = 0;
+      let visible = Boolean(agent.definition.modelUrl);
+      if (near && visible) {
+        const ndx = agent.x - near.x;
+        const ndz = agent.z - near.z;
+        distSq = ndx * ndx + ndz * ndz;
+        visible = distSq <= maxDistSq;
+      }
+      if (agent.group.visible !== visible) agent.group.visible = visible;
+      if (!visible) {
         agent.exhaust.accumulator = 0;
         continue;
       }
-      if (Math.hypot(agent.x - near.x, agent.z - near.z) >= SMOKE_RANGE) {
+
+      const driver = getTrafficDriver(agent.group);
+      if (driver) {
+        const showDriver = !near || distSq <= driverDistSq;
+        if (driver.visible !== showDriver) driver.visible = showDriver;
+      }
+
+      const wheels = getTrafficWheels(agent.group);
+      if (wheels) {
+        const steerTarget = this.estimateSteer(agent);
+        agent.steer += (steerTarget - agent.steer) * Math.min(1, 8 * step);
+        updateWheelRig(wheels, moved, agent.steer);
+      }
+
+      if (!smoke || !near || distSq >= SMOKE_RANGE * SMOKE_RANGE) {
         agent.exhaust.accumulator = 0;
         continue;
       }
@@ -292,5 +332,28 @@ export class HistoricTrafficSystem {
     agent.fz = dz / length;
     agent.group.position.set(agent.x, 0, agent.z);
     agent.group.rotation.y = Math.atan2(-dx, -dz);
+  }
+
+  /** Estima el giro de las ruedas delanteras mirando unos metros por delante en el carril. */
+  private estimateSteer(agent: VehicleAgent): number {
+    const points = agent.lane.points;
+    const count = points.length - 1;
+    let look = 2.8;
+    let seg = agent.segment;
+    let a = points[seg];
+    let b = points[seg + 1];
+    let segLen = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+    look -= (1 - agent.progress) * segLen;
+    while (look > 0) {
+      seg = (seg + 1) % count;
+      a = points[seg];
+      b = points[seg + 1];
+      segLen = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+      look -= segLen;
+    }
+    const nextYaw = Math.atan2(-(b.x - a.x), -(b.z - a.z));
+    const curYaw = agent.group.rotation.y;
+    const diff = Math.atan2(Math.sin(nextYaw - curYaw), Math.cos(nextYaw - curYaw));
+    return THREE.MathUtils.clamp(diff * 1.4, -0.38, 0.38);
   }
 }

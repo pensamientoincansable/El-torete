@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { isMobileDevice } from '../core/quality';
 import { MADRID_STREETS, streetJunction } from '../data/madrid-street-plan';
 
 export interface FacadeRecord {
@@ -230,7 +231,7 @@ function numberAtlas(): THREE.CanvasTexture {
   }
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = 4;
+  texture.anisotropy = isMobileDevice() ? 1 : 4;
   return texture;
 }
 
@@ -345,24 +346,26 @@ export function buildBuildingDetails(
   }
 
   const frameMaterial = new THREE.MeshStandardMaterial({ color: TRIM, roughness: 0.7 });
-  const glassMaterial = new THREE.MeshPhysicalMaterial({
-    color: 0x9db5bf,
-    roughness: 0.12,
-    metalness: 0.08,
-    transmission: 0.42,
-    transparent: true,
-    opacity: 0.72,
-    envMapIntensity: 1.35,
-    depthWrite: false,
-  });
-  const litMaterial = new THREE.MeshPhysicalMaterial({
-    color: 0xb5c7cc,
-    roughness: 0.16,
-    metalness: 0.06,
-    transmission: 0.28,
+  // Las ventanas van pegadas a fachadas opacas: usar `transmission` obligaba a Three.js a
+  // renderizar toda la escena una segunda vez (con mipmaps HalfFloat) cada fotograma sin nada
+  // detrás que refractar. `MeshStandardMaterial` reflectante conserva el brillo del cielo a mitad
+  // de coste en móvil.
+  const glassMaterial = new THREE.MeshStandardMaterial({
+    color: 0x6f8d9c,
+    roughness: 0.1,
+    metalness: 0.35,
     transparent: true,
     opacity: 0.78,
-    envMapIntensity: 1.2,
+    envMapIntensity: 1.45,
+    depthWrite: false,
+  });
+  const litMaterial = new THREE.MeshStandardMaterial({
+    color: 0x8ea4ad,
+    roughness: 0.14,
+    metalness: 0.28,
+    transparent: true,
+    opacity: 0.82,
+    envMapIntensity: 1.25,
     depthWrite: false,
     emissive: 0xffb866,
     emissiveIntensity: 0,

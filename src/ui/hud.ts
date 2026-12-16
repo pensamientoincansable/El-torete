@@ -1,6 +1,7 @@
 import type * as THREE from 'three';
 import type { I18n } from '../core/i18n';
 import { displayKey, type InputManager } from '../core/input';
+import { isMobileDevice } from '../core/quality';
 import type {
   CameraMode,
   GameSave,
@@ -107,6 +108,17 @@ export class GameHud {
   private readonly track = new DriftTrack().centerline;
   private readonly minimap: HTMLCanvasElement;
   private readonly toastElement: HTMLElement;
+  private readonly isMobile = isMobileDevice();
+  private readonly nodes = new Map<string, HTMLElement | null>();
+  private readonly lastTexts = new Map<string, string>();
+  private readonly vehicleTypeCache = new Map<string, string>();
+  private readonly minimapBase = new Map<string, HTMLCanvasElement>();
+  private minimapTick = 0;
+  private minimapLastKey = '';
+  private lastRepWidth = '';
+  private lastChapterWidth = '';
+  private lastCondWidth = '';
+  private lastCondColor = '';
   private toastTimer: number | undefined;
   private modal: ModalType = 'none';
   private pauseView: PauseView = 'main';
@@ -260,6 +272,11 @@ export class GameHud {
         <div class="hud-toast" data-toast role="status" aria-live="polite"></div>
       </div>`;
     this.minimap = root.querySelector<HTMLCanvasElement>('[data-minimap]')!;
+    if (this.isMobile) {
+      // 360×360 mantiene nitidez ~2× en el minimapa táctil y reduce 2,25× los píxeles compuestos.
+      this.minimap.width = 360;
+      this.minimap.height = 360;
+    }
     this.toastElement = root.querySelector<HTMLElement>('[data-toast]')!;
     this.minimap.addEventListener('click', () => this.openMap());
     this.minimap.addEventListener('keydown', (event) => {
@@ -277,6 +294,13 @@ export class GameHud {
 
   get activeModal(): ModalType {
     return this.modal;
+  }
+
+  /** Suelta los sticks táctiles flotantes si algún diálogo o pausa se abre durante el toque. */
+  releaseSticks(): void {
+    if (this.sticks.move.pointerId !== null || this.sticks.look.pointerId !== null) {
+      this.onStickEnd();
+    }
   }
 
   setEffect(effect: PostEffect): void {
@@ -320,52 +344,73 @@ export class GameHud {
       '[data-weather-detail]',
       frame.isNight ? this.i18n.t('game.night') : this.i18n.t('game.day'),
     );
-    const repBar = this.root.querySelector<HTMLElement>('[data-reputation-bar]');
-    if (repBar) repBar.style.width = `${Math.max(2, frame.save.barrioReputation)}%`;
-    const chapterProgress = this.root.querySelector<HTMLElement>('[data-chapter-progress]');
-    if (chapterProgress) chapterProgress.style.width = `${((frame.save.chapter - 1) / 4) * 100}%`;
+    const repWidth = `${Math.max(2, frame.save.barrioReputation)}%`;
+    if (repWidth !== this.lastRepWidth) {
+      this.lastRepWidth = repWidth;
+      const repBar = this.query('[data-reputation-bar]');
+      if (repBar) repBar.style.width = repWidth;
+    }
+    const chapterWidth = `${((frame.save.chapter - 1) / 4) * 100}%`;
+    if (chapterWidth !== this.lastChapterWidth) {
+      this.lastChapterWidth = chapterWidth;
+      const chapterProgress = this.query('[data-chapter-progress]');
+      if (chapterProgress) chapterProgress.style.width = chapterWidth;
+    }
 
-    const vehiclePanel = this.root.querySelector<HTMLElement>('[data-vehicle-panel]');
-    if (vehiclePanel) vehiclePanel.hidden = !frame.vehicleName;
+    const vehiclePanel = this.query('[data-vehicle-panel]');
+    const hideVehicle = !frame.vehicleName;
+    if (vehiclePanel && vehiclePanel.hidden !== hideVehicle) vehiclePanel.hidden = hideVehicle;
     if (frame.vehicleName) {
-      const definition = VEHICLES.find(
-        (vehicle) => vehicle.nameKey && this.i18n.t(vehicle.nameKey) === frame.vehicleName,
-      );
+      let typeLabel = this.vehicleTypeCache.get(frame.vehicleName);
+      if (!typeLabel) {
+        const definition = VEHICLES.find(
+          (vehicle) => vehicle.nameKey && this.i18n.t(vehicle.nameKey) === frame.vehicleName,
+        );
+        typeLabel = definition ? this.i18n.t(definition.typeKey) : this.i18n.t('game.vehicleLabel');
+        this.vehicleTypeCache.set(frame.vehicleName, typeLabel);
+      }
       this.setText(
         '[data-vehicle-name]',
         `${frame.vehicleName} · ${this.i18n.t('service.fuelLevel', { fuel: (frame.fuel ?? 0).toFixed(1), capacity: frame.fuelCapacity ?? 0 })}`,
       );
-      this.setText(
-        '[data-vehicle-type]',
-        definition ? this.i18n.t(definition.typeKey) : this.i18n.t('game.vehicleLabel'),
-      );
+      this.setText('[data-vehicle-type]', typeLabel);
       this.setText('[data-speed]', String(Math.round(frame.speed * 3.6)));
       this.setText(
         '[data-vehicle-value]',
         `${(frame.vehicleValue ?? 0).toLocaleString(this.i18n.getLocale())} ${this.i18n.t('game.currency')}`,
       );
-      const condition = this.root.querySelector<HTMLElement>('[data-condition-bar]');
-      if (condition) {
-        const cond = Math.max(0, frame.vehicleCondition ?? 0);
-        condition.style.width = `${cond * 100}%`;
-        condition.style.backgroundColor =
-          cond > 0.6 ? '#4caf50' : cond > 0.3 ? '#ffeb3b' : '#f44336';
+      const cond = Math.max(0, frame.vehicleCondition ?? 0);
+      const condWidth = `${Math.round(cond * 100)}%`;
+      const condColor = cond > 0.6 ? '#4caf50' : cond > 0.3 ? '#ffeb3b' : '#f44336';
+      if (condWidth !== this.lastCondWidth || condColor !== this.lastCondColor) {
+        this.lastCondWidth = condWidth;
+        this.lastCondColor = condColor;
+        const condition = this.query('[data-condition-bar]');
+        if (condition) {
+          condition.style.width = condWidth;
+          condition.style.backgroundColor = condColor;
+        }
       }
     }
 
-    const prompt = this.root.querySelector<HTMLElement>('[data-prompt]');
-    if (prompt) prompt.hidden = !frame.nearestAction;
+    const prompt = this.query('[data-prompt]');
+    const hidePrompt = !frame.nearestAction;
+    if (prompt && prompt.hidden !== hidePrompt) prompt.hidden = hidePrompt;
     if (frame.nearestAction) {
       this.setText('[data-prompt-key]', frame.nearestAction.key);
       this.setText('[data-prompt-name]', frame.nearestAction.name ?? '');
       this.setText('[data-prompt-label]', this.i18n.t(frame.nearestAction.labelKey));
     }
 
-    const debug = this.root.querySelector<HTMLElement>('[data-debug]');
+    const debug = this.query('[data-debug]');
+    const hideDebug = !frame.debug;
     if (debug) {
-      debug.hidden = !frame.debug;
+      if (debug.hidden !== hideDebug) debug.hidden = hideDebug;
       if (frame.debug) {
-        debug.textContent = `${this.i18n.t('game.debugFps')} ${frame.fps}  ·  ${this.i18n.t('game.debugDraw')} ${frame.drawCalls}  ·  ${this.i18n.t('game.debugPos')} ${frame.position.x.toFixed(1)}, ${frame.position.z.toFixed(1)}`;
+        this.setText(
+          '[data-debug]',
+          `${this.i18n.t('game.debugFps')} ${frame.fps}  ·  ${this.i18n.t('game.debugDraw')} ${frame.drawCalls}  ·  ${this.i18n.t('game.debugPos')} ${frame.position.x.toFixed(1)}, ${frame.position.z.toFixed(1)}`,
+        );
       }
     }
     this.lastFrame = frame;
@@ -418,7 +463,7 @@ export class GameHud {
     modalRoot.innerHTML = `
       <section class="dialog-shade" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
         <div class="dialog-card story-dialog">
-          <div class="story-dialog__portrait" aria-hidden="true"><span>${chapter === 1 ? 'N' : 'L'}</span><i></i></div>
+          <div class="story-dialog__portrait" aria-hidden="true"><span>${chapter === 1 ? 'M' : 'L'}</span><i></i></div>
           <div class="story-dialog__copy"><p class="eyebrow">${this.i18n.t('game.newChapter')} · ${this.i18n.t('game.chapter', { number: String(chapter).padStart(2, '0') })}</p>
           <h2 id="dialog-title">${title}</h2><p>${body}</p>
           <button class="button button--primary" type="button" data-dialog-close>${this.i18n.t('game.close')} <span aria-hidden="true">↗</span></button></div>
@@ -504,10 +549,11 @@ export class GameHud {
     const modalRoot = this.root.querySelector<HTMLElement>('[data-modal-root]');
     if (!modalRoot) return;
     const activeCharacter = character ?? normalizeCharacter(this.lastFrame?.save.character);
+    const characterLabel = this.i18n.t(`character.${activeCharacter}`);
     modalRoot.innerHTML = `
       <section class="dialog-shade dialog-shade--pause" role="dialog" aria-modal="true" aria-labelledby="pause-title">
-        <div class="pause-card"><div class="pause-card__header"><span class="eyebrow">BB / 1985</span><span class="character-badge character-badge--${activeCharacter}">${escapeHtml(this.i18n.t(`character.${activeCharacter}`))}</span><span class="pause-card__pause">Ⅱ</span></div>
-          <h2 id="pause-title">${this.i18n.t('game.pauseTitle')}</h2><p>${this.i18n.t('game.resumeHint')}</p>
+        <div class="pause-card"><div class="pause-card__header"><span class="eyebrow">BB / 1985</span><span class="character-badge character-badge--${activeCharacter}">${escapeHtml(characterLabel)}</span><span class="pause-card__pause">Ⅱ</span></div>
+          <h2 id="pause-title">${this.i18n.t('game.pauseTitle', { name: characterLabel.toLowerCase(), Name: characterLabel })}</h2><p>${this.i18n.t('game.resumeHint')}</p>
           <label class="pause-time"><span>${this.i18n.t('game.timeSpeed')}</span><input type="range" min="0" max="1000" step="1" value="${timeScaleToSlider(timeScale)}" data-time-speed aria-label="${this.i18n.t('game.timeSpeed')}"/><output data-time-speed-label>${this.timeSpeedLabel(timeScale)}</output></label>
           <p class="pause-time__hint">${this.i18n.t('game.timeSpeedHint')}</p>
           <div class="pause-actions"><button class="button button--primary" type="button" data-resume>${this.i18n.t('game.resume')}</button><button class="button button--ghost" type="button" data-save>${this.i18n.t('game.save')}</button><button class="button button--ghost" type="button" data-load>${this.i18n.t('game.load')}</button><button class="button button--ghost" type="button" data-settings>${this.i18n.t('game.settings')}</button><button class="button button--ghost" type="button" data-menu>${this.i18n.t('game.returnMenu')}</button></div>
@@ -892,66 +938,103 @@ export class GameHud {
     this.drawMinimap(frame, canvas);
   }
 
+  /** Dibuja y cachea el plano estático (calles, circuito, plazas y parcelas) una sola vez. */
+  private getMinimapBackdrop(
+    large: boolean,
+    width: number,
+    height: number,
+    pixelWidth: number,
+    pixelHeight: number,
+  ): HTMLCanvasElement {
+    const key = `${large ? 'L' : 'S'}:${pixelWidth}x${pixelHeight}`;
+    const cached = this.minimapBase.get(key);
+    if (cached) return cached;
+    const offscreen = document.createElement('canvas');
+    offscreen.width = pixelWidth;
+    offscreen.height = pixelHeight;
+    const context = offscreen.getContext('2d');
+    if (context) {
+      context.setTransform(pixelWidth / width, 0, 0, pixelHeight / height, 0, 0);
+      context.fillStyle = large ? 'rgba(13,18,25,.56)' : '#111923';
+      context.fillRect(0, 0, width, height);
+      const scale = large ? 1 : 0.65;
+      const mapX = (x: number) => width / 2 + (x - 20) * scale;
+      const mapY = (z: number) => height / 2 - z * scale;
+      context.beginPath();
+      this.track.forEach((p) => context.lineTo(mapX(p.x), mapY(p.z)));
+      context.strokeStyle = '#e98e64';
+      context.lineWidth = large ? 2 : 1.4;
+      context.stroke();
+      context.font = 'bold 6px sans-serif';
+      context.fillStyle = '#8fbffa';
+      for (const lot of PARKING_LOTS) context.fillText('P', mapX(lot.x) - 2, mapY(lot.z) + 2);
+      // Se dibuja la misma red vectorial que genera las calzadas; no una cuadrícula aproximada.
+      context.lineCap = 'round';
+      context.lineJoin = 'round';
+      for (const road of MADRID_STREETS) {
+        context.beginPath();
+        road.points.forEach((id, index) => {
+          const junction = streetJunction(id);
+          if (index === 0) context.moveTo(mapX(junction.x), mapY(junction.z));
+          else context.lineTo(mapX(junction.x), mapY(junction.z));
+        });
+        context.strokeStyle = large ? 'rgba(14,19,25,.7)' : '#34404a';
+        context.lineWidth = Math.max(2, road.width * scale);
+        context.stroke();
+        context.strokeStyle = road.tier === 'avenue' ? '#ffdda1' : '#c0cbd2';
+        context.lineWidth = road.tier === 'avenue' ? 1.6 : 1;
+        context.stroke();
+      }
+      if (large) {
+        // Huella de cada parcela: deja ver dónde queda la ciudad construida sobre el plano.
+        context.fillStyle = 'rgba(214, 198, 164, .42)';
+        context.strokeStyle = 'rgba(24, 30, 38, .55)';
+        context.lineWidth = 0.6;
+        for (const lot of LOTS) {
+          const x = mapX(lot.x - LOT_HALF),
+            y = mapY(lot.z + LOT_HALF),
+            w = LOT_HALF * 2 * scale,
+            h = LOT_HALF * 2 * scale;
+          context.fillRect(x, y, w, h);
+          context.strokeRect(x, y, w, h);
+        }
+      }
+      context.fillStyle = '#b69d77';
+      for (const junction of MADRID_JUNCTIONS) {
+        if (junction.place) {
+          context.beginPath();
+          context.arc(mapX(junction.x), mapY(junction.z), 1.5, 0, Math.PI * 2);
+          context.fill();
+        }
+      }
+    }
+    this.minimapBase.set(key, offscreen);
+    return offscreen;
+  }
+
   private drawMinimap(frame: HudFrame, canvas = this.minimap, selected = frame.activeMarker): void {
     const context = canvas.getContext('2d');
     if (!context) return;
     const large = canvas !== this.minimap;
+    if (!large && this.isMobile) {
+      this.minimapTick += 1;
+      const key = `${Math.round(frame.position.x)},${Math.round(frame.position.z)},${Math.round(frame.heading * 14)},${selected ?? ''},${frame.police.length}`;
+      if (this.minimapLastKey !== '') {
+        if (key === this.minimapLastKey && this.minimapTick % 4 !== 0) return;
+        if (this.minimapTick % 2 === 1) return;
+      }
+      this.minimapLastKey = key;
+    }
     const width = large ? 270 : 180,
       height = large ? 215 : 180;
+    const backdrop = this.getMinimapBackdrop(large, width, height, canvas.width, canvas.height);
+    context.setTransform(1, 0, 0, 1, 0, 0);
+    if (large) context.clearRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(backdrop, 0, 0);
     context.setTransform(canvas.width / width, 0, 0, canvas.height / height, 0, 0);
-    context.clearRect(0, 0, width, height);
-    context.fillStyle = large ? 'rgba(13,18,25,.56)' : '#111923';
-    context.fillRect(0, 0, width, height);
     const scale = large ? 1 : 0.65;
     const mapX = (x: number) => width / 2 + (x - 20) * scale;
     const mapY = (z: number) => height / 2 - z * scale;
-    context.beginPath();
-    this.track.forEach((p) => context.lineTo(mapX(p.x), mapY(p.z)));
-    context.strokeStyle = '#e98e64';
-    context.lineWidth = large ? 2 : 1.4;
-    context.stroke();
-    context.font = 'bold 6px sans-serif';
-    context.fillStyle = '#8fbffa';
-    for (const lot of PARKING_LOTS) context.fillText('P', mapX(lot.x) - 2, mapY(lot.z) + 2);
-    // Se dibuja la misma red vectorial que genera las calzadas; no una cuadrícula aproximada.
-    context.lineCap = 'round';
-    context.lineJoin = 'round';
-    for (const road of MADRID_STREETS) {
-      context.beginPath();
-      road.points.forEach((id, index) => {
-        const junction = streetJunction(id);
-        if (index === 0) context.moveTo(mapX(junction.x), mapY(junction.z));
-        else context.lineTo(mapX(junction.x), mapY(junction.z));
-      });
-      context.strokeStyle = large ? 'rgba(14,19,25,.7)' : '#34404a';
-      context.lineWidth = Math.max(2, road.width * scale);
-      context.stroke();
-      context.strokeStyle = road.tier === 'avenue' ? '#ffdda1' : '#c0cbd2';
-      context.lineWidth = road.tier === 'avenue' ? 1.6 : 1;
-      context.stroke();
-    }
-    if (large) {
-      // Huella de cada parcela: deja ver dónde queda la ciudad construida sobre el plano.
-      context.fillStyle = 'rgba(214, 198, 164, .42)';
-      context.strokeStyle = 'rgba(24, 30, 38, .55)';
-      context.lineWidth = 0.6;
-      for (const lot of LOTS) {
-        const x = mapX(lot.x - LOT_HALF),
-          y = mapY(lot.z + LOT_HALF),
-          w = LOT_HALF * 2 * scale,
-          h = LOT_HALF * 2 * scale;
-        context.fillRect(x, y, w, h);
-        context.strokeRect(x, y, w, h);
-      }
-    }
-    context.fillStyle = '#b69d77';
-    for (const junction of MADRID_JUNCTIONS) {
-      if (junction.place) {
-        context.beginPath();
-        context.arc(mapX(junction.x), mapY(junction.z), 1.5, 0, Math.PI * 2);
-        context.fill();
-      }
-    }
     const target = WORLD_MARKERS.find((marker) => marker.id === selected);
     if (target) {
       context.save();
@@ -1017,8 +1100,17 @@ export class GameHud {
     context.restore();
   }
 
-  private setText(selector: string, value: string): void {
+  private query(selector: string): HTMLElement | null {
+    if (this.nodes.has(selector)) return this.nodes.get(selector) ?? null;
     const element = this.root.querySelector<HTMLElement>(selector);
+    this.nodes.set(selector, element);
+    return element;
+  }
+
+  private setText(selector: string, value: string): void {
+    if (this.lastTexts.get(selector) === value) return;
+    this.lastTexts.set(selector, value);
+    const element = this.query(selector);
     if (element) element.textContent = value;
   }
 }

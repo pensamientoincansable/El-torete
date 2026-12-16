@@ -30,6 +30,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
+import { isMobileDevice } from '../core/quality';
 import characterUrl from '../assets/personajes/optimized/character.glb?url';
 import animationsUrl from '../assets/personajes/optimized/animations.glb?url';
 import colorUrl from '../assets/personajes/optimized/color.webp?url';
@@ -198,7 +199,7 @@ export function loadCharacterAssets(): Promise<CharacterAssets> {
     ]);
     texture.colorSpace = THREE.SRGBColorSpace;
     texture.flipY = false;
-    texture.anisotropy = 4;
+    texture.anisotropy = isMobileDevice() ? 1 : 4;
     // La malla trae tres primitivas (una por región) que comparten material y textura.
     character.scene.traverse((object) => {
       if (!(object instanceof THREE.Mesh)) return;

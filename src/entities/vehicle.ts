@@ -9,8 +9,13 @@ import {
 } from './vehicle-model';
 import type { ExhaustEmitterState, ExhaustSmokeSystem } from './exhaust-smoke';
 import { instantiateVehicleModel, loadVehicleTemplate } from './vehicle-model-cache';
+import { updateWheelRig } from './vehicle-wheels';
 
 const WORLD_UP = new THREE.Vector3(0, 1, 0);
+/** Ruedas activas de los vehículos de tráfico creados con `createTrafficCar`. */
+const trafficWheels = new WeakMap<THREE.Object3D, WheelRig[]>();
+/** Raíz del conductor del tráfico (89k triángulos) para ocultarlo cuando queda lejos. */
+const trafficDrivers = new WeakMap<THREE.Object3D, THREE.Object3D>();
 
 function approach(value: number, target: number, rate: number, delta: number): number {
   return value + (target - value) * (1 - Math.exp(-rate * delta));
@@ -105,6 +110,9 @@ export class VehicleEntity {
           this.glbModel = instance.model;
           this.glbBounds = new THREE.Box3().setFromObject(instance.model);
           this.glbPaintable = instance.paintable;
+          if (instance.wheels.length > 0) {
+            this.wheels.splice(0, this.wheels.length, ...instance.wheels);
+          }
           this.root.add(instance.model);
           if (definition.id !== 'personal-car') this.applyPaint(this.paint);
           this.visual.visible = false;
@@ -263,10 +271,7 @@ export class VehicleEntity {
 
     const metres = Math.hypot(this.root.position.x - beforeX, this.root.position.z - beforeZ);
     this.fuel = Math.max(0, this.fuel - ((metres / 1000) * this.consumption) / 100);
-    for (const wheel of this.wheels) {
-      wheel.spinner.rotation.x -= (this.speed * delta) / wheel.radius;
-      if (wheel.front) wheel.pivot.rotation.y = -this.steering * Math.min(0.5, steeringLock);
-    }
+    updateWheelRig(this.wheels, this.speed * delta, -this.steering * Math.min(0.42, steeringLock));
 
     const motorcycle = this.definition.bodyStyle === 'motorcycle';
     const rollTarget =
@@ -375,10 +380,12 @@ export function createTrafficCar(definition: VehicleDefinition): THREE.Group {
       .then((template) => {
         const instance = instantiateVehicleModel(template, definition);
         const bounds = new THREE.Box3().setFromObject(instance.model);
+        if (instance.wheels.length > 0) trafficWheels.set(built.group, instance.wheels);
         built.group.add(instance.model);
         if (built.driver) {
           built.driver.root.removeFromParent();
           built.group.add(built.driver.root);
+          trafficDrivers.set(built.group, built.driver.root);
           applyDriverPlacement(built.driver, definition, bounds);
           built.driver.onReady = () => {
             if (built.driver) applyDriverPlacement(built.driver, definition, bounds);
@@ -391,6 +398,16 @@ export function createTrafficCar(definition: VehicleDefinition): THREE.Group {
       });
   }
   return built.group;
+}
+
+/** Devuelve los pivotes de rueda de un vehículo de tráfico una vez cargado su GLB. */
+export function getTrafficWheels(group: THREE.Object3D): readonly WheelRig[] | undefined {
+  return trafficWheels.get(group);
+}
+
+/** Devuelve la raíz del conductor de un vehículo de tráfico para ocultarlo a distancia. */
+export function getTrafficDriver(group: THREE.Object3D): THREE.Object3D | undefined {
+  return trafficDrivers.get(group);
 }
 
 function wrapAngle(angle: number): number {

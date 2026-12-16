@@ -73,7 +73,7 @@ function configureSkyTexture(texture: THREE.Texture): THREE.Texture {
   texture.minFilter = THREE.LinearFilter;
   texture.magFilter = THREE.LinearFilter;
   texture.generateMipmaps = false;
-  texture.anisotropy = 4;
+  texture.anisotropy = 1;
   return texture;
 }
 

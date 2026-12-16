@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { logger } from '../core/logger';
+import { isMobileDevice } from '../core/quality';
 import type { GraphicsSettings } from '../core/types';
 import {
   makeAsphaltTexture,
@@ -395,7 +396,10 @@ export class World {
     this.elapsed += delta;
     this.follow.set(playerPosition.x, 0, playerPosition.z);
     this.sun.target.position.copy(this.follow);
-    this.traffic.update(delta, this.exhaust, playerPosition);
+    const drawDistance = this.settings.drawDistance;
+    const mobile = isMobileDevice();
+    this.traffic.setDensity(this.settings.trafficDensity * (this.isNight ? 0.45 : 1));
+    this.traffic.update(delta, this.exhaust, playerPosition, drawDistance + 12, mobile ? 36 : 60);
     // La multitud navega por su propia red de aceras: no pisa la calzada salvo por los pasos de
     // cebra. El aviso de atropello se engancha con un setter, no por argumento.
     this.crowd.setOnPedestrianKilled(options?.onPedestrianKilled ?? null);
@@ -405,16 +409,28 @@ export class World {
       radius: options?.colliderRadius,
     });
     this.updateClockAndLighting(delta);
-    this.plantedTrees?.update(playerPosition);
-    this.traffic.setDensity(this.settings.trafficDensity * (this.isNight ? 0.45 : 1));
+    this.plantedTrees?.update(playerPosition, drawDistance);
     this.updateMarkers();
     this.updateRain(delta, playerPosition);
     this.updatePolice(delta, playerPosition, heat);
     this.pursuit.update(delta, playerPosition, heat);
-    for (const npc of this.npcs) npc.update(delta);
+    const propRangeSq = (drawDistance + 10) * (drawDistance + 10);
+    for (const npc of this.npcs) {
+      const dx = npc.root.position.x - playerPosition.x;
+      const dz = npc.root.position.z - playerPosition.z;
+      const visible = dx * dx + dz * dz <= propRangeSq;
+      if (npc.root.visible !== visible) npc.root.visible = visible;
+      if (visible) npc.update(delta);
+    }
     this.exhaust.update(delta);
-    // Fuentes: agua dinámica y chorrero se anima cada fotograma.
-    for (const fountain of this.fountains) fountain.update(delta);
+    // Fuentes: agua dinámica y chorrero solo se animan dentro de la distancia de visión.
+    for (const fountain of this.fountains) {
+      const dx = fountain.root.position.x - playerPosition.x;
+      const dz = fountain.root.position.z - playerPosition.z;
+      const visible = dx * dx + dz * dz <= propRangeSq;
+      if (fountain.root.visible !== visible) fountain.root.visible = visible;
+      if (visible) fountain.update(delta);
+    }
   }
 
   setActiveMarker(markerId: string): void {
@@ -885,7 +901,7 @@ export class World {
       // obstáculos para que los peatones los rodeen en vez de pasar por dentro del tronco.
       this.refreshCrowdObstacles();
       this.plantedTrees = plantTrees(this.worldRoot, template, spots);
-      this.plantedTrees.update(this.follow);
+      this.plantedTrees.update(this.follow, this.settings.drawDistance);
     } catch (error) {
       logger.warn('No se pudieron cargar los árboles; se continúa sin vegetación.', error);
     }

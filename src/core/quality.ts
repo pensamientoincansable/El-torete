@@ -1,12 +1,20 @@
 import type { DeviceProfile, GraphicsSettings, QualityPreset } from './types';
 import { DEFAULT_SETTINGS } from './store';
 
+/** Indica si se ejecuta en un dispositivo móvil (Android/iOS), seguro en Node sin `navigator`. */
+export function isMobileDevice(): boolean {
+  if (typeof navigator !== 'undefined' && /Android|Mobile|iPhone|iPad/i.test(navigator.userAgent)) {
+    return true;
+  }
+  return typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
+}
+
 export function detectDeviceProfile(): DeviceProfile {
   const canvas = document.createElement('canvas');
   const gl =
     canvas.getContext('webgl2', { failIfMajorPerformanceCaveat: false }) ??
     canvas.getContext('webgl', { failIfMajorPerformanceCaveat: false });
-  const mobile = /Android|Mobile|iPhone|iPad/i.test(navigator.userAgent);
+  const mobile = isMobileDevice();
   let gpu = 'GPU WebGL';
   let webgl = Boolean(gl);
 
@@ -76,14 +84,14 @@ export function settingsForPreset(
     case 'medium':
       return {
         ...common,
-        resolutionScale: 0.82,
-        drawDistance: 128,
+        resolutionScale: detected.mobile ? 0.78 : 0.82,
+        drawDistance: detected.mobile ? 112 : 128,
         shadows: 'off',
         trafficDensity: 0.5,
         pedestrianDensity: 0.55,
         postEffect: 'vignette',
         textureQuality: 'low',
-        fpsTarget: 30,
+        fpsTarget: detected.mobile ? 60 : 30,
         dynamicResolution: true,
       };
     case 'high':

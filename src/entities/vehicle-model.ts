@@ -116,6 +116,8 @@ export interface WheelRig {
   spinner: THREE.Group;
   radius: number;
   front: boolean;
+  /** Ángulo Y de reposo de la rueda (0 si apunta hacia delante). */
+  restYaw?: number;
 }
 
 export interface BuiltVehicle {

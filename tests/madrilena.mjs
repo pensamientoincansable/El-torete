@@ -484,22 +484,51 @@ const requiredKeys = [
   'slots.activeShort',
   'slots.backGame',
   'slots.otherCharacterHint',
+  'tutorial.body',
+  'tutorial.body.madrilena',
 ];
+const localeDicts = {};
 for (const locale of ['es', 'en', 'fr', 'pt']) {
-  const dict = JSON.parse(
-    readFileSync(resolve(root, `src/data/translations/${locale}.json`), 'utf8'),
-  );
+  const raw = readFileSync(resolve(root, `src/data/translations/${locale}.json`), 'utf8');
+  assert.doesNotMatch(raw, /\bnando\b/i, `${locale}.json todavía menciona a Nando`);
+  const dict = JSON.parse(raw);
+  localeDicts[locale] = dict;
   for (const key of requiredKeys) {
     assert.equal(typeof dict[key], 'string', `falta ${key} en ${locale}.json`);
     assert.ok(dict[key].length > 0, `${key} vacía en ${locale}.json`);
   }
+  assert.match(dict['mission.1.dialogue'], /\{name\}/, `${locale}: mission.1 sin {name}`);
+  assert.match(dict['mission.5.dialogue'], /\{name\}/, `${locale}: mission.5 sin {name}`);
+  assert.match(dict['tutorial.body'], /\{Name\}/, `${locale}: tutorial.body sin {Name}`);
+  assert.match(
+    dict['tutorial.body.madrilena'],
+    /\{Name\}/,
+    `${locale}: tutorial.body.madrilena sin {Name}`,
+  );
 }
+const esKeys = Object.keys(localeDicts.es).sort();
+for (const locale of ['en', 'fr', 'pt']) {
+  assert.deepEqual(
+    Object.keys(localeDicts[locale]).sort(),
+    esKeys,
+    `claves desalineadas entre es.json y ${locale}.json`,
+  );
+}
+assert.match(localeDicts.en['tutorial.body.madrilena'], /\bshe\b.*\bher\b/);
+assert.match(localeDicts.fr['tutorial.body.madrilena'], /\belle\b/);
+assert.match(localeDicts.es['game.pauseTitle'], /\{name\}/);
+assert.match(localeDicts.es['shop.notEnough'], /\{name\}/);
+assert.match(localeDicts.es['side.deliveryDone'], /\{name\}/);
 
-// 5. Verificar protección de `sharedGeometry` en `vehicle.ts`.
+// 5. Verificar protección de `sharedGeometry`, ausencia de `transmission` en fachadas e inicial HUD.
 const vehicleSource = readFileSync(resolve(root, 'src/entities/vehicle.ts'), 'utf8');
 assert.match(vehicleSource, /if \(!object\.userData\.sharedGeometry\)/);
 const cacheSource = readFileSync(resolve(root, 'src/entities/vehicle-model-cache.ts'), 'utf8');
 assert.match(cacheSource, /child\.userData\.sharedGeometry = true/);
+const facadesSource = readFileSync(resolve(root, 'src/scenes/facades.ts'), 'utf8');
+assert.doesNotMatch(facadesSource, /\btransmission\s*:/);
+const hudSource = readFileSync(resolve(root, 'src/ui/hud.ts'), 'utf8');
+assert.match(hudSource, /chapter === 1 \? 'M' : 'L'/);
 
 console.log(
   'Madrileña + vehículos + ranuras 5+5: 28 huesos, 8 clips, 64.476 triángulos (1,68 m), ' +

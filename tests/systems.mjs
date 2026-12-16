@@ -1373,6 +1373,24 @@ if (
     minPairDist >= 2.2,
     `vehículos de tráfico solapados durante la simulación (mín=${minPairDist.toFixed(2)} m)`,
   );
+  // El descarte por distancia oculta el grupo lejano sin detener la simulación.
+  const farOrigin = { x: 10000, z: 10000 };
+  traffic.update(0.1, undefined, farOrigin, 120, 36);
+  assert.ok(
+    traffic.root.children.every((child) => !child.visible),
+    'los coches lejanos deben ocultarse fuera de maxDistance',
+  );
+  // Llamar a setDensity con el mismo valor no debe volver a mostrar los coches descartados.
+  traffic.setDensity(1);
+  assert.ok(
+    traffic.root.children.every((child) => !child.visible),
+    'setDensity sin cambios no debe deshacer el descarte por distancia',
+  );
+  traffic.update(0.1, undefined, { x: 0, z: 0 }, 2000, 60);
+  assert.ok(
+    traffic.root.children.some((child) => child.visible),
+    'los coches vuelven a mostrarse al entrar en maxDistance',
+  );
   traffic.dispose();
   console.log(
     `Tráfico: flota vectorial y rotondas probadas durante 60 s (separación mín ${minPairDist.toFixed(2)} m).`,

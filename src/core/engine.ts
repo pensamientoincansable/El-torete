@@ -1,11 +1,12 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { isMobileDevice } from './quality';
 import type { GraphicsSettings } from './types';
 
-/** Configura el contexto una sola vez y evita el antialias caro en perfiles bajos. */
+/** Configura el contexto una sola vez y evita el antialias caro en perfiles bajos o móvil. */
 export function createRenderer(settings: GraphicsSettings): THREE.WebGLRenderer {
   const renderer = new THREE.WebGLRenderer({
-    antialias: settings.resolutionScale >= 0.95,
+    antialias: !isMobileDevice() && settings.resolutionScale >= 0.95,
     alpha: false,
     powerPreference: 'high-performance',
     stencil: false,
