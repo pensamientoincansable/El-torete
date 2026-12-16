@@ -69,8 +69,7 @@ export function buildHistoricStreetSurfaces(options: StreetSurfaceOptions): THRE
       // La acera céntrica lleva baldosas y la de edificio hormigón liso: se elige por el centro
       // de cada polígono, no por el material único de toda la calle.
       const centroid = ringCentroid(outer);
-      const resolved =
-        typeof material === 'function' ? material(centroid.x, centroid.z) : material;
+      const resolved = typeof material === 'function' ? material(centroid.x, centroid.z) : material;
       const mesh = new THREE.Mesh(new THREE.ShapeGeometry(shape), resolved);
       mesh.rotation.x = -Math.PI / 2;
       mesh.position.y = height;

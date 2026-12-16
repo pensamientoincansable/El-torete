@@ -1,6 +1,12 @@
 import * as THREE from 'three';
-import type { VehicleDefinition, DriverConfig } from '../data/vehicles';
-import { buildVehicle, type VehicleDriver, type WheelRig } from './vehicle-model';
+import { DEFAULT_CHARACTER, type PlayableCharacter } from '../core/types';
+import type { VehicleDefinition } from '../data/vehicles';
+import {
+  applyDriverPlacement,
+  buildVehicle,
+  type VehicleDriver,
+  type WheelRig,
+} from './vehicle-model';
 import type { ExhaustEmitterState, ExhaustSmokeSystem } from './exhaust-smoke';
 import { instantiateVehicleModel, loadVehicleTemplate } from './vehicle-model-cache';
 
@@ -38,14 +44,15 @@ export class VehicleEntity {
   private lastThrottle = 0;
   private readonly exhaust: ExhaustEmitterState = { accumulator: 0 };
   private glbModel: THREE.Group | null = null;
-  /** Altura de asiento del ancla del conductor, sin el ajuste de techo (para no acumular). */
-  private seatHeight = 0;
-  /** Altura física del sillín/asiento en el GLB, antes del offset de la cadera del personaje. */
-  private seatAnchorY: number | null = null;
+  private glbBounds: THREE.Box3 | null = null;
   private glbPaintable: THREE.MeshStandardMaterial[] = [];
   private disposed = false;
 
-  constructor(definition: VehicleDefinition, position = definition.spawn) {
+  constructor(
+    definition: VehicleDefinition,
+    position = definition.spawn,
+    playerCharacter: PlayableCharacter = DEFAULT_CHARACTER,
+  ) {
     this.definition = definition;
     this.fuelCapacity =
       definition.bodyStyle === 'motorcycle'
@@ -63,15 +70,14 @@ export class VehicleEntity {
             : 8;
     this.fuel = this.fuelCapacity * 0.45;
     this.paint = definition.paint;
-    // En los coches que puede conducir el jugador, el conductor es el protagonista.
-    const built = buildVehicle(definition, true, true);
+    // En los coches que puede conducir el jugador, el conductor es el protagonista activo.
+    const built = buildVehicle(definition, true, playerCharacter);
     this.root.add(built.group);
     this.wheels = built.wheels;
     this.driverRig = built.driver;
     if (this.driverRig) {
-      this.seatHeight = this.driverRig.root.position.y;
-      // El personaje del conductor carga en segundo plano: cuando llega, se reaplica la
-      // visibilidad (si el jugador ya iba al volante, aparece; si no, sigue oculto).
+      // El personaje del conductor carga en segundo plano: cuando llega, se recalcula su asiento
+      // y se reaplica la visibilidad (si el jugador ya iba al volante, aparece; si no, sigue oculto).
       this.driverRig.onReady = () => {
         this.seatDriver();
         this.applyPerspectiveVisibility();
@@ -97,6 +103,7 @@ export class VehicleEntity {
           const instance = instantiateVehicleModel(template, definition);
           // El modelo se cuelga de la raíz (no del LOD procedural): sobrevive a los cambios de nivel.
           this.glbModel = instance.model;
+          this.glbBounds = new THREE.Box3().setFromObject(instance.model);
           this.glbPaintable = instance.paintable;
           this.root.add(instance.model);
           if (definition.id !== 'personal-car') this.applyPaint(this.paint);
@@ -104,21 +111,6 @@ export class VehicleEntity {
           if (this.driverRig) {
             this.driverRig.root.removeFromParent();
             this.root.add(this.driverRig.root);
-            const bounds = new THREE.Box3().setFromObject(instance.model);
-            const size = bounds.getSize(new THREE.Vector3());
-            const hipHeight = this.driverRig.hipHeight;
-            const seatRatio = this.definition.bodyStyle === 'motorcycle' ? 0.44 : 0.34;
-            const seatY = bounds.min.y + size.y * seatRatio;
-            const seatX =
-              this.definition.bodyStyle === 'motorcycle' ? 0 : -this.definition.width * 0.17;
-            const seatZ = this.definition.bodyStyle === 'motorcycle' ? 0.1 : 0.05;
-            this.driverRig.root.position.set(seatX, seatY, seatZ);
-            this.driverRig.root.rotation.y = Math.PI; // frente del pasajero hacia el morro (-Z).
-            // El ancla de la animación está en la cadera; la cadera se apoya en el sillín, no los
-            // pies del rig. Al llegar el esqueleto se recalcula con su escala real.
-            this.seatAnchorY = seatY;
-            this.seatHeight = seatY - hipHeight * (this.driverRig.character?.root.scale.y ?? 0.5);
-            this.driverRig.root.position.y = this.seatHeight;
             this.seatDriver();
           }
           this.applyPerspectiveVisibility();
@@ -130,32 +122,19 @@ export class VehicleEntity {
   }
 
   /**
-   * En coches con techo el conductor se sienta dentro: la cabeza no sobresale del techo.
-   * Solo baja al conductor; los coches sin techo y las motos lo dejan como está.
-   *
-   * Necesita las **dos** cajas: la del techo del modelo y la del personaje. Si el personaje aún
-   * no ha cargado, la caja del conductor sale vacía (min > max) y el ajuste lo mandaría al suelo;
-   * el `onReady` aporta esa mitad y vuelve a llamar aquí.
+   * Coloca al conductor apoyando la pelvis sobre el asiento/sillín configurado y, en vehículos con
+   * techo, limita la escala lo mínimo necesario para que la cabeza no sobresalga del techo real
+   * (sin confundir antenas con el techo). Idempotente tanto antes como después de cargar el GLB.
    */
   private seatDriver(): void {
     const driver = this.driverRig;
-    if (!driver || !this.glbModel || !driver.character) return;
-    const cfg: DriverConfig = this.definition.driver ?? {};
-    const hipHeight = driver.hipHeight;
-    // El punto de anclaje cambia con la escala que eligió el rig de cada vehículo.
-    if (this.seatAnchorY !== null) {
-      this.seatHeight = this.seatAnchorY - hipHeight * driver.character.root.scale.y;
+    if (!driver) return;
+    const placement = applyDriverPlacement(driver, this.definition, this.glbBounds);
+    if (this.definition.driver?.seatX !== undefined) {
+      this.eye.x = placement.seatX;
+      this.eye.y = placement.seatY + driver.metrics.eyeAboveSeat * placement.driverScale;
+      this.eye.z = placement.seatZ - 0.12;
     }
-    // Idempotente: se llama al llegar el GLB y otra vez al cargar el personaje. El desplazamiento
-    // se calcula desde la cadera apoyada en el asiento, no se acumula sobre la posición anterior.
-    driver.root.position.y = this.seatHeight;
-    if (this.definition.driverOpen || this.definition.bodyStyle === 'motorcycle') return;
-    this.root.updateMatrixWorld(true);
-    const roofY = new THREE.Box3().setFromObject(this.glbModel).max.y;
-    const headY = new THREE.Box3().setFromObject(driver.root).max.y;
-    if (!Number.isFinite(roofY) || !Number.isFinite(headY)) return;
-    const clearance = cfg.headroomClearance ?? 0.12;
-    driver.root.position.y += Math.min(0, roofY - clearance - headY);
   }
 
   get position(): THREE.Vector3 {
@@ -361,11 +340,18 @@ export class VehicleEntity {
 
   dispose(): void {
     this.disposed = true;
+    if (this.driverRig) {
+      this.driverRig.onReady = null;
+      this.driverRig.character?.dispose();
+      this.driverRig.character = null;
+      this.driverRig.root.removeFromParent();
+    }
     const geometries = new Set<THREE.BufferGeometry>();
     const materials = new Set<THREE.Material>();
     this.root.traverse((object) => {
       if (!(object instanceof THREE.Mesh)) return;
-      geometries.add(object.geometry);
+      // No destruir geometrías compartidas de las plantillas de vehículos o personajes cacheados.
+      if (!object.userData.sharedGeometry) geometries.add(object.geometry);
       const objectMaterials = Array.isArray(object.material) ? object.material : [object.material];
       objectMaterials.forEach((material) => materials.add(material));
     });
@@ -380,33 +366,22 @@ export function createTrafficCar(definition: VehicleDefinition): THREE.Group {
     built.group.visible = false;
     return built.group;
   }
-  // El tráfico usa exclusivamente modelos GLB versionados; no deja visible el coche low-poly.
+  // El tráfico usa exclusivamente modelos GLB versionados; no deja visible el coche low-poly
+  // ni al conductor flotando mientras se descarga la carrocería.
   built.visual.visible = false;
-  if (built.driver) built.driver.root.visible = true;
+  if (built.driver) built.driver.root.visible = false;
   if (typeof window !== 'undefined') {
     void loadVehicleTemplate(definition.modelUrl, definition.modelYaw ?? Math.PI)
       .then((template) => {
         const instance = instantiateVehicleModel(template, definition);
+        const bounds = new THREE.Box3().setFromObject(instance.model);
         built.group.add(instance.model);
         if (built.driver) {
           built.driver.root.removeFromParent();
           built.group.add(built.driver.root);
-          const bounds = new THREE.Box3().setFromObject(instance.model);
-          const size = bounds.getSize(new THREE.Vector3());
-          const hipHeight = built.driver.hipHeight;
-          const seatRatio = definition.bodyStyle === 'motorcycle' ? 0.44 : 0.34;
-          const seatY = bounds.min.y + size.y * seatRatio;
-          built.driver.root.position.set(
-            definition.bodyStyle === 'motorcycle' ? 0 : -definition.width * 0.17,
-            seatY - hipHeight * (built.driver.character?.root.scale.y ?? 0.5),
-            definition.bodyStyle === 'motorcycle' ? -0.18 : 0.05,
-          );
-          built.driver.root.rotation.y = Math.PI;
+          applyDriverPlacement(built.driver, definition, bounds);
           built.driver.onReady = () => {
-            if (built.driver?.character) {
-              built.driver.root.position.y =
-                seatY - hipHeight * built.driver.character.root.scale.y;
-            }
+            if (built.driver) applyDriverPlacement(built.driver, definition, bounds);
           };
           built.driver.root.visible = true;
         }

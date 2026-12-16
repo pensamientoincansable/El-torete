@@ -274,9 +274,9 @@ for (const street of MADRID_STREETS) {
     const b = points[i];
     const steps = Math.ceil(Math.hypot(b.x - a.x, b.z - a.z) / 0.5);
     for (let j = 0; j < steps; j++) {
-      const x = a.x + (b.x - a.x) * j / steps;
-      const z = a.z + (b.z - a.z) * j / steps;
-      const distance = Math.min(...ROUNDABOUTS.map(r => Math.hypot(r.x - x, r.z - z)));
+      const x = a.x + ((b.x - a.x) * j) / steps;
+      const z = a.z + ((b.z - a.z) * j) / steps;
+      const distance = Math.min(...ROUNDABOUTS.map((r) => Math.hypot(r.x - x, r.z - z)));
       const location = `${street.id} (${x.toFixed(2)}, ${z.toFixed(2)})`;
       assert.ok(distance > RING.inner + 1, `Ruta sobre jardín: ${location}`);
       probe.ray.origin.set(x, 2, z);
@@ -298,13 +298,26 @@ assert.ok(
   lampSpots.every((spot) => !isMadridRoad(spot.x, spot.z)),
   'farola colocada sobre calzada',
 );
+for (let i = 0; i < lampSpots.length; i += 1) {
+  for (let j = i + 1; j < lampSpots.length; j += 1) {
+    const gap = Math.hypot(lampSpots[i].x - lampSpots[j].x, lampSpots[i].z - lampSpots[j].z);
+    assert.ok(gap >= 9.9, `farolas demasiado juntas (${gap.toFixed(2)} m)`);
+  }
+}
 
 assert.equal(PARKING_LOTS.length, 4, 'deben existir cuatro aparcamientos');
 assert.equal(PARKING_SPOTS.length, 16, 'cada aparcamiento debe tener cuatro plazas');
 assert.equal(new Set(PARKING_SPOTS.map((spot) => `${spot.x},${spot.z}`)).size, 16);
 
-assert.equal(VEHICLES.length, 6, 'solo se publican modelos texturizados incluidos en el repositorio');
-assert.ok(VEHICLES.every((vehicle) => vehicle.modelUrl), 'ningún vehículo jugable es low-poly sin asset');
+assert.equal(
+  VEHICLES.length,
+  6,
+  'solo se publican modelos texturizados incluidos en el repositorio',
+);
+assert.ok(
+  VEHICLES.every((vehicle) => vehicle.modelUrl),
+  'ningún vehículo jugable es low-poly sin asset',
+);
 
 const storage = new Map();
 globalThis.localStorage = {
@@ -1329,10 +1342,13 @@ if (
 ) {
   const traffic = new HistoricTrafficSystemForTest(new TrafficSignalSystemForTest());
   traffic.setDensity(1);
+  let minPairDist = Infinity;
   for (let frame = 0; frame < 3600; frame += 1) {
     traffic.update(1 / 60);
     if (frame % 30 !== 0) continue;
-    for (const vehicle of traffic.root.children) {
+    const cars = traffic.root.children;
+    for (let i = 0; i < cars.length; i += 1) {
+      const vehicle = cars[i];
       assert.ok(
         isMadridRoad(vehicle.position.x, vehicle.position.z, 0.5) ||
           ROUNDABOUTS.some((roundabout) => {
@@ -1344,8 +1360,21 @@ if (
           }),
         `vehículo fuera de calzada vectorial: ${vehicle.position.x.toFixed(2)}, ${vehicle.position.z.toFixed(2)}`,
       );
+      for (let j = i + 1; j < cars.length; j += 1) {
+        const d = Math.hypot(
+          vehicle.position.x - cars[j].position.x,
+          vehicle.position.z - cars[j].position.z,
+        );
+        if (d < minPairDist) minPairDist = d;
+      }
     }
   }
+  assert.ok(
+    minPairDist >= 2.2,
+    `vehículos de tráfico solapados durante la simulación (mín=${minPairDist.toFixed(2)} m)`,
+  );
   traffic.dispose();
-  console.log('Tráfico: flota vectorial y rotondas probadas durante 60 s.');
+  console.log(
+    `Tráfico: flota vectorial y rotondas probadas durante 60 s (separación mín ${minPairDist.toFixed(2)} m).`,
+  );
 }

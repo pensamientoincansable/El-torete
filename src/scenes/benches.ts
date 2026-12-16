@@ -2,32 +2,31 @@
  * Bancos de barrio: dónde van y cómo se fabrican con los materiales urbanos.
  *
  * ## Estilo
- * Asiento de **tablones de madera** (textura `Wood`) y **soportes de piedra o metal** (texturas
- * `Stone` / `Metal`), como el mobiliario de las plazas y aceras de los ochenta. Cada banco lleva
- * tres tablones con juntas pequeñas y dos soportes en los extremos; la mitad de los bancos
- * apunta a la piedra y la otra mitad al metal, para que no se vean todos iguales.
+ * Banco clásico madrileño de los ochenta: asiento de **tres listones largos de madera**
+ * (orientados a lo largo del banco, con pequeñas juntas entre sí), **respaldo inclinado de dos
+ * listones** y **dos patas/bastidores de piedra o metal** en los extremos apoyados directamente
+ * sobre la acera.
  *
  * ## Colocación
- * Van en la **acera**, a una distancia fija del eje de la calle (la fila de la calzada), a intervalos
- * regulares y lejos de cruces, rotondas, edificios, farolas y otros bancos. Seplan aparte del mundo
- * porque tanto el planificador de árboles como el de multitudes necesitan saber dónde están para
- * no solaparlos.
+ * Van en la **acera**, a una distancia fija del eje de la calle, a intervalos regulares y lejos de
+ * cruces semaforizados, rotondas, edificios, farolas y otros bancos. Se planifican aparte porque
+ * tanto el planificador de árboles como el de multitudes necesitan saber dónde están.
  */
 
 import * as THREE from 'three';
 import { MADRID_STREETS, isMadridRoad, streetJunction } from '../data/madrid-street-plan';
-import { ROUNDABOUT_BLOCK, nearRoundabout } from './city-layout';
+import { ROUNDABOUT_BLOCK, SIGNAL_INTERSECTIONS, nearRoundabout } from './city-layout';
 
 /** Distancia entre bancos consecutivos de la misma acera. */
 export const BENCH_SPACING = 26;
-/** Distancia del eje de la calle al centro del banco (la acera va de la calzada al pie de edificio). */
-const BENCH_OFFSET_RATIO = 1.2;
+/** Distancia del borde de la calzada al centro del banco. */
+const BENCH_OFFSET_RATIO = 1.45;
 /** Radio que ocupa un banco para no plantar un árbol encima ni solaparlos entre sí. */
-export const BENCH_CLEARANCE = 0.95;
+export const BENCH_CLEARANCE = 1.05;
 /** Máximo de bancos para no cargar el escenario; se reparten por todo el trazado. */
 const BENCH_LIMIT = 22;
 /** Distancia mínima entre dos bancos. */
-const BENCH_MIN_GAP = 3;
+const BENCH_MIN_GAP = 4.5;
 
 export interface BenchSpot {
   x: number;
@@ -82,8 +81,9 @@ export function planBenchSpots(
           const towardRoadZ = -side * nz;
           const x = a.x + dx * t + side * nx * offset;
           const z = a.z + dz * t + side * nz * offset;
-          if (isMadridRoad(x, z, 0.6)) continue;
-          if (nearRoundabout(x, z, ROUNDABOUT_BLOCK + 1)) continue;
+          if (isMadridRoad(x, z, 0.7)) continue;
+          if (nearRoundabout(x, z, ROUNDABOUT_BLOCK + 1.4)) continue;
+          if (SIGNAL_INTERSECTIONS.some((s) => Math.hypot(s.x - x, s.z - z) < 9.5)) continue;
           if (blocked.some((rect) => insideRect(x, z, BENCH_CLEARANCE, rect))) continue;
           if (spots.some((other) => Math.hypot(other.x - x, other.z - z) < BENCH_MIN_GAP)) continue;
           spots.push({
@@ -115,21 +115,26 @@ export function benchFootprints(
   }));
 }
 
-// Dimensiones del banco (en su sistema local: largo en X, profundidad en Z, mirando a +Z).
-const PLANKS_PER_BENCH = 3;
-const PLANK_WIDTH = 0.5;
-const PLANK_THICKNESS = 0.05;
-const PLANK_DEPTH = 0.5;
-const PLANK_OFFSETS = [-0.52, 0, 0.52];
-const SEAT_Y = 0.475;
-const SUPPORT_DEPTH = 0.5;
-const SUPPORT_HEIGHT = 0.45;
-const SUPPORT_Y = SUPPORT_HEIGHT / 2;
-const SUPPORT_X = 0.62;
+// Dimensiones del banco (sistema local: largo en X, profundidad en Z, mirando a +Z).
+const SIDEWALK_Y = 0.085;
+const SLAT_LENGTH = 1.66;
+const SLAT_THICKNESS = 0.045;
+const SEAT_SLAT_DEPTH = 0.13;
+const SEAT_Z_OFFSETS = [-0.145, 0, 0.145] as const;
+const SEAT_Y = SIDEWALK_Y + 0.39;
+const BACK_TILT = -0.18;
+const BACK_SLATS: ReadonlyArray<{ y: number; z: number }> = [
+  { y: SEAT_Y + 0.21, z: -0.235 },
+  { y: SEAT_Y + 0.37, z: -0.265 },
+];
+const SUPPORT_HEIGHT = SEAT_Y - SIDEWALK_Y - SLAT_THICKNESS / 2 + 0.01;
+const SUPPORT_Y = SIDEWALK_Y + SUPPORT_HEIGHT / 2;
+const SUPPORT_DEPTH = 0.44;
+const SUPPORT_X = 0.64;
 
 /**
- * Construye los bancos como mallas instanciadas: una por tablón (madera), una por soporte de
- * piedra y otra por soporte de metal. Así los cientos de bancos comparten geometría y material.
+ * Construye los bancos como mallas instanciadas: listones continuos de asiento y respaldo en madera,
+ * y patas/montantes en piedra o metal. Así todos los bancos comparten geometría y material.
  */
 export function buildBenches(
   root: THREE.Group,
@@ -140,62 +145,89 @@ export function buildBenches(
   const stoneCount = spots.filter((spot) => spot.support === 'stone').length;
   const metalCount = spots.length - stoneCount;
 
-  const planks = new THREE.InstancedMesh(
-    new THREE.BoxGeometry(PLANK_WIDTH, PLANK_THICKNESS, PLANK_DEPTH),
+  const slatsPerBench = SEAT_Z_OFFSETS.length + BACK_SLATS.length;
+  const slats = new THREE.InstancedMesh(
+    new THREE.BoxGeometry(SLAT_LENGTH, SLAT_THICKNESS, SEAT_SLAT_DEPTH),
     materials.wood,
-    spots.length * PLANKS_PER_BENCH,
+    spots.length * slatsPerBench,
   );
-  const stoneSupports = new THREE.InstancedMesh(
-    new THREE.BoxGeometry(0.16, SUPPORT_HEIGHT, SUPPORT_DEPTH),
-    materials.stone,
-    stoneCount * 2,
-  );
-  const metalSupports = new THREE.InstancedMesh(
-    new THREE.BoxGeometry(0.09, SUPPORT_HEIGHT, SUPPORT_DEPTH),
+  const stoneLegs =
+    stoneCount > 0
+      ? new THREE.InstancedMesh(
+          new THREE.BoxGeometry(0.14, SUPPORT_HEIGHT, SUPPORT_DEPTH),
+          materials.stone,
+          stoneCount * 2,
+        )
+      : null;
+  const metalLegs =
+    metalCount > 0
+      ? new THREE.InstancedMesh(
+          new THREE.BoxGeometry(0.075, SUPPORT_HEIGHT, SUPPORT_DEPTH),
+          materials.metal,
+          metalCount * 2,
+        )
+      : null;
+  const uprights = new THREE.InstancedMesh(
+    new THREE.BoxGeometry(0.055, 0.46, 0.055),
     materials.metal,
-    metalCount * 2,
+    spots.length * 2,
   );
 
-  const dummy = new THREE.Object3D();
-  let plankIndex = 0;
+  const base = new THREE.Object3D();
+  const local = new THREE.Object3D();
+  const combined = new THREE.Matrix4();
+  let slatIndex = 0;
   let stoneIndex = 0;
   let metalIndex = 0;
+  let uprightIndex = 0;
+
+  const place = (
+    mesh: THREE.InstancedMesh,
+    index: number,
+    lx: number,
+    ly: number,
+    lz: number,
+    rx = 0,
+  ): void => {
+    local.position.set(lx, ly, lz);
+    local.rotation.set(rx, 0, 0);
+    local.scale.set(1, 1, 1);
+    local.updateMatrix();
+    combined.multiplyMatrices(base.matrix, local.matrix);
+    mesh.setMatrixAt(index, combined);
+  };
+
   for (const spot of spots) {
-    dummy.position.set(spot.x, 0, spot.z);
-    dummy.rotation.set(0, spot.yaw, 0);
-    for (const offset of PLANK_OFFSETS) {
-      dummy.position.set(spot.x, SEAT_Y, spot.z);
-      dummy.scale.set(1, 1, 1);
-      // El tablón queda desplazado en X respecto del banco; se aplica tras la rotación.
-      dummy.updateMatrix();
-      const matrix = dummy.matrix.clone();
-      matrix.multiply(new THREE.Matrix4().makeTranslation(offset, 0, 0));
-      planks.setMatrixAt(plankIndex, matrix);
-      plankIndex += 1;
+    base.position.set(spot.x, 0, spot.z);
+    base.rotation.set(0, spot.yaw, 0);
+    base.scale.set(1, 1, 1);
+    base.updateMatrix();
+
+    for (const zOffset of SEAT_Z_OFFSETS) {
+      place(slats, slatIndex, 0, SEAT_Y, zOffset);
+      slatIndex += 1;
     }
-    const support = spot.support === 'stone' ? stoneSupports : metalSupports;
-    const index = spot.support === 'stone' ? stoneIndex : metalIndex;
-    for (const sign of [-1, 1]) {
-      dummy.position.set(spot.x, SUPPORT_Y, spot.z);
-      dummy.rotation.set(0, spot.yaw, 0);
-      dummy.scale.set(1, 1, 1);
-      dummy.updateMatrix();
-      const matrix = dummy.matrix.clone();
-      matrix.multiply(new THREE.Matrix4().makeTranslation(sign * SUPPORT_X, 0, 0));
-      support.setMatrixAt(index * 2 + (sign < 0 ? 0 : 1), matrix);
+    for (const back of BACK_SLATS) {
+      // Listón girado casi vertical para formar el respaldo inclinado hacia atrás.
+      place(slats, slatIndex, 0, back.y, back.z, Math.PI / 2 + BACK_TILT);
+      slatIndex += 1;
+    }
+    const legMesh = spot.support === 'stone' ? stoneLegs : metalLegs;
+    const legIndex = spot.support === 'stone' ? stoneIndex : metalIndex;
+    for (const [offsetIndex, sign] of ([-1, 1] as const).entries()) {
+      if (legMesh) place(legMesh, legIndex * 2 + offsetIndex, sign * SUPPORT_X, SUPPORT_Y, 0);
+      place(uprights, uprightIndex, sign * SUPPORT_X, SEAT_Y + 0.19, -0.268, BACK_TILT);
+      uprightIndex += 1;
     }
     if (spot.support === 'stone') stoneIndex += 1;
     else metalIndex += 1;
   }
 
-  planks.instanceMatrix.needsUpdate = true;
-  stoneSupports.instanceMatrix.needsUpdate = true;
-  metalSupports.instanceMatrix.needsUpdate = true;
-  planks.castShadow = true;
-  planks.receiveShadow = true;
-  stoneSupports.castShadow = true;
-  stoneSupports.receiveShadow = true;
-  metalSupports.castShadow = true;
-  metalSupports.receiveShadow = true;
-  root.add(planks, stoneSupports, metalSupports);
+  for (const mesh of [slats, stoneLegs, metalLegs, uprights]) {
+    if (!mesh) continue;
+    mesh.instanceMatrix.needsUpdate = true;
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    root.add(mesh);
+  }
 }

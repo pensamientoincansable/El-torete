@@ -1,7 +1,16 @@
 import type * as THREE from 'three';
 import type { I18n } from '../core/i18n';
 import { displayKey, type InputManager } from '../core/input';
-import type { CameraMode, GameSave, InputAction, PostEffect } from '../core/types';
+import type {
+  CameraMode,
+  GameSave,
+  InputAction,
+  Locale,
+  PlayableCharacter,
+  PostEffect,
+} from '../core/types';
+import { PLAYABLE_CHARACTERS } from '../core/types';
+import { characterSlotRange, normalizeCharacter, SLOTS_PER_CHARACTER } from '../core/save';
 import { WORLD_MARKERS } from '../data/missions';
 import { MADRID_JUNCTIONS, MADRID_STREETS, streetJunction } from '../data/madrid-street-plan';
 import { DriftTrack } from '../scenes/drift-track';
@@ -51,12 +60,25 @@ export interface GameHudCallbacks {
   onBuy: (itemId: string) => void;
   onResume: () => void;
   onSave: () => void;
+  onLoad: () => void;
   onSlots: () => void;
   onSettings: () => void;
   onMainMenu: () => void;
 }
 
+export interface PauseSlotsOptions {
+  saves: Array<GameSave | null>;
+  activeCharacter: PlayableCharacter;
+  activeSlot: number;
+  initialTab?: PlayableCharacter;
+  onBack: () => void;
+  onSaveSlot: (slot: number) => void;
+  onLoadSave: (save: GameSave) => void;
+  onOpenArchive: () => void;
+}
+
 type ModalType = 'none' | 'dialog' | 'market' | 'hotwire' | 'pause' | 'finish';
+type PauseView = 'main' | 'save' | 'load';
 
 type StickSide = 'move' | 'look';
 
@@ -87,6 +109,7 @@ export class GameHud {
   private readonly toastElement: HTMLElement;
   private toastTimer: number | undefined;
   private modal: ModalType = 'none';
+  private pauseView: PauseView = 'main';
   private hotwireTarget = 0.58;
   private dialogueClose: (() => void) | null = null;
   /**
@@ -214,7 +237,7 @@ export class GameHud {
           <span><small data-prompt-name></small><b data-prompt-label></b></span>
           <span class="interaction-prompt__arrow" aria-hidden="true">↗</span>
         </div>
-        <div class="hud-bottom-hint"><span class="key-chip">ESC</span> ${i18n.t('game.pause')} <span class="key-chip">V</span> ${i18n.t('game.cameraShort')} <span class="key-chip">${displayKey(input.getBindings().crouch)}</span> ${i18n.t('game.mobileCrouch')} <span class="key-chip">${displayKey(input.getBindings().useItem)}</span> ${i18n.t('game.useItem')} <span class="hud-bottom-hint__weather" data-weather-detail>${i18n.t('game.day')}</span></div>
+        <div class="hud-bottom-hint"><span class="key-chip">ESC</span> ${i18n.t('game.pause').replace(/^[^·]+·\s*/, '')} <span class="key-chip">V</span> ${i18n.t('game.cameraShort')} <span class="key-chip">${displayKey(input.getBindings().crouch)}</span> ${i18n.t('game.mobileCrouch')} <span class="key-chip">${displayKey(input.getBindings().useItem)}</span> ${i18n.t('game.useItem')} <span class="hud-bottom-hint__weather" data-weather-detail>${i18n.t('game.day')}</span></div>
         <div class="debug-readout" data-debug hidden></div>
         <div class="touch-hint" data-touch-hint>${i18n.t('game.touchHint')}</div>
         <div class="touch-stick touch-stick--move" data-stick="move" aria-hidden="true"><div class="touch-stick__ring"></div><div class="touch-stick__knob" data-stick-knob="move"></div><span class="touch-stick__label" data-stick-label>${i18n.t('game.touchMove')}</span></div>
@@ -467,17 +490,27 @@ export class GameHud {
     if (target) target.style.left = `${this.hotwireTarget * 100}%`;
   }
 
-  showPause(timeScale = 60, onTimeScale?: (scale: number) => void): void {
+  get pauseSubmenu(): PauseView {
+    return this.pauseView;
+  }
+
+  showPause(
+    timeScale = 60,
+    onTimeScale?: (scale: number) => void,
+    character?: PlayableCharacter,
+  ): void {
     this.modal = 'pause';
+    this.pauseView = 'main';
     const modalRoot = this.root.querySelector<HTMLElement>('[data-modal-root]');
     if (!modalRoot) return;
+    const activeCharacter = character ?? normalizeCharacter(this.lastFrame?.save.character);
     modalRoot.innerHTML = `
       <section class="dialog-shade dialog-shade--pause" role="dialog" aria-modal="true" aria-labelledby="pause-title">
-        <div class="pause-card"><div class="pause-card__header"><span class="eyebrow">BB / 1985</span><span class="pause-card__pause">Ⅱ</span></div>
+        <div class="pause-card"><div class="pause-card__header"><span class="eyebrow">BB / 1985</span><span class="character-badge character-badge--${activeCharacter}">${escapeHtml(this.i18n.t(`character.${activeCharacter}`))}</span><span class="pause-card__pause">Ⅱ</span></div>
           <h2 id="pause-title">${this.i18n.t('game.pauseTitle')}</h2><p>${this.i18n.t('game.resumeHint')}</p>
           <label class="pause-time"><span>${this.i18n.t('game.timeSpeed')}</span><input type="range" min="0" max="1000" step="1" value="${timeScaleToSlider(timeScale)}" data-time-speed aria-label="${this.i18n.t('game.timeSpeed')}"/><output data-time-speed-label>${this.timeSpeedLabel(timeScale)}</output></label>
           <p class="pause-time__hint">${this.i18n.t('game.timeSpeedHint')}</p>
-          <div class="pause-actions"><button class="button button--primary" type="button" data-resume>${this.i18n.t('game.resume')}</button><button class="button button--ghost" type="button" data-save>${this.i18n.t('game.save')}</button><button class="button button--ghost" type="button" data-slots>${this.i18n.t('slots.title')}</button><button class="button button--ghost" type="button" data-settings>${this.i18n.t('game.settings')}</button><button class="button button--ghost" type="button" data-menu>${this.i18n.t('game.returnMenu')}</button></div>
+          <div class="pause-actions"><button class="button button--primary" type="button" data-resume>${this.i18n.t('game.resume')}</button><button class="button button--ghost" type="button" data-save>${this.i18n.t('game.save')}</button><button class="button button--ghost" type="button" data-load>${this.i18n.t('game.load')}</button><button class="button button--ghost" type="button" data-settings>${this.i18n.t('game.settings')}</button><button class="button button--ghost" type="button" data-menu>${this.i18n.t('game.returnMenu')}</button></div>
           <div class="pause-card__foot">${this.i18n.t('game.pause')}</div></div>
       </section>`;
     const slider = modalRoot.querySelector<HTMLInputElement>('[data-time-speed]');
@@ -489,11 +522,147 @@ export class GameHud {
     });
     modalRoot.querySelector('[data-resume]')?.addEventListener('click', this.callbacks.onResume);
     modalRoot.querySelector('[data-save]')?.addEventListener('click', this.callbacks.onSave);
-    modalRoot.querySelector('[data-slots]')?.addEventListener('click', this.callbacks.onSlots);
+    modalRoot.querySelector('[data-load]')?.addEventListener('click', this.callbacks.onLoad);
     modalRoot
       .querySelector('[data-settings]')
       ?.addEventListener('click', this.callbacks.onSettings);
     modalRoot.querySelector('[data-menu]')?.addEventListener('click', this.callbacks.onMainMenu);
+  }
+
+  /**
+   * Selector integrado en el menú de pausa: en modo `save` muestra las 5 ranuras del protagonista
+   * activo; en modo `load` ofrece dos pestañas con las 5 ranuras de cada protagonista (5 + 5).
+   */
+  showPauseSlots(mode: 'save' | 'load', options: PauseSlotsOptions): void {
+    this.modal = 'pause';
+    this.pauseView = mode;
+    const modalRoot = this.root.querySelector<HTMLElement>('[data-modal-root]');
+    if (!modalRoot) return;
+    const locale: Locale = this.i18n.getLocale();
+    let selectedTab: PlayableCharacter =
+      mode === 'save' ? options.activeCharacter : (options.initialTab ?? options.activeCharacter);
+
+    const countFilled = (character: PlayableCharacter): number => {
+      const { start, end } = characterSlotRange(character);
+      let count = 0;
+      for (let slot = start; slot <= end; slot += 1) {
+        if (options.saves[slot - 1]) count += 1;
+      }
+      return count;
+    };
+
+    const formatDate = (timestamp: number): string =>
+      new Intl.DateTimeFormat(locale, { dateStyle: 'short', timeStyle: 'short' }).format(timestamp);
+
+    const render = (): void => {
+      const { start } = characterSlotRange(selectedTab);
+      const heading = mode === 'save' ? this.i18n.t('game.save') : this.i18n.t('game.load');
+      const subtitle =
+        mode === 'save'
+          ? this.i18n.t('pause.saveHint', {
+              name: this.i18n.t(`character.${options.activeCharacter}`),
+              total: SLOTS_PER_CHARACTER,
+            })
+          : this.i18n.t('pause.loadHint', { total: SLOTS_PER_CHARACTER });
+
+      modalRoot.innerHTML = `
+        <section class="dialog-shade dialog-shade--pause" role="dialog" aria-modal="true" aria-labelledby="pause-slots-title">
+          <div class="pause-card pause-card--slots">
+            <div class="pause-card__header">
+              <button class="icon-button pause-slots__back" type="button" aria-label="${escapeHtml(this.i18n.t('settings.back'))}" data-pause-back>←</button>
+              <span class="eyebrow">${escapeHtml(this.i18n.t('ui.archiveStamp'))}</span>
+              <span class="pause-slots__count">${countFilled(selectedTab)}/${SLOTS_PER_CHARACTER}</span>
+            </div>
+            <h2 id="pause-slots-title" class="pause-slots__title">${escapeHtml(heading)}</h2>
+            <p class="pause-slots__subtitle">${escapeHtml(subtitle)}</p>
+            ${
+              mode === 'load'
+                ? `<div class="pause-slots__tabs" role="tablist">
+                    ${PLAYABLE_CHARACTERS.map((character) => {
+                      const active = character === selectedTab;
+                      return `<button class="slots-tab slots-tab--compact ${active ? 'is-active' : ''}" type="button" role="tab" aria-selected="${active ? 'true' : 'false'}" data-pause-tab="${character}"><span>${escapeHtml(this.i18n.t(`character.${character}`))}</span><small>${countFilled(character)}/${SLOTS_PER_CHARACTER}</small></button>`;
+                    }).join('')}
+                  </div>`
+                : `<div class="pause-slots__owner"><span class="character-badge character-badge--${options.activeCharacter}">${escapeHtml(this.i18n.t(`character.${options.activeCharacter}`))}</span><span>${escapeHtml(this.i18n.t('character.slotsCount', { used: countFilled(options.activeCharacter), total: SLOTS_PER_CHARACTER }))}</span></div>`
+            }
+            <div class="pause-slots__list">
+              ${Array.from({ length: SLOTS_PER_CHARACTER }, (_, index) => {
+                const localNumber = index + 1;
+                const globalSlot = start + index;
+                const save = options.saves[globalSlot - 1] ?? null;
+                const isActive = options.activeSlot === globalSlot;
+                const saveCharacter = save ? normalizeCharacter(save.character) : null;
+                const disabled = mode === 'load' && !save;
+                const actionLabel =
+                  mode === 'save'
+                    ? save
+                      ? this.i18n.t('slots.overwrite')
+                      : this.i18n.t('slots.save')
+                    : save
+                      ? this.i18n.t('slots.loadShort')
+                      : this.i18n.t('slots.emptyShort');
+                const detail = save
+                  ? `${this.i18n.t('slots.chapter', { number: save.chapter })} · ${save.money.toLocaleString(locale)} ptas · ${formatDate(save.updatedAt)}`
+                  : this.i18n.t('slots.empty');
+                const title = save
+                  ? this.i18n.t(`mission.${Math.min(save.chapter, 5)}.title`)
+                  : this.i18n.t('slots.slot', { number: localNumber });
+                return `
+                  <button
+                    class="pause-slot ${save ? 'pause-slot--filled' : 'pause-slot--empty'} ${isActive ? 'is-active' : ''}"
+                    type="button"
+                    data-pause-slot="${globalSlot}"
+                    ${disabled ? 'disabled' : ''}
+                  >
+                    <span class="pause-slot__index">${String(localNumber).padStart(2, '0')}</span>
+                    <span class="pause-slot__info">
+                      <span class="pause-slot__row">
+                        <strong>${escapeHtml(title)}</strong>
+                        ${saveCharacter && mode === 'load' && saveCharacter !== selectedTab ? `<span class="character-badge character-badge--${saveCharacter}">${escapeHtml(this.i18n.t(`character.${saveCharacter}`))}</span>` : ''}
+                        ${isActive ? `<span class="pause-slot__active">${escapeHtml(this.i18n.t('slots.activeShort'))}</span>` : ''}
+                      </span>
+                      <span class="pause-slot__meta">${escapeHtml(detail)}</span>
+                    </span>
+                    <span class="pause-slot__cta">${escapeHtml(actionLabel)}</span>
+                  </button>`;
+              }).join('')}
+            </div>
+            <div class="pause-slots__footer">
+              <button class="button button--ghost button--compact" type="button" data-open-archive>${escapeHtml(this.i18n.t('slots.title'))}</button>
+              <button class="button button--ghost button--compact" type="button" data-pause-back>${escapeHtml(this.i18n.t('settings.back'))}</button>
+            </div>
+          </div>
+        </section>`;
+
+      modalRoot.querySelectorAll('[data-pause-back]').forEach((button) => {
+        button.addEventListener('click', options.onBack);
+      });
+      modalRoot
+        .querySelector('[data-open-archive]')
+        ?.addEventListener('click', options.onOpenArchive);
+      modalRoot.querySelectorAll<HTMLButtonElement>('[data-pause-tab]').forEach((button) => {
+        button.addEventListener('click', () => {
+          const next = button.dataset.pauseTab;
+          if (next === 'madrileno' || next === 'madrilena') {
+            selectedTab = next;
+            render();
+          }
+        });
+      });
+      modalRoot.querySelectorAll<HTMLButtonElement>('[data-pause-slot]').forEach((button) => {
+        button.addEventListener('click', () => {
+          const slot = Number(button.dataset.pauseSlot);
+          if (mode === 'save') {
+            options.onSaveSlot(slot);
+          } else {
+            const target = options.saves[slot - 1];
+            if (target) options.onLoadSave(target);
+          }
+        });
+      });
+    };
+
+    render();
   }
 
   private timeSpeedLabel(scale: number): string {
@@ -553,6 +722,7 @@ export class GameHud {
 
   closeModal(): void {
     this.modal = 'none';
+    this.pauseView = 'main';
     const modalRoot = this.root.querySelector<HTMLElement>('[data-modal-root]');
     if (modalRoot) modalRoot.innerHTML = '';
     const close = this.dialogueClose;

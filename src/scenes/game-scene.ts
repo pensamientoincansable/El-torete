@@ -8,13 +8,21 @@ import {
   createRenderer,
   resizeRenderer,
 } from '../core/engine';
-import type { CameraMode, GameSave, GraphicsSettings, KeyBindings } from '../core/types';
-import { saveManager } from '../core/save';
+import type {
+  CameraMode,
+  GameSave,
+  GraphicsSettings,
+  KeyBindings,
+  PlayableCharacter,
+} from '../core/types';
+import { characterSlotRange, normalizeCharacter, saveManager, toLocalSlot } from '../core/save';
 import { CHAPTERS, WORLD_MARKERS, type WorldMarkerDefinition } from '../data/missions';
 import { TIME_SCALE_DEFAULT, TIME_SCALE_MAX, TIME_SCALE_MIN } from './world';
 import { MARKET_ITEMS } from '../data/items';
 import { VEHICLES, vehicleValue } from '../data/vehicles';
 import { PARKING_SPOTS } from './parking-lots';
+import { makeCrateTexture } from '../core/procedural-textures';
+import { isMadridRoad } from '../data/madrid-street-plan';
 import { PlayerEntity } from '../entities/player';
 import { VehicleEntity } from '../entities/vehicle';
 import { loadVehicleTemplate } from '../entities/vehicle-model-cache';
@@ -29,6 +37,7 @@ import { PostPipeline } from '../core/post-pipeline';
 export interface GameSceneCallbacks {
   onSettings: (save: GameSave) => void;
   onSlots: (save: GameSave) => void;
+  onLoadSave: (save: GameSave) => void;
   onMenu: (save: GameSave) => void;
 }
 
@@ -112,6 +121,7 @@ export class GameScene {
   private readonly police = new PoliceSystem(this.reputation);
   private settings: GraphicsSettings;
   private save: GameSave;
+  private readonly character: PlayableCharacter;
   private activeVehicle: VehicleEntity | null = null;
   private selectedVehicle: VehicleEntity | null = null;
   private hotwireAttempts = 1;
@@ -306,6 +316,8 @@ export class GameScene {
     this.callbacks = callbacks;
     this.settings = { ...settings };
     this.save = save;
+    this.character = normalizeCharacter(save.character);
+    this.save.character = this.character;
     this.cameraYaw = save.player.yaw;
     this.save.vehicleStatus ??= {};
     this.save.vehiclePositions ??= {};
@@ -335,14 +347,21 @@ export class GameScene {
       settings.drawDistance + 90,
     );
     this.syncPost();
-    this.player = new PlayerEntity(save.player);
+    this.player = new PlayerEntity(save.player, this.character);
     this.world.add(this.player.root);
     const crate = save.crate;
-    this.crate.position.set(crate?.x ?? -29, 0.3, crate?.z ?? -39);
+    const crateMaterial = this.crate.material as THREE.MeshStandardMaterial;
+    crateMaterial.color.setHex(0xffffff);
+    crateMaterial.map = makeCrateTexture();
+    crateMaterial.roughness = 0.88;
+    crateMaterial.needsUpdate = true;
+    const spawnCrate = this.resolveCrateSpawn(crate);
     this.crateHeld = Boolean(crate?.held);
     this.crateBroken = Boolean(crate?.broken);
-    this.crate.castShadow = true;
     this.crate.scale.y = this.crateBroken ? 0.35 : 1;
+    this.crate.position.set(spawnCrate.x, this.crateBroken ? 0.195 : 0.39, spawnCrate.z);
+    this.crate.castShadow = true;
+    this.crate.receiveShadow = true;
     this.world.add(this.crate);
     this.createVehicles();
     this.hud = new GameHud(this.overlayRoot, i18n, this.input, {
@@ -352,8 +371,9 @@ export class GameScene {
       onHotwireCancel: () => this.cancelHotwire(),
       onBuy: (itemId) => this.buyItem(itemId),
       onResume: () => this.resumeGame(),
-      onSave: () => void this.saveManually(),
-      onSlots: () => void this.openSlots(),
+      onSave: () => void this.openPauseSlots('save'),
+      onLoad: () => void this.openPauseSlots('load'),
+      onSlots: () => this.openSlots(),
       onSettings: () => this.openSettings(),
       onMainMenu: () => this.returnToMenu(),
     });
@@ -510,6 +530,33 @@ export class GameScene {
     this.hud.setEffect(settings.postEffect);
     this.syncPost();
     this.applyRenderScale();
+  }
+
+  /**
+   * Coloca la caja de madera fuera de la calzada (en una acera/espacio libre) cuando no hay
+   * posición guardada o cuando una partida anterior la tenía en el punto legado `(-29, -39)` que
+   * cayó sobre el asfalto del trazado histórico.
+   */
+  private resolveCrateSpawn(crate: GameSave['crate']): { x: number; z: number } {
+    if (crate && !crate.held) {
+      const isLegacyRoad = Math.hypot(crate.x + 29, crate.z + 39) < 0.5;
+      if (!isLegacyRoad && this.world.canMoveTo(crate.x, crate.z, 0.35)) {
+        return { x: crate.x, z: crate.z };
+      }
+    }
+    const candidates: ReadonlyArray<{ x: number; z: number }> = [
+      { x: -10, z: 6 },
+      { x: -32, z: -33 },
+      { x: 10, z: 6 },
+      { x: -12, z: -8 },
+      { x: 6, z: 10 },
+    ];
+    for (const point of candidates) {
+      if (!isMadridRoad(point.x, point.z, 0.8) && this.world.canMoveTo(point.x, point.z, 0.45)) {
+        return point;
+      }
+    }
+    return { x: -10, z: 6 };
   }
 
   /** Crea, reconfigura o libera la cadena de post-proceso según el perfil gráfico. */
@@ -855,7 +902,7 @@ export class GameScene {
       const stride = this.input.isDown('run') ? 13 : 9;
       const bob = Math.sin(this.elapsed * stride) * 0.025 * this.controlledMotion;
       this.firstPersonEye.copy(target);
-      this.firstPersonEye.y += 1.62 + bob;
+      this.firstPersonEye.y += (this.character === 'madrilena' ? 1.56 : 1.62) + bob;
     }
 
     const horizontal = Math.cos(this.cameraPitch);
@@ -1665,7 +1712,8 @@ export class GameScene {
   private handleEscape(): void {
     switch (this.hud.activeModal) {
       case 'pause':
-        this.resumeGame();
+        if (this.hud.pauseSubmenu !== 'main') this.showPauseMain();
+        else this.resumeGame();
         break;
       case 'hotwire':
         this.cancelHotwire();
@@ -1685,7 +1733,11 @@ export class GameScene {
   private pauseGame(): void {
     if (this.hud.activeModal !== 'none') return;
     this.input.clear();
-    this.hud.showPause(this.timeScale, (scale) => this.setTimeScale(scale));
+    this.showPauseMain();
+  }
+
+  private showPauseMain(): void {
+    this.hud.showPause(this.timeScale, (scale) => this.setTimeScale(scale), this.character);
   }
 
   private resumeGame(): void {
@@ -1694,13 +1746,49 @@ export class GameScene {
     this.lastFrameTime = performance.now();
   }
 
-  private async saveManually(): Promise<void> {
-    if (await this.persistQuick()) this.hud.showToast(this.i18n.t('game.saved'));
+  private async openPauseSlots(
+    mode: 'save' | 'load',
+    initialTab?: PlayableCharacter,
+  ): Promise<void> {
+    const saves = await saveManager.listSlots();
+    if (this.disposed || this.hud.activeModal !== 'pause') return;
+    this.hud.showPauseSlots(mode, {
+      saves,
+      activeCharacter: this.character,
+      activeSlot: this.save.slot,
+      initialTab,
+      onBack: () => this.showPauseMain(),
+      onSaveSlot: (slot) => void this.saveToSlot(slot),
+      onLoadSave: (save) => {
+        // Cargar desde la pausa nunca sobrescribe antes la ranura activa con cambios sin guardar.
+        this.callbacks.onLoadSave(save);
+      },
+      onOpenArchive: () => this.openSlots(),
+    });
+  }
+
+  private async saveToSlot(slot: number): Promise<void> {
+    if (this.disposed) return;
+    const { start, end } = characterSlotRange(this.character);
+    if (!Number.isInteger(slot) || slot < start || slot > end) return;
+    this.captureSave();
+    this.save.slot = slot;
+    this.save.character = this.character;
+    const snapshot = JSON.parse(JSON.stringify(this.save)) as GameSave;
+    try {
+      await saveManager.saveSlot(snapshot, slot);
+      if (this.disposed) return;
+      this.hud.showToast(this.i18n.t('slots.saved', { number: toLocalSlot(slot) }));
+      await this.openPauseSlots('save');
+    } catch {
+      if (!this.disposed) this.hud.showToast(this.i18n.t('toast.saveFailed'), 6000);
+    }
   }
 
   private async persistQuick(): Promise<boolean> {
     if (this.disposed) return false;
     this.captureSave();
+    this.save.character = this.character;
     // Cada evento crea su propia instantánea; nunca se descarta mientras otra escritura sigue pendiente.
     const snapshot = JSON.parse(JSON.stringify(this.save)) as GameSave;
     try {
@@ -1712,8 +1800,8 @@ export class GameScene {
     }
   }
 
-  private async openSlots(): Promise<void> {
-    await this.persistQuick();
+  private openSlots(): void {
+    // Se entrega una instantánea en memoria sin sobrescribir aún la ranura activa en disco.
     this.callbacks.onSlots(this.getSaveSnapshot());
   }
 
@@ -1781,7 +1869,7 @@ export class GameScene {
     // texturizada actual (quedan 2–3 huecos libres por parking).
     let parkedIndex = 0;
     for (const definition of VEHICLES) {
-      const vehicle = new VehicleEntity(definition);
+      const vehicle = new VehicleEntity(definition, definition.spawn, this.character);
       const status = this.save.vehicleStatus[definition.id] ?? 'parked';
       this.save.vehicleStatus[definition.id] = status;
       if (status === 'sold') vehicle.setVisible(false);

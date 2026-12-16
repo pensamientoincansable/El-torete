@@ -4,6 +4,10 @@ export type ShadowQuality = 'off' | 'basic' | 'pcf';
 export type PostEffect = 'none' | 'scanlines' | 'vignette' | 'bloom';
 export type CameraMode = 'third' | 'first';
 export type VehicleStatus = 'parked' | 'stolen' | 'sold';
+export type PlayableCharacter = 'madrileno' | 'madrilena';
+
+export const PLAYABLE_CHARACTERS: readonly PlayableCharacter[] = ['madrileno', 'madrilena'];
+export const DEFAULT_CHARACTER: PlayableCharacter = 'madrileno';
 
 export interface GraphicsSettings {
   preset: QualityPreset;
@@ -48,6 +52,8 @@ export interface VectorSave {
 export interface GameSave {
   version: 1;
   slot: number;
+  /** Personaje jugable asociado a la partida (por defecto `madrileno`). */
+  character?: PlayableCharacter;
   chapter: number;
   money: number;
   barrioReputation: number;

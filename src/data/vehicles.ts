@@ -31,21 +31,25 @@ export interface VehicleDefinition {
 }
 
 export interface DriverConfig {
-  /** Variante de personaje para el conductor (por defecto 'driver'). */
-  variantId?: string;
-  /** Altura de la cadera del modelo del reparto (por defecto 1.14); el aventurero usa 0.922. */
-  hipHeight?: number;
-  /** Escala mínima del personaje (por defecto 0.38). */
-  scaleMin?: number;
-  /** Escala máxima del personaje (por defecto 0.58). */
-  scaleMax?: number;
+  /** Posición lateral del asiento respecto al eje del vehículo en metros (`-X` izquierda, `+X` derecha). */
+  seatX?: number;
+  /** Altura de la superficie del cojín o sillín sobre el suelo (metros). */
+  seatY?: number;
+  /** Posición longitudinal de la cadera (`-Z` frente, `+Z` trasera). */
+  seatZ?: number;
+  /** Escala base del conductor (1 = altura real del protagonista). */
+  scale?: number;
   /**
-   * Escala explícita del personaje. Si no se establece, se usa la escala basada en el
-   * espacio libre entre el techo y el asiento (lo que asegura que la cabeza no sobresale).
+   * Altura del techo justo sobre la cabeza del conductor (metros). En modelos con antena
+   * (como `madrid-1500`) evita leer la punta de la antena en el `Box3` global.
    */
-  characterScale?: number;
-  /** Espacio libre entre la cabeza del conductor y el techo (por defecto 0.12). */
+  roofY?: number;
+  /** Espacio libre mínimo entre la coronilla del conductor y el techo (por defecto 0.09 m). */
   headroomClearance?: number;
+  /** Inclinación adicional del torso hacia atrás (radianes positivos reclinan hacia `+Z`). */
+  recline?: number;
+  /** Variante de personaje para el conductor de tráfico (por defecto 'driver'). */
+  variantId?: string;
   /** Clip de animación para la pose del conductor (por defecto 'sit'). */
   poseClip?: string;
 }
@@ -59,13 +63,23 @@ const VEHICLE_CATALOG: VehicleDefinition[] = [
     roof: 0x222222,
     baseValue: 1200,
     rarity: 1.0,
-    length: 4.3,
-    width: 1.85,
+    // Dimensionado para que ambos protagonistas entren a escala natural sin tocar el techo (1,35 m).
+    length: 4.8,
+    width: 2.24,
     maxSpeed: 26,
     acceleration: 12,
     bodyStyle: 'sport',
     spawn: { x: -4, z: 4, yaw: 0 },
     modelUrl: 'models/personal-car.glb',
+    driver: {
+      seatX: -0.34,
+      seatY: 0.38,
+      seatZ: 0.22,
+      scale: 1,
+      roofY: 1.34,
+      headroomClearance: 0.08,
+      recline: 0.06,
+    },
   },
   {
     id: 'madrid-1500',
@@ -75,14 +89,23 @@ const VEHICLE_CATALOG: VehicleDefinition[] = [
     roof: 0x36343b,
     baseValue: 520,
     rarity: 0.9,
-    length: 4.25,
-    width: 1.82,
+    length: 4.35,
+    width: 1.93,
     maxSpeed: 20,
     acceleration: 9,
     bodyStyle: 'sedan',
     spawn: { x: -13, z: 3, yaw: Math.PI / 2 },
     modelUrl: 'models/1992_volkswagen_golf_gti_mk2.glb',
     modelYaw: Math.PI,
+    driver: {
+      seatX: -0.36,
+      seatY: 0.5,
+      seatZ: 0.18,
+      scale: 1,
+      // El techo real mide ~1,54 m; la antena trasera llega a 1,92 m y se ignora.
+      roofY: 1.53,
+      headroomClearance: 0.1,
+    },
   },
   {
     id: 'rayo-gt',
@@ -92,8 +115,8 @@ const VEHICLE_CATALOG: VehicleDefinition[] = [
     roof: 0x312c32,
     baseValue: 870,
     rarity: 1.1,
-    length: 4.25,
-    width: 1.82,
+    length: 4.75,
+    width: 1.85,
     maxSpeed: 24,
     acceleration: 11,
     bodyStyle: 'coupe',
@@ -101,6 +124,16 @@ const VEHICLE_CATALOG: VehicleDefinition[] = [
     drift: { grip: 4.2, handbrakeDecel: 2.6 },
     modelUrl: 'models/1972_nissan_fairlady_240zg_s30.glb',
     modelYaw: Math.PI,
+    driver: {
+      // Fairlady 240ZG tiene volante a la derecha (+X).
+      seatX: 0.32,
+      seatY: 0.38,
+      seatZ: 0.4,
+      scale: 1,
+      roofY: 1.36,
+      headroomClearance: 0.08,
+      recline: 0.06,
+    },
   },
   {
     id: 'mastin-4x4',
@@ -110,8 +143,8 @@ const VEHICLE_CATALOG: VehicleDefinition[] = [
     roof: 0xd1c5a1,
     baseValue: 1100,
     rarity: 1.18,
-    length: 4.25,
-    width: 1.82,
+    length: 4.8,
+    width: 2.24,
     maxSpeed: 19,
     acceleration: 8.5,
     bodyStyle: 'offroad',
@@ -126,8 +159,8 @@ const VEHICLE_CATALOG: VehicleDefinition[] = [
     roof: 0x292a32,
     baseValue: 1640,
     rarity: 1.3,
-    length: 4.25,
-    width: 1.82,
+    length: 3.95,
+    width: 1.97,
     maxSpeed: 27,
     acceleration: 13,
     bodyStyle: 'sport',
@@ -135,6 +168,12 @@ const VEHICLE_CATALOG: VehicleDefinition[] = [
     modelUrl: 'models/hotrod_texture_baked.glb',
     modelYaw: -Math.PI / 2,
     driverOpen: true,
+    driver: {
+      seatX: -0.37,
+      seatY: 0.65,
+      seatZ: 0.38,
+      scale: 1,
+    },
   },
   {
     id: 'fenix-2000',
@@ -144,15 +183,23 @@ const VEHICLE_CATALOG: VehicleDefinition[] = [
     roof: 0x252d35,
     baseValue: 3100,
     rarity: 1.65,
-    length: 4.25,
+    length: 4.3,
     width: 1.82,
     maxSpeed: 31,
     acceleration: 15,
     bodyStyle: 'super',
     spawn: { x: 72, z: 39, yaw: Math.PI },
     modelUrl: 'models/shelby_cobra__www.vecarz.com.glb',
-    modelYaw: Math.PI / 2,
+    // Con -π/2 el capó y los faros apuntan a -Z (avance) y el volante queda a la izquierda (-X).
+    modelYaw: -Math.PI / 2,
     driverOpen: true,
+    driver: {
+      seatX: -0.35,
+      seatY: 0.42,
+      seatZ: 0.58,
+      scale: 1,
+      recline: 0.06,
+    },
   },
   {
     id: 'avispa-125',
@@ -162,14 +209,23 @@ const VEHICLE_CATALOG: VehicleDefinition[] = [
     roof: 0x312b34,
     baseValue: 330,
     rarity: 1.08,
-    length: 2.1,
-    width: 0.75,
+    // Proporción real de una Vespa (~1,78 m de largo, sillín a ~0,84 m).
+    length: 1.78,
+    width: 0.64,
     maxSpeed: 24,
     acceleration: 14,
     bodyStyle: 'motorcycle',
     spawn: { x: -1, z: -15, yaw: Math.PI },
     modelUrl: 'models/vespa.glb',
     modelYaw: Math.PI / 2,
+    driverOpen: true,
+    driver: {
+      seatX: 0,
+      seatY: 0.8,
+      seatZ: 0.14,
+      scale: 1,
+      recline: -0.06,
+    },
   },
   {
     id: 'cartero',

@@ -156,7 +156,7 @@ export class TrafficSystem {
   dispose(): void {
     this.root.traverse((object) => {
       if (object instanceof THREE.Mesh) {
-        object.geometry.dispose();
+        if (!object.userData.sharedGeometry) object.geometry.dispose();
         const materials = Array.isArray(object.material) ? object.material : [object.material];
         materials.forEach((material) => material.dispose());
       }
@@ -269,16 +269,32 @@ export class TrafficSystem {
     return best && best.phase !== 'green' ? best : null;
   }
 
-  /** Distancia libre hasta el vehículo de delante en el mismo carril y sentido. */
+  /** Distancia libre hasta el vehículo de delante (mismo carril, cruce o anillo de rotonda). */
   private gapToLeader(agent: TrafficAgent): number | null {
+    const fx = agent.axis === 'x' ? agent.dir : 0;
+    const fz = agent.axis === 'z' ? agent.dir : 0;
+    const ax = agent.group.position.x;
+    const az = agent.group.position.z;
     let best: number | null = null;
     for (const other of this.agents) {
-      if (other === agent || !other.active || other.ring) continue;
-      if (other.axis !== agent.axis || other.dir !== agent.dir || other.road !== agent.road)
+      if (other === agent || !other.active) continue;
+      if (
+        !other.ring &&
+        other.axis === agent.axis &&
+        other.dir === agent.dir &&
+        other.road === agent.road
+      ) {
+        const gap = (other.s - agent.s) * agent.dir;
+        if (gap > 0 && gap <= 14 && (best === null || gap < best)) best = gap;
         continue;
-      const gap = (other.s - agent.s) * agent.dir;
-      if (gap <= 0 || gap > 14) continue;
-      if (best === null || gap < best) best = gap;
+      }
+      const rx = other.group.position.x - ax;
+      const rz = other.group.position.z - az;
+      const ahead = rx * fx + rz * fz;
+      const side = Math.abs(-rz * fx + rx * fz);
+      if (ahead > 0.2 && ahead <= 12 && side < 3.1 && (best === null || ahead < best)) {
+        best = ahead;
+      }
     }
     return best;
   }

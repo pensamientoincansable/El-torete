@@ -11,8 +11,9 @@
     "format": "prettier --write \"src/**/*.{ts,json,css}\" \"*.{ts,js,json,md}\" \"index.html\" \".github/workflows/*.yml\"",
     "format:check": "prettier --check \"src/**/*.{ts,json,css}\" \"*.{ts,js,json,md}\" \"index.html\" \".github/workflows/*.yml\"",
     "typecheck": "tsc -b --pretty",
-    "test": "node tests/systems.mjs && node tests/tree-glb.mjs && node tests/sky-cycle.mjs && node tests/character.mjs && node tests/adventurer.mjs && node tests/layout.mjs",
-    "build:aventurero": "node scripts/build-adventurer-player.mjs"
+    "test": "node tests/systems.mjs && node tests/tree-glb.mjs && node tests/sky-cycle.mjs && node tests/character.mjs && node tests/adventurer.mjs && node tests/madrilena.mjs && node tests/layout.mjs",
+    "build:aventurero": "node scripts/build-adventurer-player.mjs",
+    "build:madrilena": "node scripts/build-madrilena-player.mjs"
   },
   "dependencies": {
     "polygon-clipping": "^0.15.7",
