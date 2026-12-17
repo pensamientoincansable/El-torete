@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { makeConcreteTexture, makeStoneTexture } from '../core/procedural-textures';
 import { isMobileDevice } from '../core/quality';
 import { MADRID_STREETS, streetJunction } from '../data/madrid-street-plan';
 
@@ -345,7 +346,11 @@ export function buildBuildingDetails(
     }
   }
 
-  const frameMaterial = new THREE.MeshStandardMaterial({ color: TRIM, roughness: 0.7 });
+  const frameMaterial = new THREE.MeshStandardMaterial({
+    color: TRIM,
+    map: makeConcreteTexture('low', 'light', 1, 1),
+    roughness: 0.72,
+  });
   // Las ventanas van pegadas a fachadas opacas: usar `transmission` obligaba a Three.js a
   // renderizar toda la escena una segunda vez (con mipmaps HalfFloat) cada fotograma sin nada
   // detrás que refractar. `MeshStandardMaterial` reflectante conserva el brillo del cielo a mitad
@@ -370,7 +375,11 @@ export function buildBuildingDetails(
     emissive: 0xffb866,
     emissiveIntensity: 0,
   });
-  const trimMaterial = new THREE.MeshStandardMaterial({ color: 0xbdb4a2, roughness: 0.8 });
+  const trimMaterial = new THREE.MeshStandardMaterial({
+    color: 0xd6cec0,
+    map: makeStoneTexture('granite', 2, 1),
+    roughness: 0.84,
+  });
   const meshes: THREE.Object3D[] = [];
 
   const instanced = (

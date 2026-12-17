@@ -2,17 +2,44 @@ import * as THREE from 'three';
 import { isMobileDevice } from './quality';
 import concreteTextureUrl from '../assets/texturas/Concrete/PTP-Concrete_03-512x512.png';
 import smoothConcreteTextureUrl from '../assets/texturas/Concrete/PTP-Concrete_05-512x512.png';
-import pavingTextureUrl from '../assets/texturas/Floor/PTP-Floor_04-512x512.png';
-import brickTextureUrl from '../assets/texturas/Bricks/Bricks_06-512x512.png';
+import darkConcreteTextureUrl from '../assets/texturas/Concrete/PTP-Concrete_06-512x512.png';
+import lightConcreteTextureUrl from '../assets/texturas/Concrete/PTP-Concrete_08-512x512.png';
+import pavingTextureUrl from '../assets/texturas/Floor/PTP-Floor_05-512x512.png';
+import terracottaCobbleTextureUrl from '../assets/texturas/Floor/PTP-Floor_08-512x512.png';
+import brickCreamTextureUrl from '../assets/texturas/Bricks/Bricks_06-512x512.png';
+import brickOchreTextureUrl from '../assets/texturas/Bricks/Bricks_08-512x512.png';
+import brickRedTextureUrl from '../assets/texturas/Bricks/Bricks_22-512x512.png';
+import brickBlockTextureUrl from '../assets/texturas/Bricks/Bricks_23-512x512.png';
 import grassTextureUrl from '../assets/texturas/Grass/Grass_07-512x512.png';
+import lawnTextureUrl from '../assets/texturas/Grass/Grass_08-512x512.png';
+import gravelGroundTextureUrl from '../assets/texturas/Ground/PTP-Ground_09-512x512.png';
+import soilGroundTextureUrl from '../assets/texturas/Ground/PTP-Ground_10-512x512.png';
 import foliageTextureUrl from '../assets/texturas/Foliage/PTP-Foliage_04-512x512.png';
+import foliageBrightTextureUrl from '../assets/texturas/Foliage/PTP-Foliage_02-512x512.png';
 import stoneTextureUrl from '../assets/texturas/Stone/PTP-Stone_01-512x512.png';
+import limestoneTextureUrl from '../assets/texturas/Stone/PTP-Stone_02-512x512.png';
+import graniteTextureUrl from '../assets/texturas/Stone/PTP-Stone_08-512x512.png';
+import sandstoneTextureUrl from '../assets/texturas/Stone/PTP-Stone_10-512x512.png';
 import metalLampTextureUrl from '../assets/texturas/Metal/PTP-Metal_01-512x512.png';
 import metalSignalTextureUrl from '../assets/texturas/Metal/PTP-Metal_06-512x512.png';
+import metalRustTextureUrl from '../assets/texturas/Metal/PTP-Metal_07-512x512.png';
+import metalShutterTextureUrl from '../assets/texturas/Metal/PTP-Metal_08-512x512.png';
+import roofWarmTextureUrl from '../assets/texturas/Roofs/Roofs_05-512x512.png';
+import roofTerracottaTextureUrl from '../assets/texturas/Roofs/Roofs_10-512x512.png';
+import roofSlateTextureUrl from '../assets/texturas/Roofs/Roofs_19-512x512.png';
+import doorWoodTextureUrl from '../assets/texturas/Wood/Wood_02-512x512.png';
+import crateWoodTextureUrl from '../assets/texturas/Wood/Wood_06-512x512.png';
 import benchWoodTextureUrl from '../assets/texturas/Wood/Wood_07-512x512.png';
 import tileSidewalkTextureUrl from '../assets/texturas/Tile/Tile_15-512x512.png';
+import grayCobbleTextureUrl from '../assets/texturas/Tile/PTP-Tile_08-512x512.png';
+import hexCobbleTextureUrl from '../assets/texturas/Tile/Tile_18-512x512.png';
+import waterCausticsTextureUrl from '../assets/texturas/Elements/PTP-Elements_08-512x512.png';
+import fabricAwningTextureUrl from '../assets/texturas/Pattern/PTP-Pattern_01-512x512.png';
 
 export type TextureQuality = 'low' | 'high';
+export type StoneVariant = 'neutral' | 'limestone' | 'granite' | 'sandstone';
+export type BrickVariant = 'cream' | 'ochre' | 'red' | 'block';
+export type CobbleVariant = 'terracotta' | 'gray' | 'hex';
 
 type Random = () => number;
 
@@ -35,6 +62,7 @@ function randomGenerator(seed: number): Random {
  */
 let pendingTextureLoads = 0;
 const textureLoadWaiters: Array<() => void> = [];
+const imageCache = new Map<string, Promise<CanvasImageSource | null>>();
 
 /** Espera a que terminen de cargar las texturas superpuestas que estén en curso. */
 export function whenTexturesReady(): Promise<void> {
@@ -63,30 +91,64 @@ function endTextureLoad(): void {
   }
 }
 
-function overlayTexture(texture: THREE.CanvasTexture, url: string, alpha: number): void {
+function loadCachedImage(url: string): Promise<CanvasImageSource | null> {
+  const existing = imageCache.get(url);
+  if (existing) return existing;
+  const promise = new Promise<CanvasImageSource | null>((resolve) => {
+    if (typeof Image !== 'undefined') {
+      const image = new Image();
+      image.decoding = 'async';
+      image.onload = () => resolve(image);
+      image.onerror = () => resolve(null);
+      image.src = url;
+      return;
+    }
+    new THREE.TextureLoader().load(
+      url,
+      (source) => {
+        const img = source.image as CanvasImageSource;
+        source.dispose();
+        resolve(img);
+      },
+      undefined,
+      () => resolve(null),
+    );
+  });
+  imageCache.set(url, promise);
+  return promise;
+}
+
+function overlayTexture(
+  texture: THREE.CanvasTexture,
+  url: string,
+  alpha: number,
+  mode: GlobalCompositeOperation = 'multiply',
+  tiles = 1,
+): void {
   // World/layout tests run against a minimal DOM shim; skip browser image loading there.
-  if (typeof document.createElementNS !== 'function') return;
+  if (typeof document.createElementNS !== 'function' || !url) return;
   beginTextureLoad();
-  new THREE.TextureLoader().load(
-    url,
-    (source) => {
+  void loadCachedImage(url).then((source) => {
+    if (source) {
       const canvas = texture.image as HTMLCanvasElement;
       const context = canvas.getContext('2d');
       if (context) {
         context.save();
         context.globalAlpha = alpha;
-        context.globalCompositeOperation = 'multiply';
-        context.drawImage(source.image, 0, 0, canvas.width, canvas.height);
+        context.globalCompositeOperation = mode;
+        const stepW = canvas.width / tiles;
+        const stepH = canvas.height / tiles;
+        for (let tx = 0; tx < tiles; tx += 1) {
+          for (let ty = 0; ty < tiles; ty += 1) {
+            context.drawImage(source, tx * stepW, ty * stepH, stepW, stepH);
+          }
+        }
         context.restore();
         texture.needsUpdate = true;
       }
-      // Se libera la imagen en cualquier caso, también si el lienzo no tenía contexto 2D.
-      source.dispose();
-      endTextureLoad();
-    },
-    undefined,
-    () => endTextureLoad(),
-  );
+    }
+    endTextureLoad();
+  });
 }
 
 function canvasTexture(
@@ -112,26 +174,37 @@ function canvasTexture(
 }
 
 const FACADES = [
-  { base: '#b97861', dark: '#855446', trim: '#ead9bd', shutter: '#5c746b' },
-  { base: '#c7a16c', dark: '#937146', trim: '#f0dfb9', shutter: '#6d7461' },
-  { base: '#a7a28e', dark: '#777565', trim: '#ded8bd', shutter: '#586b70' },
-  { base: '#8d747b', dark: '#645159', trim: '#d8c6b6', shutter: '#4e6664' },
-  { base: '#b78b72', dark: '#85614f', trim: '#ecd6af', shutter: '#6e6551' },
-  { base: '#828e83', dark: '#5c6b60', trim: '#d4d5b9', shutter: '#6a574b' },
-  { base: '#cbb28a', dark: '#988163', trim: '#f0dfbd', shutter: '#536f6a' },
+  { base: '#c98e77', dark: '#855446', trim: '#ead9bd', shutter: '#5c746b' },
+  { base: '#d4b584', dark: '#937146', trim: '#f0dfb9', shutter: '#6d7461' },
+  { base: '#d29581', dark: '#77534a', trim: '#ded8bd', shutter: '#586b70' },
+  { base: '#b8b0a4', dark: '#645e59', trim: '#d8c6b6', shutter: '#4e6664' },
+  { base: '#d1a88e', dark: '#85614f', trim: '#ecd6af', shutter: '#6e6551' },
+  { base: '#c8b99e', dark: '#7b6f5c', trim: '#d4d5b9', shutter: '#6a574b' },
+  { base: '#d8c19d', dark: '#988163', trim: '#f0dfbd', shutter: '#536f6a' },
 ] as const;
 
-/** Fachadas de barrio con ventanas, persianas, balcones y pátina; sin assets remotos. */
+const FACADE_OVERLAYS = [
+  { url: brickCreamTextureUrl, alpha: 0.56, tiles: 2 },
+  { url: brickOchreTextureUrl, alpha: 0.52, tiles: 2 },
+  { url: brickRedTextureUrl, alpha: 0.58, tiles: 2 },
+  { url: lightConcreteTextureUrl, alpha: 0.48, tiles: 2 },
+  { url: brickOchreTextureUrl, alpha: 0.46, tiles: 2 },
+  { url: sandstoneTextureUrl, alpha: 0.44, tiles: 2 },
+  { url: brickRedTextureUrl, alpha: 0.5, tiles: 2 },
+] as const;
+
+/** Fachadas de barrio con pátina y revestimientos variados (ladrillo, hormigón y revoco). */
 export function makeFacadeTexture(quality: TextureQuality, variant: number): THREE.CanvasTexture {
   const size = quality === 'high' ? 512 : 192;
-  const palette = FACADES[Math.abs(variant) % FACADES.length];
+  const index = Math.abs(variant) % FACADES.length;
+  const palette = FACADES[index];
   const texture = canvasTexture(size, size, (context, width, height) => {
     const random = randomGenerator(85 + variant * 97);
     context.fillStyle = palette.base;
     context.fillRect(0, 0, width, height);
 
     const stains = quality === 'high' ? 80 : 24;
-    for (let index = 0; index < stains; index += 1) {
+    for (let i = 0; i < stains; i += 1) {
       const x = random() * width;
       const gradient = context.createLinearGradient(x, 0, x + width * 0.08, 0);
       gradient.addColorStop(0, 'rgba(62,45,38,0)');
@@ -142,7 +215,7 @@ export function makeFacadeTexture(quality: TextureQuality, variant: number): THR
     }
 
     const grain = quality === 'high' ? 5200 : 650;
-    for (let index = 0; index < grain; index += 1) {
+    for (let i = 0; i < grain; i += 1) {
       const light = random() > 0.52;
       context.fillStyle = light
         ? `rgba(255,244,219,${0.02 + random() * 0.055})`
@@ -153,8 +226,70 @@ export function makeFacadeTexture(quality: TextureQuality, variant: number): THR
 
     // Las ventanas son geometría (scenes/facades.ts) y quedan alineadas con su hueco.
   });
-  // Ladrillo rojizo discreto en algunas fachadas, como edificios de barrio madrileño.
-  if (Math.abs(variant) % 3 === 0) overlayTexture(texture, brickTextureUrl, 0.48);
+  const overlay = FACADE_OVERLAYS[index];
+  overlayTexture(texture, overlay.url, overlay.alpha, 'multiply', overlay.tiles);
+  return texture;
+}
+
+/** Cubiertas madrileñas: 0 = teja terracota sobria, 1 = teja cálida, 2 = pizarra gris azulada. */
+export function makeRoofTexture(quality: TextureQuality, variant = 0): THREE.CanvasTexture {
+  const size = quality === 'high' ? 256 : 128;
+  const bases = ['#a8684c', '#bd7a52', '#707782'] as const;
+  const urls = [roofTerracottaTextureUrl, roofWarmTextureUrl, roofSlateTextureUrl] as const;
+  const idx = Math.abs(variant) % urls.length;
+  const texture = canvasTexture(size, size, (context, width, height) => {
+    context.fillStyle = bases[idx];
+    context.fillRect(0, 0, width, height);
+  });
+  overlayTexture(texture, urls[idx], 0.9, 'source-over');
+  texture.repeat.set(3, 3);
+  return texture;
+}
+
+/** Fábrica de ladrillo o bloque para comercios, edificios cívicos, naves y muros. */
+export function makeBrickWallTexture(
+  quality: TextureQuality,
+  variant: BrickVariant = 'red',
+  repeatX = 2,
+  repeatY = 2,
+): THREE.CanvasTexture {
+  const size = quality === 'high' ? 256 : 128;
+  const config: Record<BrickVariant, { base: string; url: string }> = {
+    cream: { base: '#d9cfc0', url: brickCreamTextureUrl },
+    ochre: { base: '#ccb896', url: brickOchreTextureUrl },
+    red: { base: '#c48370', url: brickRedTextureUrl },
+    block: { base: '#9e9c96', url: brickBlockTextureUrl },
+  };
+  const chosen = config[variant];
+  const texture = canvasTexture(size, size, (context, width, height) => {
+    context.fillStyle = chosen.base;
+    context.fillRect(0, 0, width, height);
+  });
+  overlayTexture(texture, chosen.url, 0.86, 'source-over');
+  texture.repeat.set(repeatX, repeatY);
+  return texture;
+}
+
+/** Hormigón rugoso oscuro (parkings, circuito de derrape) o claro (barreras, naves, azoteas). */
+export function makeConcreteTexture(
+  quality: TextureQuality,
+  variant: 'dark' | 'light' = 'light',
+  repeatX = 2,
+  repeatY = 2,
+): THREE.CanvasTexture {
+  const size = quality === 'high' ? 256 : 128;
+  const dark = variant === 'dark';
+  const texture = canvasTexture(size, size, (context, width, height) => {
+    context.fillStyle = dark ? '#3f4246' : '#c6c3bc';
+    context.fillRect(0, 0, width, height);
+  });
+  overlayTexture(
+    texture,
+    dark ? darkConcreteTextureUrl : lightConcreteTextureUrl,
+    dark ? 0.62 : 0.72,
+    'multiply',
+  );
+  texture.repeat.set(repeatX, repeatY);
   return texture;
 }
 
@@ -203,23 +338,17 @@ export function makeAsphaltTexture(quality: TextureQuality, alongX: boolean): TH
   });
   texture.repeat.set(alongX ? 20 : 2, alongX ? 2 : 20);
   // Asfalto urbano gastado: el concreto aporta grano y parches discretos, no un patrón de losas.
-  overlayTexture(texture, concreteTextureUrl, 0.3);
+  overlayTexture(texture, concreteTextureUrl, 0.34);
   return texture;
 }
 
-/**
- * Acera: una losa lisa, sin junquillos ni franjas. Antes llevaba 4×4 losetas con junta, grano y
- * dos variantes (eje X / eje Z), lo que producía un dibujo muy cargado y dos texturas. Ahora es
- * una sola textura de hormigón lavado con un veteado suave: de cerca se ve el grano y de lejos
- * se lee como una superficie continua.
- */
+/** Acera continua con pavimento arena neutro de grano fino. */
 export function makeSidewalkTexture(quality: TextureQuality): THREE.CanvasTexture {
   const size = quality === 'high' ? 256 : 96;
   const texture = canvasTexture(size, size, (context, width, height) => {
     const random = randomGenerator(710);
-    context.fillStyle = '#b3aea4';
+    context.fillStyle = '#c4beb2';
     context.fillRect(0, 0, width, height);
-    // Manchitas grandes y muy tenues: rompen el plano sin dibujar líneas.
     for (let patch = 0; patch < 6; patch += 1) {
       const shade = 168 + Math.floor(random() * 18);
       context.fillStyle = `rgba(${shade},${shade - 4},${shade - 12},${0.1 + random() * 0.12})`;
@@ -235,7 +364,6 @@ export function makeSidewalkTexture(quality: TextureQuality): THREE.CanvasTextur
       );
       context.fill();
     }
-    // Grano fino de hormigón.
     const grains = quality === 'high' ? 900 : 220;
     for (let index = 0; index < grains; index += 1) {
       const shade = 150 + Math.floor(random() * 40);
@@ -243,47 +371,80 @@ export function makeSidewalkTexture(quality: TextureQuality): THREE.CanvasTextur
       context.fillRect(random() * width, random() * height, 1, 1);
     }
   });
-  // Una repetición por losa: la textura cubre la acera entera sin baldosas visibles.
-  texture.repeat.set(6, 1);
-  // Losetas de acera sobrias, propias de una calle residencial de los ochenta.
-  overlayTexture(texture, pavingTextureUrl, 0.22);
+  texture.repeat.set(0.35, 0.35);
+  overlayTexture(texture, pavingTextureUrl, 0.45);
+  return texture;
+}
+
+/** Pavimento adoquinado para plazas, aceras céntricas secundarias y accesos a negocios. */
+export function makeCobbleTexture(
+  quality: TextureQuality,
+  variant: CobbleVariant = 'gray',
+  repeatX = 0.5,
+  repeatY = 0.5,
+): THREE.CanvasTexture {
+  const size = quality === 'high' ? 256 : 128;
+  const config: Record<CobbleVariant, { base: string; url: string; alpha: number }> = {
+    terracotta: { base: '#c4b19e', url: terracottaCobbleTextureUrl, alpha: 0.72 },
+    gray: { base: '#cbc6be', url: grayCobbleTextureUrl, alpha: 0.68 },
+    hex: { base: '#d2cab6', url: hexCobbleTextureUrl, alpha: 0.72 },
+  };
+  const chosen = config[variant];
+  const texture = canvasTexture(size, size, (context, width, height) => {
+    context.fillStyle = chosen.base;
+    context.fillRect(0, 0, width, height);
+  });
+  overlayTexture(texture, chosen.url, chosen.alpha);
+  texture.repeat.set(repeatX, repeatY);
   return texture;
 }
 
 export function makeWaterTexture(): THREE.CanvasTexture {
-  const texture = canvasTexture(128, 128, (context, width, height) => {
+  const texture = canvasTexture(256, 256, (context, width, height) => {
     context.fillStyle = '#48aec2';
     context.fillRect(0, 0, width, height);
-    for (let row = 0; row < 18; row += 1) {
-      const y = row * 8 + 3;
-      context.strokeStyle = `rgba(220,248,250,${0.22 + (row % 3) * 0.08})`;
-      context.lineWidth = 1.6;
+    for (let row = 0; row < 24; row += 1) {
+      const y = row * 11 + 4;
+      context.strokeStyle = `rgba(220,248,250,${0.18 + (row % 3) * 0.08})`;
+      context.lineWidth = 1.8;
       context.beginPath();
       context.moveTo(0, y);
-      for (let x = 0; x <= width; x += 12) context.lineTo(x, y + Math.sin(x * 0.09 + row) * 2);
+      for (let x = 0; x <= width; x += 12) context.lineTo(x, y + Math.sin(x * 0.09 + row) * 2.5);
       context.stroke();
     }
   });
+  overlayTexture(texture, waterCausticsTextureUrl, 0.52, 'screen');
   texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
   texture.repeat.set(2, 2);
   return texture;
 }
 
-export function makeStoneTexture(): THREE.CanvasTexture {
+export function makeStoneTexture(
+  variant: StoneVariant = 'neutral',
+  repeatX = 1,
+  repeatY = 1,
+): THREE.CanvasTexture {
+  const config: Record<StoneVariant, { base: string; url: string; alpha: number }> = {
+    neutral: { base: '#c4bfb4', url: stoneTextureUrl, alpha: 0.45 },
+    limestone: { base: '#d6d0c2', url: limestoneTextureUrl, alpha: 0.64 },
+    granite: { base: '#d7d5cf', url: graniteTextureUrl, alpha: 0.62 },
+    sandstone: { base: '#dfd2bc', url: sandstoneTextureUrl, alpha: 0.64 },
+  };
+  const chosen = config[variant];
   const texture = canvasTexture(128, 128, (context, width, height) => {
-    context.fillStyle = '#c4bfb4';
+    context.fillStyle = chosen.base;
     context.fillRect(0, 0, width, height);
   });
-  overlayTexture(texture, stoneTextureUrl, 0.36);
+  overlayTexture(texture, chosen.url, chosen.alpha);
+  texture.repeat.set(repeatX, repeatY);
   return texture;
 }
 
-/** Caja de madera con listones, marco perimetral y refuerzo diagonal para el objeto interactivo. */
+/** Caja de madera con listones, marco perimetral, vetas reales y refuerzo diagonal. */
 export function makeCrateTexture(): THREE.CanvasTexture {
   const texture = canvasTexture(256, 256, (context, width, height) => {
-    context.fillStyle = '#a87542';
+    context.fillStyle = '#c4935e';
     context.fillRect(0, 0, width, height);
-    // Listones horizontales con ligera variación de tono y juntas oscuras.
     const slats = 5;
     const slatH = height / slats;
     for (let i = 0; i < slats; i += 1) {
@@ -292,9 +453,8 @@ export function makeCrateTexture(): THREE.CanvasTexture {
       context.fillStyle = 'rgba(42,24,10,0.55)';
       context.fillRect(0, i * slatH, width, 3);
     }
-    // Refuerzo diagonal central.
     context.save();
-    context.strokeStyle = '#926133';
+    context.strokeStyle = '#a4703e';
     context.lineWidth = 24;
     context.beginPath();
     context.moveTo(26, height - 26);
@@ -309,9 +469,8 @@ export function makeCrateTexture(): THREE.CanvasTexture {
     context.lineTo(width - 18, 34);
     context.stroke();
     context.restore();
-    // Marco exterior de madera.
     const border = 24;
-    context.fillStyle = '#8b5b2e';
+    context.fillStyle = '#9c6938';
     context.fillRect(0, 0, width, border);
     context.fillRect(0, height - border, width, border);
     context.fillRect(0, 0, border, height);
@@ -320,7 +479,6 @@ export function makeCrateTexture(): THREE.CanvasTexture {
     context.lineWidth = 3;
     context.strokeRect(border, border, width - border * 2, height - border * 2);
     context.strokeRect(1.5, 1.5, width - 3, height - 3);
-    // Clavos en las esquinas.
     context.fillStyle = '#36322e';
     for (const cx of [12, width - 12]) {
       for (const cy of [12, height - 12]) {
@@ -330,26 +488,33 @@ export function makeCrateTexture(): THREE.CanvasTexture {
       }
     }
   });
+  overlayTexture(texture, crateWoodTextureUrl, 0.55);
   texture.wrapS = texture.wrapT = THREE.ClampToEdgeWrapping;
   return texture;
 }
 
 /**
- * Metal estructural: una base de acero neutro con grano y motas de patina, y por encima la
- * textura de la carpeta `Metal`. Se usa en las partes **estructurales** de farolas y semáforos
- * (mástil, brazo, carcasa, pantalla), nunca en la lente o la luminaria, que son la luz.
- *
- * `variant` elige el acero: 0 = tono calido (farolas de barrio), 1 = acero azulado (semáforos).
- * Ambos salen de la misma familia `PTP-Metal`, así que el metal de la ciudad se ve coherente.
+ * Metal estructural:
+ * - 0 = acero neutro (farolas y bancos)
+ * - 1 = acero azulado (semáforos)
+ * - 2 = chapa oxidada (chatarra y desguace)
+ * - 3 = chapa pintada desgastada (persianas de taller, puertas de carga y fábrica)
  */
 export function makeMetalTexture(quality: TextureQuality, variant = 0): THREE.CanvasTexture {
   const size = quality === 'high' ? 256 : 96;
+  const bases = ['#5a6063', '#4f5a64', '#9e7052', '#7a8a84'] as const;
+  const urls = [
+    metalLampTextureUrl,
+    metalSignalTextureUrl,
+    metalRustTextureUrl,
+    metalShutterTextureUrl,
+  ] as const;
+  const idx = Math.abs(variant) % urls.length;
   const texture = canvasTexture(size, size, (context, width, height) => {
-    const random = randomGenerator(variant === 0 ? 530 : 531);
-    context.fillStyle = variant === 0 ? '#474c4f' : '#424c55';
+    const random = randomGenerator(530 + idx * 17);
+    context.fillStyle = bases[idx];
     context.fillRect(0, 0, width, height);
-    // Grano fino de acero y unas motas tenues de oxido/patina, sin dibujar un patrón marcado.
-    const grains = quality === 'high' ? 1800 : 420;
+    const grains = quality === 'high' ? 1400 : 320;
     for (let index = 0; index < grains; index += 1) {
       const light = random() > 0.5;
       context.fillStyle = light
@@ -357,38 +522,43 @@ export function makeMetalTexture(quality: TextureQuality, variant = 0): THREE.Ca
         : `rgba(40,42,46,${0.03 + random() * 0.07})`;
       context.fillRect(random() * width, random() * height, 1, 1);
     }
-    for (let patch = 0; patch < 4; patch += 1) {
-      context.fillStyle = `rgba(${variant === 0 ? '74,52,36' : '44,54,66'},${0.03 + random() * 0.06})`;
-      context.beginPath();
-      context.ellipse(
-        random() * width,
-        random() * height,
-        width * (0.1 + random() * 0.2),
-        height * (0.08 + random() * 0.16),
-        random() * Math.PI,
-        0,
-        Math.PI * 2,
-      );
-      context.fill();
+    if (idx === 3) {
+      // Lamas horizontales discretas para persianas metálicas y puertas de carga.
+      const slats = 12;
+      context.fillStyle = 'rgba(20,24,26,0.22)';
+      for (let s = 1; s < slats; s += 1) {
+        context.fillRect(0, Math.round((s / slats) * height), width, Math.max(1, size / 128));
+      }
     }
   });
-  texture.repeat.set(2, 2);
-  overlayTexture(texture, variant === 0 ? metalLampTextureUrl : metalSignalTextureUrl, 0.62);
+  texture.repeat.set(idx === 3 ? 1 : 2, idx === 3 ? 1 : 2);
+  overlayTexture(texture, urls[idx], idx >= 2 ? 0.8 : 0.62, idx === 2 ? 'source-over' : 'multiply');
   return texture;
 }
 
-/**
- * Tablones de madera para el asiento de los bancos: grano vertical y tono calido de madera
- * de barrio. La textura de `Wood` aporta las vetas; se repite en el sentido del largo del
- * asiento para que se lean varios tablones.
- */
+/** Madera oscura con veta para puertas de edificios cívicos, comercios y portales. */
+export function makeWoodDoorTexture(quality: TextureQuality): THREE.CanvasTexture {
+  const size = quality === 'high' ? 256 : 128;
+  const texture = canvasTexture(size, size, (context, width, height) => {
+    context.fillStyle = '#c9a685';
+    context.fillRect(0, 0, width, height);
+    // Cuarterón sutil de puerta clásica.
+    context.strokeStyle = 'rgba(30,18,10,0.32)';
+    context.lineWidth = Math.max(2, size / 64);
+    context.strokeRect(width * 0.14, height * 0.08, width * 0.72, height * 0.36);
+    context.strokeRect(width * 0.14, height * 0.52, width * 0.72, height * 0.38);
+  });
+  overlayTexture(texture, doorWoodTextureUrl, 0.72);
+  return texture;
+}
+
+/** Tablones de madera para el asiento de los bancos. */
 export function makeBenchWoodTexture(quality: TextureQuality): THREE.CanvasTexture {
   const size = quality === 'high' ? 256 : 96;
   const texture = canvasTexture(size, size, (context, width, height) => {
     const random = randomGenerator(318);
     context.fillStyle = '#9a6b3c';
     context.fillRect(0, 0, width, height);
-    // Vetas verticales discretas, como tablas de madera apiladas.
     for (let vein = 0; vein < (quality === 'high' ? 26 : 10); vein += 1) {
       const x = (vein / (quality === 'high' ? 26 : 10)) * width + random() * 6;
       const shade = 120 + Math.floor(random() * 60);
@@ -401,7 +571,7 @@ export function makeBenchWoodTexture(quality: TextureQuality): THREE.CanvasTextu
   return texture;
 }
 
-/** Soportes de piedra para los bancos: la misma piedra neutra de las rotondas, para coherencia. */
+/** Soportes de piedra para los bancos. */
 export function makeBenchStoneTexture(): THREE.CanvasTexture {
   const texture = canvasTexture(128, 128, (context, width, height) => {
     context.fillStyle = '#8b887e';
@@ -412,19 +582,13 @@ export function makeBenchStoneTexture(): THREE.CanvasTexture {
   return texture;
 }
 
-/**
- * Acera céntrica con baldosas: base crema y la textura de `Tile` (tablero de 4×4 con juntas),
- * propio del pavimento de las zonas céntricas. Se repite más que el hormigón para que los
- * cuadritos se lean a escala de acera.
- */
+/** Acera céntrica con baldosas crema y juntas de tablero 4×4. */
 export function makeTileSidewalkTexture(quality: TextureQuality): THREE.CanvasTexture {
   const size = quality === 'high' ? 256 : 96;
   const texture = canvasTexture(size, size, (context, width, height) => {
     const random = randomGenerator(642);
     context.fillStyle = '#d9d3c4';
     context.fillRect(0, 0, width, height);
-    // Juntas de baldosas: un tablero de 4×4 con líneas tenues, para que el dibujo de losetas
-    // se vea claro aunque la textura de por sí sea suave.
     const tiles = 4;
     context.strokeStyle = 'rgba(120,112,98,0.5)';
     context.lineWidth = Math.max(1, size / 128);
@@ -437,7 +601,6 @@ export function makeTileSidewalkTexture(quality: TextureQuality): THREE.CanvasTe
       context.lineTo(width, pos);
       context.stroke();
     }
-    // Un par de baldosas más oscuras para que no todo sea igual.
     for (let index = 0; index < 3; index += 1) {
       context.fillStyle = `rgba(150,140,120,${0.04 + random() * 0.06})`;
       context.fillRect(
@@ -453,17 +616,12 @@ export function makeTileSidewalkTexture(quality: TextureQuality): THREE.CanvasTe
   return texture;
 }
 
-/**
- * Hormigón liso para las aceras de edificio: una base gris uniforme con la textura de
- * `Concrete` (poca variación), así de lejos se lee como una superficie continua y lisa,
- * sin dibujo de losetas.
- */
+/** Hormigón liso para las aceras de edificio. */
 export function makeSmoothConcreteTexture(quality: TextureQuality): THREE.CanvasTexture {
   const size = quality === 'high' ? 256 : 96;
   const texture = canvasTexture(size, size, (context, width, height) => {
     context.fillStyle = '#b8b6b0';
     context.fillRect(0, 0, width, height);
-    // Un grano muy fino, apenas visible: el hormigón liso no tiene dibujo.
     const grains = quality === 'high' ? 700 : 180;
     const random = randomGenerator(705);
     for (let index = 0; index < grains; index += 1) {
@@ -477,12 +635,65 @@ export function makeSmoothConcreteTexture(quality: TextureQuality): THREE.Canvas
   return texture;
 }
 
-export function makeFoliageTexture(): THREE.CanvasTexture {
+/** Lona/tela tramada neutra para toldos de comercios y puestos de mercado. */
+export function makeFabricTexture(): THREE.CanvasTexture {
   const texture = canvasTexture(128, 128, (context, width, height) => {
-    context.fillStyle = '#3f6b3a';
+    context.fillStyle = '#f2eee6';
+    context.fillRect(0, 0, width, height);
+    // Rayas sutiles de toldo tradicional de barrio (se tiñe con `material.color`).
+    context.fillStyle = 'rgba(255,255,255,0.45)';
+    for (let x = 0; x < width; x += 32) {
+      context.fillRect(x, 0, 14, height);
+    }
+  });
+  overlayTexture(texture, fabricAwningTextureUrl, 0.42);
+  texture.repeat.set(4, 1);
+  return texture;
+}
+
+/** Tierra/grava compactada para el desguace y alcorques de parterres. */
+export function makeDirtTexture(
+  variant: 'gravel' | 'soil' = 'gravel',
+  repeatX = 4,
+  repeatY = 4,
+): THREE.CanvasTexture {
+  const gravel = variant === 'gravel';
+  const texture = canvasTexture(128, 128, (context, width, height) => {
+    context.fillStyle = gravel ? '#8a7f70' : '#574330';
     context.fillRect(0, 0, width, height);
   });
-  overlayTexture(texture, foliageTextureUrl, 0.72);
+  overlayTexture(
+    texture,
+    gravel ? gravelGroundTextureUrl : soilGroundTextureUrl,
+    0.85,
+    'source-over',
+  );
+  texture.repeat.set(repeatX, repeatY);
+  return texture;
+}
+
+/** Césped fino para el campo de fútbol y las islas ajardinadas de las rotondas. */
+export function makeLawnTexture(
+  quality: TextureQuality,
+  repeatX = 4,
+  repeatY = 4,
+): THREE.CanvasTexture {
+  const size = quality === 'high' ? 256 : 128;
+  const texture = canvasTexture(size, size, (context, width, height) => {
+    context.fillStyle = '#5c7c48';
+    context.fillRect(0, 0, width, height);
+  });
+  overlayTexture(texture, lawnTextureUrl, 0.82, 'source-over');
+  texture.repeat.set(repeatX, repeatY);
+  return texture;
+}
+
+export function makeFoliageTexture(variant = 0): THREE.CanvasTexture {
+  const texture = canvasTexture(128, 128, (context, width, height) => {
+    context.fillStyle = variant === 0 ? '#3f6b3a' : '#4f7a3e';
+    context.fillRect(0, 0, width, height);
+  });
+  overlayTexture(texture, variant === 0 ? foliageTextureUrl : foliageBrightTextureUrl, 0.72);
   texture.repeat.set(2, 1);
   return texture;
 }

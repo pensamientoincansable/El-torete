@@ -4,9 +4,15 @@ import { isMobileDevice } from '../core/quality';
 import type { GraphicsSettings } from '../core/types';
 import {
   makeAsphaltTexture,
+  makeBrickWallTexture,
+  makeCobbleTexture,
+  makeConcreteTexture,
   makeFacadeTexture,
   makeGroundTexture,
+  makeRoofTexture,
+  makeSidewalkTexture,
   makeSmoothConcreteTexture,
+  makeStoneTexture,
   makeTileSidewalkTexture,
   makeMetalTexture,
   makeBenchWoodTexture,
@@ -661,26 +667,38 @@ export class World {
     eastGround.position.set(138, -0.08, 0);
     eastGround.receiveShadow = true;
     this.worldRoot.add(eastGround);
-    this.worldRoot.add(buildDriftTrack(this.driftTrack));
-    this.worldRoot.add(buildParkingLots());
+    this.worldRoot.add(buildDriftTrack(this.driftTrack, this.settings.textureQuality));
+    this.worldRoot.add(buildParkingLots(this.settings.textureQuality));
     this.worldRoot.add(buildEastFence(CITY_EAST_EDGE));
 
     const asphaltMaterial = standard(0xffffff);
     asphaltMaterial.map = makeAsphaltTexture(this.settings.textureQuality, true);
     asphaltMaterial.roughness = 0.96;
-    // Dos aceras: hormigón liso en los alrededores de los edificios y baldosas en la zona céntrica.
-    // El trazado de calles es el mismo; solo cambia el material por posición.
+    // Aceras variadas por zona: baldosas y adoquín hexagonal en el centro, hormigón liso y
+    // pavimento de arena en los barrios exteriores. El trazado de calles es único.
     const concreteSidewalk = standard(0xffffff);
     concreteSidewalk.map = makeSmoothConcreteTexture(this.settings.textureQuality);
     concreteSidewalk.roughness = 0.95;
+    const pavedSidewalk = standard(0xffffff);
+    pavedSidewalk.map = makeSidewalkTexture(this.settings.textureQuality);
+    pavedSidewalk.roughness = 0.94;
     const tileSidewalk = standard(0xffffff);
     tileSidewalk.map = makeTileSidewalkTexture(this.settings.textureQuality);
     tileSidewalk.roughness = 0.9;
-    const curbMaterial = standard(0x8f8b83);
+    const hexSidewalk = standard(0xffffff);
+    hexSidewalk.map = makeCobbleTexture(this.settings.textureQuality, 'hex', 0.42, 0.42);
+    hexSidewalk.roughness = 0.92;
+    const curbMaterial = standard(0xcbc6bc);
+    curbMaterial.map = makeStoneTexture('granite', 0.35, 0.35);
+    curbMaterial.roughness = 0.92;
     this.worldRoot.add(
       buildHistoricStreetSurfaces({
         asphalt: asphaltMaterial,
-        sidewalk: (x, z) => (isCentralZone(x, z) ? tileSidewalk : concreteSidewalk),
+        sidewalk: (x, z) => {
+          const checker = (Math.floor(x / 32) + Math.floor(z / 32)) % 2 === 0;
+          if (isCentralZone(x, z)) return checker ? tileSidewalk : hexSidewalk;
+          return checker ? concreteSidewalk : pavedSidewalk;
+        },
         curb: curbMaterial,
       }),
     );
@@ -807,7 +825,10 @@ export class World {
 
     const { fountains } = buildRoundabouts(
       this.worldRoot,
-      roundaboutMaterials({ asphalt: asphaltMaterial, stone: standard(0xdcd7cc) }),
+      roundaboutMaterials(
+        { asphalt: asphaltMaterial, stone: standard(0xdcd7cc) },
+        this.settings.textureQuality,
+      ),
     );
     this.fountains.push(...fountains);
 
@@ -834,8 +855,12 @@ export class World {
         metalness: 0.01,
       });
     });
-    const roofMaterial = standard(0x777168);
-    roofMaterial.roughness = 1;
+    const roofMaterials = [0, 1, 2].map((roofVariant) => {
+      const mat = standard(0xffffff);
+      mat.map = makeRoofTexture(this.settings.textureQuality, roofVariant);
+      mat.roughness = 0.96;
+      return mat;
+    });
     const object = new THREE.Object3D();
     for (let variant = 0; variant < variantCount; variant += 1) {
       const subset = records
@@ -843,6 +868,7 @@ export class World {
         .filter(({ index }) => index % variantCount === variant);
       if (!subset.length) continue;
       const facade = this.buildingMaterials[variant];
+      const roofMaterial = roofMaterials[variant % roofMaterials.length];
       const buildings = new THREE.InstancedMesh(
         cube,
         [facade, facade, roofMaterial, roofMaterial, facade, facade],
@@ -867,16 +893,24 @@ export class World {
       records.map((record) => ({ ...record, mode: 'full' as const })),
     );
 
+    const rooftopConcrete = standard(0xd2cdc2);
+    rooftopConcrete.map = makeConcreteTexture('low', 'light', 2, 1);
+    const rooftopBlock = standard(0xc4c0b6);
+    rooftopBlock.map = makeBrickWallTexture('low', 'block', 2, 1);
+    const rooftopMetal = standard(0xbec2c4);
+    rooftopMetal.map = makeMetalTexture('low', 0);
+    rooftopMetal.metalness = 0.55;
+    rooftopMetal.roughness = 0.5;
     const rooftop = new THREE.Group();
     for (const [index, building] of records.entries()) {
       if (index % 4 !== 0) continue;
       addBox(
         rooftop,
         [building.width * 0.5, 1.2, building.depth * 0.28],
-        standard(index % 2 ? 0x918875 : 0x73766f),
+        index % 2 ? rooftopConcrete : rooftopBlock,
         [building.x + 0.7, building.height + 0.6, building.z],
       );
-      addBox(rooftop, [0.12, 1.8, 0.12], standard(0x55565a), [
+      addBox(rooftop, [0.12, 1.8, 0.12], rooftopMetal, [
         building.x - building.width * 0.25,
         building.height + 0.9,
         building.z,
@@ -887,10 +921,10 @@ export class World {
 
   private buildLandmarks(): void {
     // Negocios, desguace, fábrica y naves exteriores: todo sale del plano de parcelas.
-    const businesses = buildBusinesses(this.worldRoot);
+    const businesses = buildBusinesses(this.worldRoot, this.settings.textureQuality);
     this.buildingBounds.push(...businesses.records);
     this.solidBounds.push(...businesses.solids);
-    const civic = buildCivicBuildings(this.worldRoot);
+    const civic = buildCivicBuildings(this.worldRoot, this.settings.textureQuality);
     this.civicBuildings = civic;
     this.buildingBounds.push(...civic.records);
   }

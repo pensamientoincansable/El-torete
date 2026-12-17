@@ -75,6 +75,15 @@ interface VehicleAgent {
 }
 
 /**
+ * Orientación `rotation.y` para un vehículo cuyo frente local apunta a `-Z`
+ * (`forward = (-sin yaw, -cos yaw)`), coherente con `VehicleEntity.drive`, `police.root` y los
+ * modelos GLB. Usar `atan2(fx, fz)` giraría 180° el coche y el conductor (marcha atrás).
+ */
+export function headingYaw(fx: number, fz: number): number {
+  return Math.atan2(-fx, -fz);
+}
+
+/**
  * Separación exacta (SAT 2D) entre dos cajas orientadas. Devuelve `> 0` si están separadas y
  * `<= 0` si se solapan (valor negativo = profundidad de penetración).
  */
@@ -363,7 +372,7 @@ export class HistoricTrafficSystem {
           definition: agent.definition,
           x: agent.x,
           z: agent.z,
-          yaw: Math.atan2(agent.fx, agent.fz),
+          yaw: headingYaw(agent.fx, agent.fz),
           speed: agent.speed,
           distance,
         };
@@ -392,7 +401,7 @@ export class HistoricTrafficSystem {
       definition: agent.definition,
       x: agent.x,
       z: agent.z,
-      yaw: Math.atan2(agent.fx, agent.fz),
+      yaw: headingYaw(agent.fx, agent.fz),
       speed: agent.speed,
       distance: 0,
     };
@@ -519,7 +528,7 @@ export class HistoricTrafficSystem {
           agent.definition,
           agent.x,
           agent.z,
-          Math.atan2(agent.fx, agent.fz),
+          headingYaw(agent.fx, agent.fz),
           targetSpeed > agent.speed + 0.15 ? 0.55 : 0.08,
           agent.speed,
           dt,
@@ -724,7 +733,7 @@ export class HistoricTrafficSystem {
 
   private sync(agent: VehicleAgent): void {
     agent.group.position.set(agent.x, this.groundHeightAt(agent.x, agent.z), agent.z);
-    agent.group.rotation.y = Math.atan2(agent.fx, agent.fz);
+    agent.group.rotation.y = headingYaw(agent.fx, agent.fz);
   }
 
   collides(x: number, z: number, radius: number): boolean {

@@ -33,7 +33,7 @@ import { EconomySystem } from '../systems/economy';
 import { MissionSystem, type MissionTransition } from '../systems/mission-system';
 import { PoliceSystem } from '../systems/police-system';
 import { ReputationSystem } from '../systems/reputation';
-import { GameHud, type HudFrame } from '../ui/hud';
+import { GameHud, hotwireNeedleValue, type HudFrame } from '../ui/hud';
 import { World } from './world';
 import { PostPipeline } from '../core/post-pipeline';
 
@@ -133,6 +133,9 @@ export class GameScene {
   private readonly trafficObstacles: TrafficObstacle[] = [];
   private hotwireAttempts = 1;
   private hotwireInZone = false;
+  private hotwireStartedPerfMs = 0;
+  private hotwireLastInZonePerfMs = -Infinity;
+  private hotwireLastAttemptPerfMs = -Infinity;
   private elapsed = 0;
   private playerLives = 5;
   private playerHitCooldown = 0;
@@ -693,10 +696,18 @@ export class GameScene {
     if (escapePressed) this.handleEscape();
 
     if (this.hud.activeModal === 'hotwire') {
-      if (this.input.consume('jump')) this.tryHotwire();
-      this.input.clear();
-      const needle = (Math.sin(this.elapsed * 3.25) + 1) * 0.5;
+      const perfNow = typeof performance !== 'undefined' ? performance.now() : now;
+      const needle = hotwireNeedleValue((perfNow - this.hotwireStartedPerfMs) / 1000);
       this.hotwireInZone = this.hud.updateHotwireNeedle(needle);
+      if (this.hotwireInZone) this.hotwireLastInZonePerfMs = perfNow;
+      const attemptPressed =
+        this.input.consume('jump') ||
+        this.input.consume('steal') ||
+        this.input.consume('interact') ||
+        this.input.consumeCode('Enter') ||
+        this.input.consumeCode('NumpadEnter');
+      this.input.clear();
+      if (attemptPressed) this.tryHotwire();
     } else if (this.hud.activeModal === 'none') {
       this.updateGameplay(delta);
     } else {
@@ -1274,13 +1285,33 @@ export class GameScene {
     }
     this.hotwireAttempts = 1;
     this.hotwireInZone = false;
-    this.hud.openHotwire(this.hotwireAttempts);
+    this.hotwireStartedPerfMs = typeof performance !== 'undefined' ? performance.now() : 0;
+    this.hotwireLastInZonePerfMs = -Infinity;
+    this.hotwireLastAttemptPerfMs = -Infinity;
+    if (
+      typeof document !== 'undefined' &&
+      document.pointerLockElement &&
+      document.pointerLockElement === this.renderer?.domElement
+    ) {
+      document.exitPointerLock?.();
+    }
+    this.input.clear?.();
+    this.hud.openHotwire(this.hotwireAttempts, 0);
   }
 
   private tryHotwire(): void {
     if ((!this.selectedVehicle && !this.selectedTraffic) || this.hud.activeModal !== 'hotwire')
       return;
-    if (this.hotwireInZone) {
+    const now = typeof performance !== 'undefined' ? performance.now() : 0;
+    if (now - (this.hotwireLastAttemptPerfMs ?? -Infinity) < 120) return;
+    this.hotwireLastAttemptPerfMs = now;
+    let hit = this.hotwireInZone || now - (this.hotwireLastInZonePerfMs ?? -Infinity) <= 115;
+    if (!hit && typeof this.hud.isHotwireNeedleInZone === 'function') {
+      const liveNeedle = hotwireNeedleValue((now - (this.hotwireStartedPerfMs ?? 0)) / 1000);
+      hit = this.hud.isHotwireNeedleInZone(liveNeedle);
+      if (hit) this.hud.updateHotwireNeedle?.(liveNeedle);
+    }
+    if (hit) {
       this.stealSelectedVehicle();
       return;
     }
@@ -1290,6 +1321,8 @@ export class GameScene {
       return;
     }
     this.hotwireAttempts += 1;
+    this.hotwireInZone = false;
+    this.hotwireLastInZonePerfMs = -Infinity;
     this.hud.updateHotwireAttempt(this.hotwireAttempts);
     this.hud.showToast(this.i18n.t('hotwire.fail'), 1200);
   }

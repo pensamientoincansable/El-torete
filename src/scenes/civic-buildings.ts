@@ -1,5 +1,13 @@
 import * as THREE from 'three';
-import { makeSignTexture } from '../core/procedural-textures';
+import {
+  makeBrickWallTexture,
+  makeCobbleTexture,
+  makeRoofTexture,
+  makeSignTexture,
+  makeStoneTexture,
+  makeWoodDoorTexture,
+  type TextureQuality,
+} from '../core/procedural-textures';
 import { CIVIC_SITES, lotByKey, LOT_HALF, type BuildingRecord } from './city-plan';
 
 export interface CivicBuildResult {
@@ -8,7 +16,10 @@ export interface CivicBuildResult {
 }
 
 /** Edificios públicos reconocibles a distancia, con pórtico, puerta, ventanas y rótulo legible. */
-export function buildCivicBuildings(parent: THREE.Group): CivicBuildResult {
+export function buildCivicBuildings(
+  parent: THREE.Group,
+  quality: TextureQuality = 'low',
+): CivicBuildResult {
   const records: BuildingRecord[] = [];
   const owned: THREE.Object3D[] = [];
   const materials = new Set<THREE.Material>();
@@ -17,6 +28,10 @@ export function buildCivicBuildings(parent: THREE.Group): CivicBuildResult {
   const trackMaterial = <T extends THREE.Material>(material: T): T => {
     materials.add(material);
     return material;
+  };
+  const trackTexture = <T extends THREE.Texture>(texture: T): T => {
+    textures.add(texture);
+    return texture;
   };
   const add = (
     geometry: THREE.BufferGeometry,
@@ -35,11 +50,20 @@ export function buildCivicBuildings(parent: THREE.Group): CivicBuildResult {
     return mesh;
   };
 
+  const doorMap = trackTexture(makeWoodDoorTexture(quality));
+  const graniteMap = trackTexture(makeStoneTexture('granite', 3, 1));
+  const limestoneMap = trackTexture(makeStoneTexture('limestone', 2, 2));
+  const sandstoneMap = trackTexture(makeStoneTexture('sandstone', 2, 2));
+  const brickMap = trackTexture(makeBrickWallTexture(quality, 'ochre', 2, 2));
+  const slateRoofMap = trackTexture(makeRoofTexture(quality, 2));
+  const tileRoofMap = trackTexture(makeRoofTexture(quality, 0));
+  const plazaCobbleMap = trackTexture(makeCobbleTexture(quality, 'gray', 5, 5));
+
   const doorMaterial = trackMaterial(
-    new THREE.MeshStandardMaterial({ color: 0x3b2c22, roughness: 0.72 }),
+    new THREE.MeshStandardMaterial({ color: 0xb08b6a, map: doorMap, roughness: 0.72 }),
   );
   const frameMaterial = trackMaterial(
-    new THREE.MeshStandardMaterial({ color: 0x2b2d30, roughness: 0.65 }),
+    new THREE.MeshStandardMaterial({ color: 0x3b3e42, map: graniteMap, roughness: 0.65 }),
   );
   const glassMaterial = trackMaterial(
     new THREE.MeshStandardMaterial({
@@ -49,7 +73,10 @@ export function buildCivicBuildings(parent: THREE.Group): CivicBuildResult {
     }),
   );
   const stepMaterial = trackMaterial(
-    new THREE.MeshStandardMaterial({ color: 0xc8c0b0, roughness: 0.88 }),
+    new THREE.MeshStandardMaterial({ color: 0xe6e0d4, map: graniteMap, roughness: 0.88 }),
+  );
+  const plazaMaterial = trackMaterial(
+    new THREE.MeshStandardMaterial({ color: 0xe4dfd5, map: plazaCobbleMap, roughness: 0.94 }),
   );
 
   for (const site of CIVIC_SITES) {
@@ -65,21 +92,30 @@ export function buildCivicBuildings(parent: THREE.Group): CivicBuildResult {
 
     const detailHex =
       site.kind === 'hospital' ? 0x9b3535 : site.kind === 'police' ? 0x273f58 : 0x4e493f;
+    const facadeMap =
+      site.kind === 'church' ? sandstoneMap : site.kind === 'townhall' ? limestoneMap : brickMap;
+    const facadeColor = new THREE.Color(site.color).lerp(new THREE.Color(0xffffff), 0.32);
     const facade = trackMaterial(
-      new THREE.MeshStandardMaterial({ color: site.color, roughness: 0.88 }),
+      new THREE.MeshStandardMaterial({ color: facadeColor, map: facadeMap, roughness: 0.88 }),
     );
     const roof = trackMaterial(
       new THREE.MeshStandardMaterial({
-        color: site.kind === 'church' ? 0x665b4d : 0x77736b,
+        color: 0xffffff,
+        map: site.kind === 'church' ? tileRoofMap : slateRoofMap,
         roughness: 0.95,
       }),
     );
     const trim = trackMaterial(
-      new THREE.MeshStandardMaterial({ color: 0xe0d4ba, roughness: 0.76 }),
+      new THREE.MeshStandardMaterial({ color: 0xf0e6d0, map: graniteMap, roughness: 0.78 }),
     );
     const detail = trackMaterial(
       new THREE.MeshStandardMaterial({ color: detailHex, roughness: 0.78 }),
     );
+
+    // Atrio adoquinado en torno a la Casa de la Villa.
+    if (site.kind === 'townhall') {
+      add(new THREE.BoxGeometry(width + 0.5, 0.08, depth + 0.5), plazaMaterial, x, 0.04, z, false);
+    }
 
     if (site.kind === 'townhall') {
       // Volumen escalonado con torre central: distingue la Casa de la Villa del tejido residencial.
