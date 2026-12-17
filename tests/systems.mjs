@@ -24,9 +24,9 @@ const result = await build({
       export { logger } from './src/core/logger.ts';
       export { createNewSave, DEFAULT_SETTINGS } from './src/core/store.ts';
       export { GameScene } from './src/scenes/game-scene.ts';
-      export { World } from './src/scenes/world.ts';
+      export { World, companionNpcAssignment } from './src/scenes/world.ts';
       export { WORLD_MARKERS } from './src/data/missions.ts';
-      export { SERVICE_POINTS } from './src/scenes/city-plan.ts';
+      export { SERVICE_POINTS, npcYaw } from './src/scenes/city-plan.ts';
       export { PlayerEntity } from './src/entities/player.ts';
       export { VehicleEntity } from './src/entities/vehicle.ts';
       export { VEHICLES } from './src/data/vehicles.ts';
@@ -115,8 +115,10 @@ const {
   logger,
   GameScene,
   World,
+  companionNpcAssignment,
   WORLD_MARKERS,
   SERVICE_POINTS,
+  npcYaw,
   DEFAULT_SETTINGS,
   createNewSave,
   PlayerEntity,
@@ -1085,13 +1087,47 @@ assert.equal(CUBE_FACE_RECTS.ny.row, 2);
   delete globalThis.OffscreenCanvas;
 }
 
+// El modelo no seleccionado por el jugador encarna a Carmen (femenino) o a Lolo (masculino).
+assert.deepEqual(
+  companionNpcAssignment('madrileno'),
+  { marker: 'neighbor', character: 'madrilena' },
+  'si el jugador elige madrileño, la madrileña debe ir en Carmen (neighbor)',
+);
+assert.deepEqual(
+  companionNpcAssignment('madrilena'),
+  { marker: 'mechanic', character: 'madrileno' },
+  'si el jugador elige madrileña, el madrileño debe ir en Lolo (mechanic)',
+);
+assert.deepEqual(world.companionNpc, { marker: 'neighbor', character: 'madrilena' });
+for (const marker of ['neighbor', 'mechanic']) {
+  const spot = SERVICE_POINTS[marker];
+  assert.ok(spot, `falta SERVICE_POINTS.${marker}`);
+  const groundY = sampleGroundHeight(spot.x, spot.z);
+  assert.ok(
+    Number.isFinite(groundY) && groundY >= GROUND_Y && groundY <= SIDEWALK_Y,
+    `el punto de ${marker} debe apoyar sobre una superficie transitable (actual: ${groundY})`,
+  );
+  assert.equal(world.groundHeightAt(spot.x, spot.z), groundY);
+  assert.equal(world.canMoveTo(spot.x, spot.z, 0.3), true, `${marker} no debe quedar dentro de un edificio`);
+  const yaw = npcYaw(marker);
+  assert.equal(
+    world.canMoveTo(spot.x + Math.sin(yaw) * 0.9, spot.z + Math.cos(yaw) * 0.9, 0.25),
+    true,
+    `${marker} debe mirar hacia la calle, no hacia la fachada`,
+  );
+}
+
 world.dispose();
 // Ciclo menú → partida → menú → partida: el segundo mundo debe encontrar los assets vivos. El
 // bug original soltaba la textura del personaje en el primer `dispose`, y el segundo mundo se
 // quedaba con personajes sin textura (y un aviso de GL a mitad de partida).
 assert.equal(characterAssetsInUse(), 0, 'el primer mundo suelta su retención al cerrarse');
 {
-  const second = new World({ ...DEFAULT_SETTINGS, trafficDensity: 0, pedestrianDensity: 0 });
+  const second = new World(
+    { ...DEFAULT_SETTINGS, trafficDensity: 0, pedestrianDensity: 0 },
+    'madrilena',
+  );
+  assert.deepEqual(second.companionNpc, { marker: 'mechanic', character: 'madrileno' });
   assert.equal(characterAssetsInUse(), 1, 'el segundo mundo retiene los assets mientras vive');
   second.dispose();
   assert.equal(characterAssetsInUse(), 0, 'y los suelta al cerrarse');

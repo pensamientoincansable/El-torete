@@ -155,8 +155,8 @@ const protagonistCache: Partial<Record<PlayableCharacter, Promise<ProtagonistAss
 let assetsInUse = 0;
 
 /**
- * Carga bajo demanda (y cachea por sesión) el GLB del protagonista elegido (`madrileño` o
- * `madrileña`). Solo se descarga el personaje de la partida activa.
+ * Carga bajo demanda (y cachea por sesión) el GLB del protagonista solicitado (`madrileño` o
+ * `madrileña`), tanto para el jugador como para el PNJ encarnado por el modelo no seleccionado.
  */
 export function loadProtagonistAssets(
   character: PlayableCharacter = DEFAULT_CHARACTER,

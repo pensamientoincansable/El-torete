@@ -199,11 +199,19 @@ try {
   player.update(0.4);
   assert.equal(player.finished, true);
 
-  // En `sit`, ambas manos y pies quedan delante (+Z) y simétricos en ambos protagonistas.
+  // En `sit`, ambas manos y pies quedan delante (+Z) y simétricos en ambos protagonistas;
+  // en `talk` (usado cuando el modelo no seleccionado hace de PNJ en el mundo), el clip existe,
+  // todas las mallas declaran `sharedGeometry` y el desplazamiento vertical de pies es finito.
   for (const [label, instance] of [
     ['madrilena', player],
     ['madrileno', charMod.createProtagonistModel('madrileno', advAssets)],
   ]) {
+    assert.ok(Number.isFinite(instance.root.position.y), `${label}: footOffset inválido`);
+    instance.root.traverse((obj) => {
+      if (obj.isMesh) {
+        assert.equal(obj.userData.sharedGeometry, true, `${label}: sharedGeometry ausente en PNJ`);
+      }
+    });
     instance.play('sit', 0);
     instance.update(0);
     instance.root.updateMatrixWorld(true);
@@ -215,6 +223,10 @@ try {
     assert.ok(lf.z > 0.2 && rf.z > 0.2, `${label}: pies hacia atrás en sit`);
     assert.ok(Math.abs(lh.x + rh.x) < 0.02, `${label}: manos asimétricas en sit`);
     assert.ok(Math.abs(lf.x + rf.x) < 0.02, `${label}: pies asimétricos en sit`);
+    assert.ok(instance.actions.talk, `${label}: falta el clip talk para su rol de PNJ`);
+    instance.play('talk', 0);
+    instance.update(0.2);
+    assert.equal(instance.current, 'talk', `${label}: no reproduce el clip talk`);
     instance.dispose();
   }
 } finally {
