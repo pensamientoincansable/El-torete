@@ -2,8 +2,8 @@
   "lod": "crowd",
   "cell": 0.06,
   "sourceTriangles": 96047,
-  "triangles": 16286,
-  "vertices": 14766,
+  "triangles": 22000,
+  "vertices": 30121,
   "degenerate": 79761,
   "regions": {
     "head": 1136,
@@ -12,34 +12,34 @@
   },
   "pieces": {
     "head": {
-      "triangles": 1058,
-      "vertices": 1429,
-      "pivot": [-0.1463, 1.4982, -0.0544]
+      "triangles": 5188,
+      "vertices": 8053,
+      "pivot": [-0.0927, 1.5081, -0.0243]
     },
     "torso": {
-      "triangles": 4088,
-      "vertices": 3562,
-      "pivot": [0.0026, 1.1185, -0.012]
+      "triangles": 5018,
+      "vertices": 6545,
+      "pivot": [0.0085, 1.2498, -0.0244]
     },
     "armLeft": {
-      "triangles": 1840,
-      "vertices": 1881,
-      "pivot": [0.2337, 1.4947, 0.0525]
+      "triangles": 3190,
+      "vertices": 4322,
+      "pivot": [0.237, 1.4915, 0.0449]
     },
     "armRight": {
-      "triangles": 1826,
-      "vertices": 1875,
-      "pivot": [-0.2283, 1.5, -0.0442]
+      "triangles": 2868,
+      "vertices": 3499,
+      "pivot": [-0.2329, 1.4904, -0.0405]
     },
     "legLeft": {
-      "triangles": 3537,
-      "vertices": 3155,
-      "pivot": [0.0838, 0.8507, 0.0407]
+      "triangles": 2586,
+      "vertices": 3490,
+      "pivot": [0.0648, 0.87, 0.0818]
     },
     "legRight": {
-      "triangles": 3937,
-      "vertices": 3541,
-      "pivot": [-0.0823, 0.8508, 0.0397]
+      "triangles": 3150,
+      "vertices": 4212,
+      "pivot": [-0.0962, 0.8621, 0.0462]
     }
   }
 }

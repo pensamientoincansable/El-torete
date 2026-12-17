@@ -90,7 +90,11 @@ const result = await build({
       export { buildSidewalkGraph as buildCrowdGraph } from './src/entities/sidewalk-graph.ts';
       export { CrowdSystem as CrowdSystemForTest } from './src/entities/crowd.ts';
       export { TrafficSignalSystem as TrafficSignalSystemForTest } from './src/scenes/traffic-signals.ts';
-      export { trafficLane, HistoricTrafficSystem as HistoricTrafficSystemForTest } from './src/entities/historic-traffic.ts';
+      export { trafficLane, obbGap, TRAFFIC_MIN_STREET_WIDTH, HistoricTrafficSystem as HistoricTrafficSystemForTest } from './src/entities/historic-traffic.ts';
+      export { sampleGroundHeight, GROUND_Y, ASPHALT_Y, SIDEWALK_Y, CURB_Y, PARKING_Y, DRIFT_TRACK_Y, ROUNDABOUT_ASPHALT_Y, ROUNDABOUT_ISLAND_Y } from './src/scenes/ground-height.ts';
+      export { PARKED_VEHICLE_LAYOUT } from './src/scenes/parking-lots.ts';
+      export { baseVehicleId, findVehicleDefinition } from './src/data/vehicles.ts';
+      export { streetJunction } from './src/data/madrid-street-plan.ts';
       export * as THREE from 'three';`,
     resolveDir: process.cwd(),
     loader: 'ts',
@@ -145,7 +149,22 @@ const {
   CrowdSystemForTest,
   TrafficSignalSystemForTest,
   trafficLane,
+  obbGap,
+  TRAFFIC_MIN_STREET_WIDTH,
   HistoricTrafficSystemForTest,
+  sampleGroundHeight,
+  GROUND_Y,
+  ASPHALT_Y,
+  SIDEWALK_Y,
+  CURB_Y,
+  PARKING_Y,
+  DRIFT_TRACK_Y,
+  ROUNDABOUT_ASPHALT_Y,
+  ROUNDABOUT_ISLAND_Y,
+  PARKED_VEHICLE_LAYOUT,
+  baseVehicleId,
+  findVehicleDefinition,
+  streetJunction,
   ROAD_WIDTH,
   ROUNDABOUTS,
   RING,
@@ -1391,8 +1410,226 @@ if (
     traffic.root.children.some((child) => child.visible),
     'los coches vuelven a mostrarse al entrar en maxDistance',
   );
+  // Verificar ausencia total de colisiones OBB, retención y robo (hijack) con expulsión.
+  const firstAgent = traffic.agents[0];
+  traffic.setHeld(firstAgent.id, true);
+  const heldX = firstAgent.x;
+  const heldZ = firstAgent.z;
+  traffic.update(1 / 60);
+  assert.equal(firstAgent.x, heldX, 'un coche retenido para forzarlo no debe moverse');
+  assert.equal(firstAgent.z, heldZ, 'un coche retenido para forzarlo no debe moverse');
+  const nearInfo = traffic.nearest(heldX + 1.5, heldZ, 4.6);
+  assert.ok(nearInfo && nearInfo.id === firstAgent.id, 'nearest debe localizar el coche del tráfico');
+  const stolenInfo = traffic.hijack(firstAgent.id);
+  assert.ok(stolenInfo && stolenInfo.id === firstAgent.id, 'hijack debe retirar el coche del tráfico');
+  assert.equal(firstAgent.active, false, 'el agente robado queda inactivo hasta su reaparición');
+  assert.equal(firstAgent.group.visible, false, 'el grupo del agente robado se oculta al instante');
+
+  // Comprobar 0 colisiones OBB entre agentes activos con todos los coches en avenidas anchas.
+  const freshTraffic = new HistoricTrafficSystemForTest(new TrafficSignalSystemForTest());
+  freshTraffic.setDensity(1);
+  assert.ok(freshTraffic.agents.every((a) => a.active), 'todos los agentes deben arrancar activos');
+  for (let frame = 0; frame < 3600; frame += 1) {
+    freshTraffic.update(1 / 60);
+    for (let i = 0; i < freshTraffic.agents.length; i += 1) {
+      const a = freshTraffic.agents[i];
+      if (!a.active) continue;
+      for (let j = i + 1; j < freshTraffic.agents.length; j += 1) {
+        const b = freshTraffic.agents[j];
+        if (!b.active) continue;
+        if ((a.x - b.x) ** 2 + (a.z - b.z) ** 2 > 100) continue;
+        const gap = obbGap(
+          a.x,
+          a.z,
+          a.fx,
+          a.fz,
+          a.definition.length,
+          a.definition.width,
+          b.x,
+          b.z,
+          b.fx,
+          b.fz,
+          b.definition.length,
+          b.definition.width,
+        );
+        assert.ok(gap > 0, `colisión OBB entre tráfico #${i} y #${j} en frame ${frame} (gap=${gap.toFixed(3)} m)`);
+      }
+    }
+  }
+  freshTraffic.dispose();
   traffic.dispose();
   console.log(
-    `Tráfico: flota vectorial y rotondas probadas durante 60 s (separación mín ${minPairDist.toFixed(2)} m).`,
+    `Tráfico: flota vectorial y rotondas probadas durante 60 s (separación mín ${minPairDist.toFixed(2)} m, 0 colisiones OBB).`,
+  );
+}
+
+// Altura real del suelo: césped, asfalto, bordillo, acera, parking, rotonda y circuito de derrape.
+assert.equal(sampleGroundHeight(108, 108), GROUND_Y, 'césped base en y = -0.08');
+assert.equal(sampleGroundHeight(108, 108, true), DRIFT_TRACK_Y, 'circuito de derrape en y = 0.03');
+assert.equal(sampleGroundHeight(-88, 84), PARKING_Y, 'parking vecinal en y = 0.08');
+const sampleRb = ROUNDABOUTS[0];
+assert.equal(sampleGroundHeight(sampleRb.x + RING.lane, sampleRb.z), ROUNDABOUT_ASPHALT_Y, 'anillo de rotonda en y = 0.09');
+const fountainRb = ROUNDABOUTS.find((rb) => rb.kind !== 'garden') ?? sampleRb;
+assert.equal(sampleGroundHeight(fountainRb.x, fountainRb.z), ROUNDABOUT_ISLAND_Y, 'isla central de rotonda en y = 0.16');
+const sampleStreet = MADRID_STREETS[0];
+const sA = streetJunction(sampleStreet.points[0]);
+const sB = streetJunction(sampleStreet.points[1]);
+const sLen = Math.hypot(sB.x - sA.x, sB.z - sA.z);
+const sMx = (sA.x + sB.x) / 2;
+const sMz = (sA.z + sB.z) / 2;
+const sNx = -(sB.z - sA.z) / sLen;
+const sNz = (sB.x - sA.x) / sLen;
+assert.equal(sampleGroundHeight(sMx, sMz), ASPHALT_Y, 'calzada en y = 0.034');
+assert.equal(sampleGroundHeight(sMx + sNx * (sampleStreet.width / 2 + 0.08), sMz + sNz * (sampleStreet.width / 2 + 0.08)), CURB_Y, 'bordillo en y = 0.072');
+assert.equal(sampleGroundHeight(sMx + sNx * (sampleStreet.width / 2 + 1.2), sMz + sNz * (sampleStreet.width / 2 + 1.2)), SIDEWALK_Y, 'acera en y = 0.09');
+
+// PlayerEntity apoya exactamente en la altura del suelo asignada.
+const heightPlayer = new PlayerEntity({ x: 0, z: 0, yaw: 0 });
+heightPlayer.setGroundHeight(SIDEWALK_Y, true);
+assert.equal(heightPlayer.position.y, SIDEWALK_Y, 'jugador apoyado sobre la acera');
+heightPlayer.setGroundHeight(GROUND_Y, true);
+assert.equal(heightPlayer.position.y, GROUND_Y, 'jugador apoyado sobre el césped sin levitar');
+
+// Flota aparcada: al menos 2 ejemplares de cada uno de los 6 modelos, bien repartidos y sin invadir avenidas.
+assert.ok(PARKED_VEHICLE_LAYOUT.length >= VEHICLES.length * 2, 'debe haber al menos 2 coches de cada modelo');
+assert.ok(PARKED_VEHICLE_LAYOUT.length <= 16, 'no debe haber un exceso de coches aparcados');
+const parkedIds = new Set(PARKED_VEHICLE_LAYOUT.map((p) => p.id));
+assert.equal(parkedIds.size, PARKED_VEHICLE_LAYOUT.length, 'cada coche aparcado debe tener un id único');
+for (const model of VEHICLES) {
+  const count = PARKED_VEHICLE_LAYOUT.filter((p) => p.modelId === model.id).length;
+  assert.ok(count >= 2, `el modelo ${model.id} debe aparecer al menos 2 veces aparcado (actual: ${count})`);
+}
+const trafficAvenues = MADRID_STREETS.filter((s) => s.width >= TRAFFIC_MIN_STREET_WIDTH);
+for (let i = 0; i < PARKED_VEHICLE_LAYOUT.length; i += 1) {
+  const a = PARKED_VEHICLE_LAYOUT[i];
+  for (let j = i + 1; j < PARKED_VEHICLE_LAYOUT.length; j += 1) {
+    const b = PARKED_VEHICLE_LAYOUT[j];
+    assert.ok(Math.hypot(a.x - b.x, a.z - b.z) >= 4.5, `coches aparcados demasiado juntos: ${a.id} y ${b.id}`);
+  }
+  for (const rb of ROUNDABOUTS) {
+    assert.ok(Math.hypot(a.x - rb.x, a.z - rb.z) > RING.outer + 3, `${a.id} invade una rotonda`);
+  }
+  for (const av of trafficAvenues) {
+    for (let k = 1; k < av.points.length; k += 1) {
+      const p0 = streetJunction(av.points[k - 1]);
+      const p1 = streetJunction(av.points[k]);
+      const dx = p1.x - p0.x;
+      const dz = p1.z - p0.z;
+      const t = Math.max(0, Math.min(1, ((a.x - p0.x) * dx + (a.z - p0.z) * dz) / (dx * dx + dz * dz)));
+      const clearance = Math.hypot(a.x - p0.x - dx * t, a.z - p0.z - dz * t) - av.width / 2;
+      assert.ok(clearance >= 3.5, `${a.id} demasiado cerca de la avenida de tráfico ${av.id} (${clearance.toFixed(1)} m)`);
+    }
+  }
+}
+
+// Instancias con sufijo (`#2`, `#t1`) se resuelven al modelo base y se pueden vender en el desguace.
+assert.equal(baseVehicleId('madrid-1500#2'), 'madrid-1500');
+assert.equal(baseVehicleId('rayo-gt#t7'), 'rayo-gt');
+assert.equal(findVehicleDefinition('fenix-2000#t3')?.id, 'fenix-2000');
+const hijackSave = createNewSave();
+hijackSave.vehicleStatus['madrid-1500#t1'] = 'stolen';
+hijackSave.activeVehicleId = 'madrid-1500#t1';
+hijackSave.garage.push({ vehicleId: 'madrid-1500#t1', condition: 0.9 });
+const hijackEcon = new EconomySystem(new ReputationSystem());
+const hijackSale = hijackEcon.sellCurrentVehicle(hijackSave);
+assert.equal(hijackSale.status, 'sold', 'un coche robado del tráfico debe poderse vender');
+assert.equal(hijackSale.vehicleId, 'madrid-1500#t1');
+
+// Carjacking en GameScene: al forzar un coche del tráfico se retiene, se retira, se expulsa al conductor y el jugador entra.
+{
+  const jScene = Object.create(GameScene.prototype);
+  const jPlayer = new PlayerEntity({ x: 10, z: 10, yaw: 0 });
+  jScene.player = jPlayer;
+  jScene.character = 'madrileno';
+  jScene.vehicles = [];
+  jScene.activeVehicle = null;
+  jScene.selectedVehicle = null;
+  jScene.selectedTraffic = null;
+  jScene.trafficStealSeq = 1;
+  jScene.save = createNewSave();
+  jScene.police = { reportCrime() {} };
+  jScene.i18n = { t: (k) => k };
+  jScene.input = { getBindings: () => ({ interact: 'KeyE', steal: 'KeyF' }) };
+  jScene.crateHeld = false;
+  jScene.crateBroken = false;
+  jScene.crate = { position: new THREE.Vector3(999, 0, 999) };
+  jScene.hud = {
+    isModalOpen: false,
+    activeModal: 'none',
+    openHotwire() {
+      this.isModalOpen = true;
+      this.activeModal = 'hotwire';
+    },
+    closeModal() {
+      this.isModalOpen = false;
+      this.activeModal = 'none';
+    },
+    showToast() {},
+  };
+  jScene.persistQuick = async () => true;
+  let heldId = null;
+  let hijackedId = null;
+  let ejected = null;
+  const mockTrafficCar = { id: 3, definition: VEHICLES[1], x: 11.5, z: 10, yaw: 0, speed: 0, distance: 1.5 };
+  jScene.world = {
+    nearestMarker: () => null,
+    nearestTrafficVehicle: () => (hijackedId === null ? mockTrafficCar : null),
+    holdTrafficVehicle: (id, held) => {
+      heldId = held ? id : null;
+    },
+    hijackTrafficVehicle: (id) => {
+      hijackedId = id;
+      return mockTrafficCar;
+    },
+    ejectTrafficDriver: (x, z, ax, az) => {
+      ejected = { x, z, ax, az };
+    },
+    canMoveTo: () => true,
+    vehicleCollision: () => false,
+    groundHeightAt: () => ASPHALT_Y,
+    add() {},
+    crimeReported() {},
+  };
+  const prompt = jScene.getNearbyAction(jPlayer.position);
+  assert.equal(prompt?.action, 'steal', 'acercarse a un coche del tráfico debe ofrecer forzarlo');
+  jScene.beginHotwire();
+  assert.equal(heldId, 3, 'al empezar a forzar debe detener al coche del tráfico');
+  assert.equal(jScene.hud.activeModal, 'hotwire');
+  jScene.hotwireInZone = true;
+  jScene.tryHotwire();
+  assert.equal(hijackedId, 3, 'al acertar el puente debe retirar el coche del tráfico');
+  assert.ok(ejected, 'al robar el coche debe expulsar al conductor a pie');
+  assert.ok(jScene.activeVehicle, 'el jugador debe quedar dentro del coche robado');
+  assert.equal(jScene.activeVehicle.position.y, ASPHALT_Y, 'el coche robado apoya sobre la calzada');
+  assert.equal(jScene.activeVehicle.definition.id, VEHICLES[1].id);
+  assert.equal(jScene.save.vehicleStatus[jScene.activeVehicle.id], 'stolen');
+  // Cancelar un puente sobre un coche del tráfico lo libera para que siga circulando.
+  hijackedId = null;
+  heldId = null;
+  jScene.activeVehicle.dispose();
+  jScene.activeVehicle = null;
+  jScene.beginHotwire();
+  assert.equal(heldId, 3);
+  jScene.cancelHotwire();
+  assert.equal(heldId, null, 'cancelar el puente debe soltar al coche del tráfico');
+
+  // El peatón eyectado de un coche aparece en la calzada y corre hacia la acera sin aplastarse.
+  const crowdGraph = buildCrowdGraph();
+  const crowd = new CrowdSystemForTest(
+    new TrafficSignalSystemForTest(),
+    crowdGraph,
+    (x, z) => sampleGroundHeight(x, z),
+  );
+  crowd.setDensity(0.5);
+  crowd.spawnEjectedPedestrian(sMx, sMz, sMx + 1.5, sMz);
+  const ejectedAgent = crowd.agents.find((agent) => agent.returningToSidewalk);
+  assert.ok(ejectedAgent, 'el conductor sacado debe quedar marcado para huir a la acera');
+  for (let step = 0; step < 30; step += 1) {
+    crowd.update(1 / 30, { x: sMx + 1.5, z: sMz, radius: 1.15 });
+  }
+  assert.equal(ejectedAgent.dead, false, 'el conductor sacado no debe morir al bajar del coche');
+  assert.ok(
+    Math.hypot(ejectedAgent.x - (sMx + 1.5), ejectedAgent.z - sMz) > 1.8,
+    'el conductor sacado debe alejarse del coche robado',
   );
 }

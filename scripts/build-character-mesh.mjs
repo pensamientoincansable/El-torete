@@ -39,6 +39,12 @@ const targetDir = join(sourceDir, 'optimized');
 // menos de 5 m de la cámara.
 const lodFlag = process.argv.find((argument) => argument.startsWith('--lod='));
 const lod = lodFlag ? lodFlag.slice(6) : 'player';
+if (lod === 'crowd') {
+  // Delega al horneado hermético con MeshoptSimplifier (evita los agujeros del vertex-clustering).
+  const { buildCrowdMeshes } = await import('./build-crowd-mesh.mjs');
+  await buildCrowdMeshes();
+  process.exit(0);
+}
 const cellArgument = process.argv.find((argument) => /^[\d.]+$/.test(argument));
 const cellSize = Number(cellArgument ?? (lod === 'crowd' ? 0.06 : 0.2));
 const statsName = lod === 'crowd' ? 'crowd-stats.json' : 'character-stats.json';

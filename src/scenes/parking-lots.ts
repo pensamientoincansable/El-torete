@@ -15,6 +15,64 @@ export const PARKING_SPOTS = PARKING_LOTS.flatMap((lot) =>
   })),
 );
 
+export interface ParkedVehiclePlacement {
+  /** Identificador único de instancia (`madrid-1500` para la base, `madrid-1500#2` para la copia). */
+  id: string;
+  /** Identificador de catálogo en `VEHICLES`. */
+  modelId: string;
+  x: number;
+  z: number;
+  yaw: number;
+  /** Solo el ejemplar reservado al circuito de derrape regresa a su marca al bajarse. */
+  driftHome?: boolean;
+}
+
+/**
+ * Distribución inicial de vehículos aparcados: exactamente 2 ejemplares de cada uno de los 6
+ * modelos (12 en total), repartidos entre los 4 parkings vecinales, el circuito de derrape y
+ * calles secundarias céntricas alejadas de las avenidas de tráfico.
+ */
+export const PARKED_VEHICLE_LAYOUT: readonly ParkedVehiclePlacement[] = [
+  // 6 ejemplares base (conservan los IDs originales para compatibilidad con partidas guardadas).
+  { id: 'personal-car', modelId: 'personal-car', x: -46.9, z: -22.2, yaw: -1.62 },
+  {
+    id: 'madrid-1500',
+    modelId: 'madrid-1500',
+    x: PARKING_SPOTS[0].x,
+    z: PARKING_SPOTS[0].z,
+    yaw: 0,
+  },
+  { id: 'rayo-gt', modelId: 'rayo-gt', x: 88, z: -72, yaw: 0, driftHome: true },
+  {
+    id: 'tormenta-xr',
+    modelId: 'tormenta-xr',
+    x: PARKING_SPOTS[4].x,
+    z: PARKING_SPOTS[4].z,
+    yaw: 0,
+  },
+  { id: 'fenix-2000', modelId: 'fenix-2000', x: PARKING_SPOTS[8].x, z: PARKING_SPOTS[8].z, yaw: 0 },
+  {
+    id: 'avispa-125',
+    modelId: 'avispa-125',
+    x: PARKING_SPOTS[12].x,
+    z: PARKING_SPOTS[12].z,
+    yaw: 0,
+  },
+  // 6 ejemplares adicionales (1 más de cada modelo).
+  {
+    id: 'personal-car#2',
+    modelId: 'personal-car',
+    x: PARKING_SPOTS[3].x,
+    z: PARKING_SPOTS[3].z,
+    yaw: 0,
+  },
+  { id: 'madrid-1500#2', modelId: 'madrid-1500', x: 2.9, z: -34.5, yaw: -2.14 },
+  { id: 'rayo-gt#2', modelId: 'rayo-gt', x: 71.7, z: -44.5, yaw: 2.94 },
+  { id: 'tormenta-xr#2', modelId: 'tormenta-xr', x: -9.0, z: 14.7, yaw: 2.52 },
+  { id: 'fenix-2000#2', modelId: 'fenix-2000', x: 21.7, z: 10.2, yaw: -2.91 },
+  { id: 'avispa-125#2', modelId: 'avispa-125', x: -4.9, z: -54.8, yaw: 2.75 },
+];
+
 export function buildParkingLots(): THREE.Group {
   const group = new THREE.Group();
   group.name = 'neighborhood-parking-lots';

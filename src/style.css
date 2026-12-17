@@ -30,6 +30,11 @@
   -webkit-tap-highlight-color: transparent;
 }
 
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
 html,
 body,
 #app {
@@ -3138,18 +3143,19 @@ input:focus-visible {
   }
   .touch-action-stack {
     display: grid;
-    width: 220px;
+    width: clamp(148px, 24vw, 188px);
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 9px;
+    gap: 7px;
     pointer-events: none;
   }
   .touch-action {
     display: flex;
-    min-height: 62px;
+    min-height: clamp(36px, 8dvh, 48px);
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 3px;
+    gap: 2px;
+    padding: 3px 5px;
     border: 1px solid rgba(234, 220, 200, 0.31);
     background: rgba(17, 15, 24, 0.67);
     color: var(--ink);
@@ -3272,24 +3278,24 @@ input:focus-visible {
 
 @media (pointer: coarse) and (min-width: 681px) {
   .touch-stick {
-    width: 184px;
-    height: 184px;
+    width: clamp(92px, 22dvh, 132px);
+    height: clamp(92px, 22dvh, 132px);
   }
   .touch-stick__ring {
-    inset: 9px;
+    inset: 7px;
   }
   .touch-stick__knob {
-    width: 82px;
-    height: 82px;
+    width: clamp(40px, 10dvh, 58px);
+    height: clamp(40px, 10dvh, 58px);
   }
   .touch-stick__label {
-    bottom: -19px;
-    font-size: 8px;
+    bottom: -16px;
+    font-size: 7px;
   }
   .game-hud.is-driving .touch-action-stack {
     position: absolute;
     right: 0;
-    bottom: 184px;
+    bottom: clamp(68px, 18dvh, 96px);
     display: flex;
     width: auto;
   }
@@ -3298,23 +3304,25 @@ input:focus-visible {
   }
   .game-hud.is-driving .touch-action--main {
     display: flex;
-    width: 102px;
-    min-height: 52px;
+    width: auto;
+    min-width: 72px;
+    min-height: clamp(32px, 7.5dvh, 42px);
+    padding: 3px 12px;
   }
   .game-hud.is-driving .drive-pedals {
     display: flex;
     align-items: flex-end;
-    gap: 14px;
+    gap: 10px;
     pointer-events: none;
   }
   .drive-pedal {
     display: flex;
-    width: 96px;
-    height: 96px;
+    width: clamp(50px, 13dvh, 68px);
+    height: clamp(50px, 13dvh, 68px);
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 5px;
+    gap: 3px;
     border: 2px solid rgba(234, 220, 200, 0.4);
     border-radius: 50%;
     background: rgba(17, 15, 24, 0.76);
@@ -3323,14 +3331,14 @@ input:focus-visible {
     touch-action: none;
   }
   .drive-pedal span {
-    font-size: 26px;
+    font-size: clamp(16px, 4dvh, 21px);
   }
   .drive-pedal b {
-    font: 700 9px var(--pixel);
+    font: 700 8px var(--pixel);
   }
   .drive-pedal--throttle {
-    width: 120px;
-    height: 120px;
+    width: clamp(58px, 15.5dvh, 80px);
+    height: clamp(58px, 15.5dvh, 80px);
     border-color: rgba(91, 222, 213, 0.85);
     background: rgba(42, 112, 108, 0.54);
     color: #bdf8ef;
@@ -3523,7 +3531,7 @@ input:focus-visible {
     font-size: 6px;
   }
   .game-hud.is-driving .touch-action-stack {
-    bottom: 0;
+    bottom: 84px;
   }
   .game-hud.is-driving .touch-action--main {
     width: 74px;
@@ -3707,43 +3715,194 @@ input:focus-visible {
   }
 }
 
-@media (pointer: coarse) and (orientation: landscape) and (max-height: 540px) {
-  /* En horizontal la botonera es más ancha que el min-width de 681 px de retrato: se unifican
-     los dos tamaños para no acabar con botones de 96 px en una pantalla de 360 px de alto. */
-  /* Compactar según el alto real en landscape: los estilos portrait fijan tamaños grandes y
-     en móviles estrechos ocupaban casi toda el área de juego. */
-  .touch-action-stack {
-    width: clamp(92px, 24vw, 124px);
+@media (pointer: coarse) and (orientation: landscape) and (max-height: 620px) {
+  /*
+   * Móvil en horizontal y pantalla completa (hasta 620 px de alto para cubrir también teléfonos
+   * de DPR bajo o navegadores que reportan un viewport algo más alto al entrar en fullscreen).
+   * Se usa `dvh` en lugar de `vh` y 3 columnas × 2 filas en la botonera para que los controles
+   * queden pegados a la esquina sin tapar la calle ni superponerse a los pedales.
+   */
+  .hud-topbar {
+    top: max(4px, var(--safe-top));
+    right: max(6px, calc(var(--safe-right) + 4px));
+    left: max(6px, calc(var(--safe-left) + 4px));
+    min-height: 30px;
+    gap: 6px;
+    padding: 3px 6px;
+  }
+  .hud-brand,
+  .hud-location {
+    display: none;
+  }
+  .hud-camera {
+    width: 30px;
+    height: 26px;
+  }
+  .hud-pause {
+    width: 26px;
+    height: 26px;
+    font-size: 11px;
+  }
+  .hud-left-stack {
+    top: max(38px, calc(var(--safe-top) + 34px));
+    left: max(6px, calc(var(--safe-left) + 4px));
+    width: clamp(132px, 21vw, 168px);
     gap: 3px;
   }
+  .map-card {
+    top: max(38px, calc(var(--safe-top) + 34px));
+    right: max(6px, calc(var(--safe-right) + 4px));
+    width: clamp(76px, 12.5vw, 96px);
+    padding: 3px;
+  }
+  .touch-controls {
+    right: max(6px, calc(var(--safe-right) + 4px));
+    bottom: max(6px, calc(var(--safe-bottom) + 4px));
+    left: max(6px, calc(var(--safe-left) + 4px));
+  }
+  .touch-hint {
+    display: none;
+  }
+  .touch-action-stack {
+    width: clamp(132px, 23vw, 174px);
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 4px;
+  }
   .touch-action {
-    min-height: clamp(28px, 8vh, 36px);
-    padding: 3px 5px;
+    min-height: clamp(28px, 8dvh, 36px);
+    gap: 1px;
+    padding: 2px 3px;
+    overflow: hidden;
   }
   .touch-action span {
-    font-size: clamp(10px, 3vh, 13px);
+    font-size: clamp(10px, 2.8dvh, 13px);
+    line-height: 1;
   }
   .touch-action b {
-    font-size: clamp(5px, 1.5vh, 7px);
+    max-width: 100%;
+    overflow: hidden;
+    font-size: clamp(5.5px, 1.5dvh, 7px);
+    line-height: 1.05;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .game-hud.is-driving .touch-action-stack {
+    right: 0;
+    bottom: clamp(54px, 16.5dvh, 72px);
+    width: auto;
+  }
+  .game-hud.is-driving .touch-action--main {
+    width: auto;
+    min-width: clamp(58px, 10vw, 76px);
+    min-height: clamp(28px, 7.8dvh, 34px);
+    padding: 2px 10px;
+  }
+  .game-hud.is-driving .drive-pedals {
+    gap: 6px;
   }
   .drive-pedal {
-    width: clamp(42px, 12vh, 56px);
-    height: clamp(42px, 12vh, 56px);
+    width: clamp(40px, 12.5dvh, 54px);
+    height: clamp(40px, 12.5dvh, 54px);
+    gap: 1px;
+    padding: 2px;
   }
   .drive-pedal--throttle {
-    width: clamp(50px, 15vh, 66px);
-    height: clamp(50px, 15vh, 66px);
+    width: clamp(48px, 15dvh, 64px);
+    height: clamp(48px, 15dvh, 64px);
+  }
+  .drive-pedal span {
+    font-size: clamp(12px, 3.6dvh, 16px);
+    line-height: 1;
+  }
+  .drive-pedal b {
+    font-size: clamp(5px, 1.4dvh, 6.5px);
+    line-height: 1;
   }
   .touch-stick {
-    width: clamp(76px, 25vh, 104px);
-    height: clamp(76px, 25vh, 104px);
+    width: clamp(72px, 22dvh, 96px);
+    height: clamp(72px, 22dvh, 96px);
   }
   .touch-stick__knob {
-    width: clamp(34px, 11vh, 44px);
-    height: clamp(34px, 11vh, 44px);
+    width: clamp(32px, 9.5dvh, 42px);
+    height: clamp(32px, 9.5dvh, 42px);
   }
   .hud-vehicle {
-    bottom: max(72px, calc(var(--safe-bottom) + 66px));
+    right: auto;
+    bottom: max(6px, calc(var(--safe-bottom) + 4px));
+    left: max(8px, calc(var(--safe-left) + 6px));
+    width: min(210px, 34vw);
+    padding: 4px 8px;
+    transform: none;
+  }
+  .interaction-prompt {
+    bottom: max(8px, calc(var(--safe-bottom) + 6px));
+    left: 50%;
+    min-width: 0;
+    max-width: 40vw;
+    padding: 4px 8px;
+    font-size: 9px;
+    transform: translateX(-50%);
+  }
+  .dialog-card,
+  .hotwire-card {
+    max-height: calc(100dvh - 16px);
+    overflow-y: auto;
+  }
+}
+
+/* En pantalla completa táctil, acota siempre los botones incluso si el navegador retrasa la
+   actualización de `orientation` o reporta un viewport con zoom en vertical. */
+@media (pointer: coarse) {
+  html.is-fullscreen .touch-action-stack,
+  html:fullscreen .touch-action-stack {
+    max-width: min(176px, 44vw);
+    gap: 4px;
+  }
+  html.is-fullscreen .touch-action,
+  html:fullscreen .touch-action {
+    min-height: clamp(28px, 7.5vmin, 40px);
+    padding: 2px 4px;
+  }
+  html.is-fullscreen .touch-action span,
+  html:fullscreen .touch-action span {
+    font-size: clamp(10px, 2.6vmin, 14px);
+    line-height: 1;
+  }
+  html.is-fullscreen .touch-action b,
+  html:fullscreen .touch-action b {
+    font-size: clamp(5.5px, 1.45vmin, 7.5px);
+    line-height: 1.05;
+  }
+  html.is-fullscreen .drive-pedal,
+  html:fullscreen .drive-pedal {
+    width: clamp(40px, 12vmin, 58px);
+    height: clamp(40px, 12vmin, 58px);
+  }
+  html.is-fullscreen .drive-pedal--throttle,
+  html:fullscreen .drive-pedal--throttle {
+    width: clamp(48px, 14.5vmin, 68px);
+    height: clamp(48px, 14.5vmin, 68px);
+  }
+  html.is-fullscreen .game-hud.is-driving .touch-action-stack,
+  html:fullscreen .game-hud.is-driving .touch-action-stack {
+    bottom: clamp(54px, 16.5vmin, 78px);
+  }
+  html.is-fullscreen .game-hud.is-driving .touch-action--main,
+  html:fullscreen .game-hud.is-driving .touch-action--main {
+    width: auto;
+    min-width: 60px;
+    min-height: clamp(28px, 7.2vmin, 36px);
+    padding: 2px 10px;
+  }
+  html.is-fullscreen .touch-stick,
+  html:fullscreen .touch-stick {
+    width: clamp(72px, 21vmin, 102px);
+    height: clamp(72px, 21vmin, 102px);
+  }
+  html.is-fullscreen .touch-stick__knob,
+  html:fullscreen .touch-stick__knob {
+    width: clamp(32px, 9.2vmin, 44px);
+    height: clamp(32px, 9.2vmin, 44px);
   }
 }
 

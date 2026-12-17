@@ -293,6 +293,22 @@ export const VEHICLES = VEHICLE_CATALOG.filter(
     (vehicle.modelUrl !== 'models/personal-car.glb' || index === 0),
 );
 
+/**
+ * Extrae el identificador de catálogo de una instancia de vehículo (por ejemplo, `'madrid-1500#2'`
+ * o `'madrid-1500#t3'` → `'madrid-1500'`). Los identificadores antiguos sin sufijo se devuelven
+ * tal cual para mantener compatibilidad con partidas guardadas.
+ */
+export function baseVehicleId(id: string): string {
+  const hash = id.indexOf('#');
+  return hash === -1 ? id : id.slice(0, hash);
+}
+
+/** Busca la definición de catálogo correspondiente a un vehículo (o a una copia/instancia). */
+export function findVehicleDefinition(id: string): VehicleDefinition | undefined {
+  const base = baseVehicleId(id);
+  return VEHICLES.find((vehicle) => vehicle.id === base);
+}
+
 export function vehicleValue(
   vehicle: VehicleDefinition,
   condition: number,
