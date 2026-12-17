@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { logger } from '../core/logger';
 import { isMobileDevice } from '../core/quality';
-import type { GraphicsSettings } from '../core/types';
+import { DEFAULT_CHARACTER, type GraphicsSettings, type PlayableCharacter } from '../core/types';
 import {
   makeAsphaltTexture,
   makeBrickWallTexture,
@@ -31,7 +31,9 @@ import {
   CHARACTER_VARIANTS,
   acquireCharacterAssets,
   createCharacter,
+  createProtagonistModel,
   loadCharacterAssets,
+  loadProtagonistAssets,
   releaseCharacterAssets,
   type CharacterModel,
 } from '../entities/character-model';
@@ -142,6 +144,24 @@ function addBox(
   return mesh;
 }
 
+export interface CompanionNpcAssignment {
+  marker: 'neighbor' | 'mechanic';
+  character: PlayableCharacter;
+}
+
+const CAST_NPC_MARKERS = ['courier', 'neighbor'] as const;
+
+/**
+ * Asigna el modelo jugable no seleccionado por el jugador al PNJ que corresponde a su sexo:
+ * si se juega con `madrileño`, la `madrileña` encarna a Carmen (`neighbor`); si se juega con
+ * `madrileña`, el `madrileño` encarna a Lolo (`mechanic`, misiones principales).
+ */
+export function companionNpcAssignment(playerCharacter: PlayableCharacter): CompanionNpcAssignment {
+  return playerCharacter === 'madrileno'
+    ? { marker: 'neighbor', character: 'madrilena' }
+    : { marker: 'mechanic', character: 'madrileno' };
+}
+
 /** Copa de árbol con irregularidad orgánica: esfera icosaédrica con ruido radial estable. */
 export class World {
   readonly scene = new THREE.Scene();
@@ -208,6 +228,10 @@ export class World {
   private readonly readyPromise: Promise<void>;
   /** Carga del árbol GLB, para incluirla en `readyPromise`. */
   private treeLoadPromise: Promise<void> | null = null;
+  /** Carga del PNJ que usa el modelo jugable no seleccionado, para incluirla en `readyPromise`. */
+  private companionNpcLoadPromise: Promise<void> | null = null;
+  /** Asignación activa del modelo jugable no seleccionado (`neighbor` o `mechanic`). */
+  readonly companionNpc: CompanionNpcAssignment;
   private readonly follow = new THREE.Vector3();
   /** Posición de la cámara del juego, actualizada desde la escena (para la cúpula del cielo). */
   private readonly viewPosition = new THREE.Vector3();
@@ -219,8 +243,9 @@ export class World {
   private readonly npcs: CharacterModel[] = [];
   private readonly sunOffset = new THREE.Vector3(-40, 62, 26);
 
-  constructor(settings: GraphicsSettings) {
+  constructor(settings: GraphicsSettings, playerCharacter: PlayableCharacter = DEFAULT_CHARACTER) {
     this.settings = settings;
+    this.companionNpc = companionNpcAssignment(playerCharacter);
     // El sistema de semáforos lleva el metal estructural con la calidad de texturas del jugador.
     this.signals = new TrafficSignalSystem(settings.textureQuality);
     // Este mundo va a usar malla, textura y clips del personaje: los retiene hasta su `dispose`.
@@ -292,6 +317,7 @@ export class World {
       whenTexturesReady(),
       this.treeLoadPromise ?? Promise.resolve(),
       loadCharacterAssets().catch(() => undefined),
+      this.companionNpcLoadPromise ?? Promise.resolve(),
     ]).then(() => undefined);
   }
 
@@ -1142,30 +1168,60 @@ export class World {
   }
 
   private buildMarkers(): void {
-    // Vecinos que esperan en la acera de su negocio (los puntos de servicio salen del plano).
-    // Usan el modelo del reparto, con su propia paleta y hablando en bucle; el protagonista lleva
-    // el aventurero. Antes eran muñecos de cajas y desentonaban al lado del personaje real.
+    const mountNpc = (id: 'courier' | 'neighbor' | 'mechanic', npc: CharacterModel): void => {
+      const spot = SERVICE_POINTS[id];
+      if (!spot) {
+        npc.dispose();
+        return;
+      }
+      npc.root.userData.dynamic = true;
+      npc.root.userData.npcId = id;
+      // Conserva el ajuste vertical que trae el modelo (p. ej. `groundOffset` del aventurero)
+      // para que las suelas apoyen exactamente sobre la acera.
+      const footOffset = npc.root.position.y;
+      npc.root.position.set(spot.x, this.groundHeightAt(spot.x, spot.z) + footOffset, spot.z);
+      // De cara a la calle, desde la puerta de su negocio (no mirando a la pared).
+      npc.root.rotation.y = npcYaw(id);
+      npc.play('talk');
+      this.npcs.push(npc);
+      this.worldRoot.add(npc.root);
+    };
+
+    // Vecinos del reparto que esperan en la acera de su negocio (salvo el marcador ocupado por el
+    // modelo jugable no seleccionado, para no duplicarlo).
+    const castIds = CAST_NPC_MARKERS.filter((id) => id !== this.companionNpc.marker);
     void loadCharacterAssets()
       .then((assets) => {
         if (this.treesDisposed) return;
-        for (const id of ['courier', 'neighbor'] as const) {
-          const spot = SERVICE_POINTS[id];
-          if (!spot) continue;
+        for (const id of castIds) {
+          if (!SERVICE_POINTS[id]) continue;
           const npc = createCharacter(
             { ...CHARACTER_VARIANTS[id], id: `${CHARACTER_VARIANTS[id].id}-npc` },
             assets,
           );
-          npc.root.position.set(spot.x, this.groundHeightAt(spot.x, spot.z), spot.z);
-          // De cara a la calle, desde la puerta de su negocio (no mirando a la pared).
-          npc.root.rotation.y = npcYaw(id);
-          npc.play('talk');
-          this.npcs.push(npc);
-          this.worldRoot.add(npc.root);
+          mountNpc(id, npc);
         }
       })
       .catch(() => {
         // Sin modelo, la ciudad sigue: los marcadores se ven igual.
       });
+
+    // El modelo jugable no seleccionado encarna a Carmen (`neighbor`) si es femenino o a Lolo
+    // (`mechanic`, misiones principales) si es masculino.
+    const { marker: companionMarker, character: companionCharacter } = this.companionNpc;
+    this.companionNpcLoadPromise = SERVICE_POINTS[companionMarker]
+      ? loadProtagonistAssets(companionCharacter)
+          .then((assets) => {
+            if (this.treesDisposed) return;
+            const npc = createProtagonistModel(companionCharacter, assets);
+            npc.root.name = `${companionMarker}-npc-${companionCharacter}`;
+            npc.root.userData.character = companionCharacter;
+            mountNpc(companionMarker, npc);
+          })
+          .catch(() => {
+            // Sin modelo, el marcador sigue activo y jugable.
+          })
+      : Promise.resolve();
     for (const definition of WORLD_MARKERS) {
       const root = new THREE.Group();
       // El haz, el anillo y el cono del marcador se animan cada fotograma: fuera del batcheo.

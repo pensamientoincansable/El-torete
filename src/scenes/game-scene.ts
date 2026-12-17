@@ -348,7 +348,7 @@ export class GameScene {
     this.renderer.domElement.setAttribute('aria-label', i18n.t('game.location'));
     this.sceneRoot.append(this.renderer.domElement);
 
-    this.world = new World(settings);
+    this.world = new World(settings, this.character);
     this.world.scene.environment = this.environmentTarget.texture;
     // El IBL del cielo sustituye al entorno de estudio en cuanto llega la primera cubemap.
     this.world.attachRenderer(this.renderer);
