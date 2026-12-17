@@ -1,4 +1,9 @@
 import * as THREE from 'three';
+import {
+  makeConcreteTexture,
+  makeStoneTexture,
+  type TextureQuality,
+} from '../core/procedural-textures';
 
 /** Cuatro parkings vecinales de cuatro plazas: quedan siempre 2–3 plazas vacías por recinto. */
 export const PARKING_LOTS = [
@@ -73,12 +78,20 @@ export const PARKED_VEHICLE_LAYOUT: readonly ParkedVehiclePlacement[] = [
   { id: 'avispa-125#2', modelId: 'avispa-125', x: -4.9, z: -54.8, yaw: 2.75 },
 ];
 
-export function buildParkingLots(): THREE.Group {
+export function buildParkingLots(quality: TextureQuality = 'low'): THREE.Group {
   const group = new THREE.Group();
   group.name = 'neighborhood-parking-lots';
-  const asphalt = new THREE.MeshStandardMaterial({ color: 0x4a4b49, roughness: 0.97 });
+  const asphalt = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map: makeConcreteTexture(quality, 'dark', 5, 3),
+    roughness: 0.96,
+  });
   const marking = new THREE.MeshStandardMaterial({ color: 0xe0d6b9, roughness: 0.9 });
-  const curb = new THREE.MeshStandardMaterial({ color: 0x8b877d, roughness: 1 });
+  const curb = new THREE.MeshStandardMaterial({
+    color: 0xbab6ac,
+    map: makeStoneTexture('granite', 6, 1),
+    roughness: 0.95,
+  });
   for (const lot of PARKING_LOTS) {
     const pad = new THREE.Mesh(new THREE.BoxGeometry(15, 0.12, 9), asphalt);
     pad.position.set(lot.x, 0.02, lot.z);

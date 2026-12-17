@@ -1,8 +1,10 @@
 import * as THREE from 'three';
 import {
+  makeDirtTexture,
   makeFoliageTexture,
-  makeGroundTexture,
+  makeLawnTexture,
   makeStoneTexture,
+  type TextureQuality,
 } from '../core/procedural-textures';
 import { RING, ROUNDABOUTS, type RoundaboutDefinition } from './city-layout';
 import { createOrganicCrownGeometry } from './world-geometry';
@@ -12,32 +14,53 @@ export interface RoundaboutMaterials {
   asphalt: THREE.Material;
   curb: THREE.Material;
   grass: THREE.Material;
+  soil: THREE.Material;
   stone: THREE.Material;
   /** Setos y macizos de la isla (la vegetación alta la planta `trees.ts` desde el GLB). */
   foliage: THREE.Material;
+  foliageAlt: THREE.Material;
 }
 
 /** Materiales compartidos por las cinco rotondas: se crean una vez y no se duplican. */
-export function roundaboutMaterials(base: {
-  asphalt: THREE.Material;
-  stone: THREE.Material;
-}): RoundaboutMaterials {
+export function roundaboutMaterials(
+  base: {
+    asphalt: THREE.Material;
+    stone: THREE.Material;
+  },
+  quality: TextureQuality = 'low',
+): RoundaboutMaterials {
   const stone = base.stone.clone() as THREE.MeshStandardMaterial;
-  stone.map = makeStoneTexture();
+  stone.color.setHex(0xffffff);
+  stone.map = makeStoneTexture('limestone', 2, 2);
   stone.needsUpdate = true;
+  const curb = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map: makeStoneTexture('granite', 14, 1),
+    roughness: 0.92,
+  });
   return {
     asphalt: base.asphalt,
-    curb: stone,
+    curb,
     grass: new THREE.MeshStandardMaterial({
       color: 0xffffff,
-      map: makeGroundTexture('low'),
+      map: makeLawnTexture(quality, 3, 3),
       roughness: 0.98,
+    }),
+    soil: new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: makeDirtTexture('soil', 2, 2),
+      roughness: 1,
     }),
     stone,
     foliage: new THREE.MeshStandardMaterial({
       color: 0xffffff,
-      map: makeFoliageTexture(),
+      map: makeFoliageTexture(0),
       roughness: 0.96,
+    }),
+    foliageAlt: new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: makeFoliageTexture(1),
+      roughness: 0.95,
     }),
   };
 }
@@ -55,8 +78,8 @@ export function buildRoundabouts(
 ): { groups: THREE.Group[]; fountains: Fountain[] } {
   const groups: THREE.Group[] = [];
   const fountains: Fountain[] = [];
-  for (const definition of ROUNDABOUTS) {
-    const group = buildRoundabout(definition, materials, fountains);
+  for (let index = 0; index < ROUNDABOUTS.length; index += 1) {
+    const group = buildRoundabout(ROUNDABOUTS[index], materials, fountains, index);
     root.add(group);
     groups.push(group);
   }
@@ -67,6 +90,7 @@ function buildRoundabout(
   definition: RoundaboutDefinition,
   materials: RoundaboutMaterials,
   fountains: Fountain[],
+  index: number,
 ): THREE.Group {
   const group = new THREE.Group();
   group.position.set(definition.x, 0, definition.z);
@@ -128,23 +152,28 @@ function buildRoundabout(
     group.add(fountain.root);
     fountains.push(fountain);
   } else {
-    buildParterre(group, materials);
+    buildParterre(group, materials, index);
   }
   return group;
 }
 
-function buildParterre(group: THREE.Group, materials: RoundaboutMaterials): void {
+function buildParterre(
+  group: THREE.Group,
+  materials: RoundaboutMaterials,
+  roundaboutIndex: number,
+): void {
   // Alcorque de tierra y macizo de setos bajos alrededor del árbol central. Los setos son una
   // sola malla instanciada (11 copias) y la copa no llega a la calzada.
-  const bed = new THREE.Mesh(
-    new THREE.CylinderGeometry(2.05, 2.15, 0.12, 28),
-    new THREE.MeshStandardMaterial({ color: 0x4a3b2d, roughness: 1 }),
-  );
+  const bed = new THREE.Mesh(new THREE.CylinderGeometry(2.05, 2.15, 0.12, 28), materials.soil);
   bed.position.y = 0.15;
   bed.receiveShadow = true;
   group.add(bed);
 
-  const shrubs = new THREE.InstancedMesh(createOrganicCrownGeometry(), materials.foliage, 11);
+  const shrubs = new THREE.InstancedMesh(
+    createOrganicCrownGeometry(),
+    roundaboutIndex % 2 === 0 ? materials.foliage : materials.foliageAlt,
+    11,
+  );
   const dummy = new THREE.Object3D();
   for (let index = 0; index < 11; index += 1) {
     // Anillo de setos con una copia extra descentrada: el conjunto no se ve clonado.

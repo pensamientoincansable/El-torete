@@ -1936,6 +1936,7 @@ input:focus-visible {
 .hud-modal-root {
   position: absolute;
   inset: 0;
+  z-index: 15;
   pointer-events: none;
 }
 .dialog-shade {
@@ -2184,25 +2185,31 @@ input:focus-visible {
 }
 .hotwire-meter {
   position: relative;
-  height: 28px;
+  height: 30px;
   margin: 23px 0 10px;
   border: 1px solid rgba(235, 221, 207, 0.28);
   background: linear-gradient(90deg, #2d2732, #202632);
   box-shadow: inset 0 0 10px rgba(0, 0, 0, 0.5);
+  cursor: pointer;
+  touch-action: manipulation;
 }
 .hotwire-meter__green {
   position: absolute;
   top: 0;
   bottom: 0;
-  width: 13%;
+  width: 24%;
   border-right: 1px solid #9dffb6;
   border-left: 1px solid #9dffb6;
-  background: rgba(79, 207, 126, 0.45);
+  background: rgba(79, 207, 126, 0.48);
   box-shadow: 0 0 12px rgba(79, 207, 126, 0.5);
 }
 .hotwire-meter.is-ready {
   border-color: #9dffb6;
-  box-shadow: 0 0 16px rgba(79, 207, 126, 0.35);
+  box-shadow: 0 0 18px rgba(79, 207, 126, 0.55);
+}
+.hotwire-meter.is-ready .hotwire-meter__green {
+  background: rgba(112, 240, 156, 0.78);
+  box-shadow: 0 0 18px rgba(157, 255, 182, 0.85);
 }
 .hotwire-meter__needle {
   position: absolute;
@@ -2230,7 +2237,11 @@ input:focus-visible {
 .hotwire-card__actions .button:first-child {
   flex: 1;
 }
-.hotwire-mobile {
+.hotwire-card button {
+  touch-action: manipulation;
+}
+.hotwire-mobile,
+.hotwire-mobile-cancel {
   display: none;
 }
 
@@ -2314,6 +2325,7 @@ input:focus-visible {
   position: absolute;
   top: 83px;
   left: 50%;
+  z-index: 20;
   max-width: min(420px, calc(100% - 32px));
   padding: 10px 15px;
   border: 1px solid rgba(91, 222, 213, 0.45);
@@ -3061,6 +3073,12 @@ input:focus-visible {
     cursor: pointer;
     font: 700 10px var(--pixel);
     text-transform: uppercase;
+  }
+  .hotwire-mobile-cancel {
+    display: block;
+    width: 100%;
+    min-height: 36px;
+    margin-top: 8px;
   }
   .pause-card {
     width: 100%;

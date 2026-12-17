@@ -1,4 +1,9 @@
 import * as THREE from 'three';
+import {
+  makeConcreteTexture,
+  makeStoneTexture,
+  type TextureQuality,
+} from '../core/procedural-textures';
 import { isMadridRoad } from '../data/madrid-street-plan';
 
 /**
@@ -75,12 +80,20 @@ export class DriftTrack {
 }
 
 /** Geometría visual: asfalto, líneas de borde, línea central discontinua y barreras. */
-export function buildDriftTrack(track: DriftTrack): THREE.Group {
+export function buildDriftTrack(track: DriftTrack, quality: TextureQuality = 'high'): THREE.Group {
   const group = new THREE.Group();
   const points = track.centerline;
-  const asphalt = new THREE.MeshStandardMaterial({ color: 0x2c2e33, roughness: 0.92 });
+  const asphalt = new THREE.MeshStandardMaterial({
+    color: 0xd0d2d6,
+    map: makeConcreteTexture(quality, 'dark', 1, 1),
+    roughness: 0.92,
+  });
   const paint = new THREE.MeshStandardMaterial({ color: 0xf2eee2, roughness: 0.7 });
-  const concrete = new THREE.MeshStandardMaterial({ color: 0xb9b4a8, roughness: 0.85 });
+  const concrete = new THREE.MeshStandardMaterial({
+    color: 0xdedad0,
+    map: makeConcreteTexture('low', 'light', 1, 1),
+    roughness: 0.88,
+  });
 
   const tangents: THREE.Vector2[] = [];
   for (let index = 0; index < points.length; index += 1) {
@@ -91,8 +104,12 @@ export function buildDriftTrack(track: DriftTrack): THREE.Group {
 
   const ribbon = (offset: number, halfWidth: number, y: number, material: THREE.Material): void => {
     const positions: number[] = [];
+    const uvs: number[] = [];
     const indices: number[] = [];
+    const uSpan = (halfWidth * 2) / 4;
+    let distance = 0;
     points.forEach((point, index) => {
+      if (index > 0) distance += point.distanceTo(points[index - 1]);
       const t = tangents[index];
       const nx = -t.y;
       const nz = t.x;
@@ -100,6 +117,7 @@ export function buildDriftTrack(track: DriftTrack): THREE.Group {
       const cz = point.z + nz * offset;
       positions.push(cx - nx * halfWidth, y, cz - nz * halfWidth);
       positions.push(cx + nx * halfWidth, y, cz + nz * halfWidth);
+      uvs.push(0, distance / 4, uSpan, distance / 4);
       if (index < points.length - 1) {
         const base = index * 2;
         indices.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
@@ -107,6 +125,7 @@ export function buildDriftTrack(track: DriftTrack): THREE.Group {
     });
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
     geometry.setIndex(indices);
     geometry.computeVertexNormals();
     const mesh = new THREE.Mesh(geometry, material);
@@ -169,7 +188,11 @@ export function buildDriftTrack(track: DriftTrack): THREE.Group {
  */
 export function buildEastFence(edgeX: number): THREE.Group {
   const group = new THREE.Group();
-  const material = new THREE.MeshStandardMaterial({ color: 0x6d6a63, roughness: 0.8 });
+  const material = new THREE.MeshStandardMaterial({
+    color: 0xbcb8ae,
+    map: makeStoneTexture('granite', 2, 1),
+    roughness: 0.85,
+  });
   // Bolardos de borde, no una muralla de bloques contiguos que invadía visualmente el barrio.
   const geometry = new THREE.CylinderGeometry(0.12, 0.16, 0.48, 8);
   const gaps = [DRIFT_TRACK_START.z, DRIFT_TRACK_END.z];

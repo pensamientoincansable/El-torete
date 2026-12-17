@@ -78,6 +78,18 @@ export interface PauseSlotsOptions {
   onOpenArchive: () => void;
 }
 
+/** Anchura de la franja verde del minijuego de puenteo (fracción 0..1 de la barra). */
+export const HOTWIRE_ZONE_WIDTH = 0.24;
+/** Margen de indulgencia a cada lado de la franja verde (grosor de la aguja + salto de frame). */
+export const HOTWIRE_TOLERANCE = 0.03;
+/** Velocidad angular de la aguja de puenteo (rad/s). */
+export const HOTWIRE_NEEDLE_SPEED = 2.0;
+
+/** Posición normalizada `0..1` de la aguja de puenteo, arrancando suavemente en el borde izquierdo. */
+export function hotwireNeedleValue(elapsedSeconds: number): number {
+  return (Math.sin(Math.max(0, elapsedSeconds) * HOTWIRE_NEEDLE_SPEED - Math.PI / 2) + 1) * 0.5;
+}
+
 type ModalType = 'none' | 'dialog' | 'market' | 'hotwire' | 'pause' | 'finish';
 type PauseView = 'main' | 'save' | 'load';
 
@@ -488,33 +500,60 @@ export class GameHud {
     if (this.modal === 'market') this.renderMarket(save);
   }
 
-  openHotwire(attempt: number): void {
+  openHotwire(attempt: number, initialNeedle = 0): void {
     this.modal = 'hotwire';
     const modalRoot = this.root.querySelector<HTMLElement>('[data-modal-root]');
     if (!modalRoot) return;
-    this.hotwireTarget = 0.54 + Math.random() * 0.2;
+    this.hotwireTarget = 0.36 + Math.random() * 0.3;
     modalRoot.innerHTML = `
       <section class="dialog-shade" role="dialog" aria-modal="true" aria-labelledby="hotwire-title">
         <div class="dialog-card hotwire-card">
           <span class="eyebrow">BB / ${this.i18n.t('ui.ignitionStamp')}</span><h2 id="hotwire-title">${this.i18n.t('hotwire.title')}</h2>
           <p>${this.i18n.t('hotwire.instructions', { key: displayKey(this.input.getBindings().jump) })}</p>
-          <div class="hotwire-meter" data-hotwire-meter><i class="hotwire-meter__green" data-target></i><i class="hotwire-meter__needle" data-needle></i></div>
+          <div class="hotwire-meter" data-hotwire-meter data-hotwire-try><i class="hotwire-meter__green" data-target></i><i class="hotwire-meter__needle" data-needle></i></div>
           <div class="hotwire-card__meta"><span data-hotwire-attempt>${this.i18n.t('hotwire.progress', { number: attempt })}</span><span>+12V</span></div>
           <div class="hotwire-card__actions"><button class="button button--primary" type="button" data-hotwire-try>${this.i18n.t('hotwire.attempt')} <span aria-hidden="true">↗</span></button><button class="button button--ghost" type="button" data-hotwire-close>${this.i18n.t('hotwire.cancel')}</button></div>
           <button class="hotwire-mobile" type="button" data-hotwire-try>${this.i18n.t('hotwire.mobile')}</button>
+          <button class="button button--ghost hotwire-mobile-cancel" type="button" data-hotwire-close>${this.i18n.t('hotwire.cancel')}</button>
         </div>
       </section>`;
     const target = modalRoot.querySelector<HTMLElement>('[data-target]');
     if (target) {
       target.style.left = `${this.hotwireTarget * 100}%`;
-      target.style.width = '13%';
+      target.style.width = `${HOTWIRE_ZONE_WIDTH * 100}%`;
     }
+    this.updateHotwireNeedle(initialNeedle);
+    // Responder en `pointerdown` evita la latencia de `click` (que espera a levantar el dedo/botón,
+    // ~80-150 ms en táctil) y hacía fallar el puenteo aun tocando justo dentro de la franja verde.
+    let lastPointerAttempt = -Infinity;
+    const triggerAttempt = (): void => {
+      this.callbacks.onHotwireAttempt();
+    };
+    modalRoot.querySelectorAll<HTMLElement>('[data-hotwire-try]').forEach((control) => {
+      control.addEventListener('pointerdown', (event) => {
+        if (event.button !== 0 && event.pointerType === 'mouse') return;
+        event.preventDefault();
+        lastPointerAttempt = performance.now();
+        triggerAttempt();
+      });
+      control.addEventListener('click', (event) => {
+        // Ignora el `click` sintético que sigue inmediatamente a `pointerdown`, pero mantiene
+        // activaciones por teclado (`detail === 0`) y navegadores sin eventos de puntero.
+        if (event.detail !== 0 && performance.now() - lastPointerAttempt < 400) return;
+        triggerAttempt();
+      });
+    });
     modalRoot
-      .querySelectorAll('[data-hotwire-try]')
-      .forEach((button) => button.addEventListener('click', this.callbacks.onHotwireAttempt));
-    modalRoot
-      .querySelector('[data-hotwire-close]')
-      ?.addEventListener('click', this.callbacks.onHotwireCancel);
+      .querySelectorAll('[data-hotwire-close]')
+      .forEach((button) => button.addEventListener('click', this.callbacks.onHotwireCancel));
+  }
+
+  /** Indica si la aguja `value` (0..1) cae dentro de la franja verde con tolerancia de borde. */
+  isHotwireNeedleInZone(value: number): boolean {
+    return (
+      value >= this.hotwireTarget - HOTWIRE_TOLERANCE &&
+      value <= this.hotwireTarget + HOTWIRE_ZONE_WIDTH + HOTWIRE_TOLERANCE
+    );
   }
 
   updateHotwireNeedle(value: number): boolean {
@@ -522,7 +561,7 @@ export class GameHud {
     const needle = this.root.querySelector<HTMLElement>('[data-needle]');
     const meter = this.root.querySelector<HTMLElement>('[data-hotwire-meter]');
     if (needle) needle.style.left = `${value * 100}%`;
-    const inZone = value >= this.hotwireTarget && value <= this.hotwireTarget + 0.13;
+    const inZone = this.isHotwireNeedleInZone(value);
     meter?.classList.toggle('is-ready', inZone);
     return inZone;
   }
@@ -530,9 +569,16 @@ export class GameHud {
   updateHotwireAttempt(attempt: number): void {
     const label = this.root.querySelector<HTMLElement>('[data-hotwire-attempt]');
     if (label) label.textContent = this.i18n.t('hotwire.progress', { number: attempt });
-    this.hotwireTarget = 0.52 + Math.random() * 0.22;
+    const span = 0.78 - HOTWIRE_ZONE_WIDTH - 0.26;
+    const previous = this.hotwireTarget;
+    let next = 0.26 + Math.random() * span;
+    if (Math.abs(next - previous) < 0.08) next = previous > 0.44 ? 0.28 : 0.52;
+    this.hotwireTarget = next;
     const target = this.root.querySelector<HTMLElement>('[data-target]');
-    if (target) target.style.left = `${this.hotwireTarget * 100}%`;
+    if (target) {
+      target.style.left = `${this.hotwireTarget * 100}%`;
+      target.style.width = `${HOTWIRE_ZONE_WIDTH * 100}%`;
+    }
   }
 
   get pauseSubmenu(): PauseView {

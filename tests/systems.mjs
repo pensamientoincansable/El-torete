@@ -1,9 +1,10 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import process from 'node:process';
 import { Buffer } from 'node:buffer';
 import console from 'node:console';
+import { performance } from 'node:perf_hooks';
 import { setTimeout } from 'node:timers';
 import { build } from 'esbuild';
 
@@ -90,7 +91,8 @@ const result = await build({
       export { buildSidewalkGraph as buildCrowdGraph } from './src/entities/sidewalk-graph.ts';
       export { CrowdSystem as CrowdSystemForTest } from './src/entities/crowd.ts';
       export { TrafficSignalSystem as TrafficSignalSystemForTest } from './src/scenes/traffic-signals.ts';
-      export { trafficLane, obbGap, TRAFFIC_MIN_STREET_WIDTH, HistoricTrafficSystem as HistoricTrafficSystemForTest } from './src/entities/historic-traffic.ts';
+      export { trafficLane, obbGap, headingYaw, TRAFFIC_MIN_STREET_WIDTH, HistoricTrafficSystem as HistoricTrafficSystemForTest } from './src/entities/historic-traffic.ts';
+      export { GameHud, HOTWIRE_ZONE_WIDTH, HOTWIRE_TOLERANCE, HOTWIRE_NEEDLE_SPEED, hotwireNeedleValue } from './src/ui/hud.ts';
       export { sampleGroundHeight, GROUND_Y, ASPHALT_Y, SIDEWALK_Y, CURB_Y, PARKING_Y, DRIFT_TRACK_Y, ROUNDABOUT_ASPHALT_Y, ROUNDABOUT_ISLAND_Y } from './src/scenes/ground-height.ts';
       export { PARKED_VEHICLE_LAYOUT } from './src/scenes/parking-lots.ts';
       export { baseVehicleId, findVehicleDefinition } from './src/data/vehicles.ts';
@@ -150,8 +152,14 @@ const {
   TrafficSignalSystemForTest,
   trafficLane,
   obbGap,
+  headingYaw,
   TRAFFIC_MIN_STREET_WIDTH,
   HistoricTrafficSystemForTest,
+  GameHud,
+  HOTWIRE_ZONE_WIDTH,
+  HOTWIRE_TOLERANCE,
+  HOTWIRE_NEEDLE_SPEED,
+  hotwireNeedleValue,
   sampleGroundHeight,
   GROUND_Y,
   ASPHALT_Y,
@@ -1410,8 +1418,28 @@ if (
     traffic.root.children.some((child) => child.visible),
     'los coches vuelven a mostrarse al entrar en maxDistance',
   );
-  // Verificar ausencia total de colisiones OBB, retención y robo (hijack) con expulsión.
+  // Verificar ausencia total de colisiones OBB, orientación frontal (-Z), retención y robo (hijack).
   const firstAgent = traffic.agents[0];
+  const prevX = firstAgent.x;
+  const prevZ = firstAgent.z;
+  traffic.update(1 / 60);
+  const moveDx = firstAgent.x - prevX;
+  const moveDz = firstAgent.z - prevZ;
+  const yaw = firstAgent.group.rotation.y;
+  const forwardDot = -Math.sin(yaw) * firstAgent.fx + -Math.cos(yaw) * firstAgent.fz;
+  assert.ok(
+    forwardDot > 0.999,
+    `el morro (-Z) del coche de tráfico debe apuntar hacia delante, no marcha atrás (dot=${forwardDot.toFixed(3)})`,
+  );
+  if (Math.hypot(moveDx, moveDz) > 0.005) {
+    const moveDot =
+      (-Math.sin(yaw) * moveDx + -Math.cos(yaw) * moveDz) / Math.hypot(moveDx, moveDz);
+    assert.ok(moveDot > 0.99, `el coche debe avanzar en la dirección de su morro (dot=${moveDot.toFixed(3)})`);
+  }
+  assert.ok(
+    Math.abs(headingYaw(firstAgent.fx, firstAgent.fz) - yaw) < 1e-6,
+    'headingYaw debe coincidir con group.rotation.y',
+  );
   traffic.setHeld(firstAgent.id, true);
   const heldX = firstAgent.x;
   const heldZ = firstAgent.z;
@@ -1420,8 +1448,10 @@ if (
   assert.equal(firstAgent.z, heldZ, 'un coche retenido para forzarlo no debe moverse');
   const nearInfo = traffic.nearest(heldX + 1.5, heldZ, 4.6);
   assert.ok(nearInfo && nearInfo.id === firstAgent.id, 'nearest debe localizar el coche del tráfico');
+  assert.ok(Math.abs(nearInfo.yaw - yaw) < 1e-6, 'nearest.yaw debe mirar hacia delante');
   const stolenInfo = traffic.hijack(firstAgent.id);
   assert.ok(stolenInfo && stolenInfo.id === firstAgent.id, 'hijack debe retirar el coche del tráfico');
+  assert.ok(Math.abs(stolenInfo.yaw - yaw) < 1e-6, 'hijack.yaw debe mirar hacia delante');
   assert.equal(firstAgent.active, false, 'el agente robado queda inactivo hasta su reaparición');
   assert.equal(firstAgent.group.visible, false, 'el grupo del agente robado se oculta al instante');
 
@@ -1632,4 +1662,62 @@ assert.equal(hijackSale.vehicleId, 'madrid-1500#t1');
     Math.hypot(ejectedAgent.x - (sMx + 1.5), ejectedAgent.z - sMz) > 1.8,
     'el conductor sacado debe alejarse del coche robado',
   );
+
+  // Minijuego de puenteo: ventana jugable (>= 200 ms), arranca en 0, tolerancia de borde y gracia.
+  assert.ok(HOTWIRE_ZONE_WIDTH >= 0.2, 'la franja verde de puenteo debe ser suficientemente amplia');
+  assert.ok(HOTWIRE_NEEDLE_SPEED <= 2.2, 'la aguja de puenteo no debe cruzar demasiado rápido');
+  assert.equal(hotwireNeedleValue(0), 0, 'la aguja debe arrancar en el extremo izquierdo');
+  const hudProbe = Object.create(GameHud.prototype);
+  hudProbe.hotwireTarget = 0.4;
+  assert.equal(hudProbe.isHotwireNeedleInZone(0.52), true, 'centro de la zona verde');
+  assert.equal(
+    hudProbe.isHotwireNeedleInZone(0.4 - HOTWIRE_TOLERANCE * 0.5),
+    true,
+    'borde izquierdo dentro de la tolerancia',
+  );
+  assert.equal(hudProbe.isHotwireNeedleInZone(0.1), false, 'fuera de la zona verde');
+  let insideMs = 0;
+  for (let ms = 0; ms < 1600; ms += 1) {
+    if (hudProbe.isHotwireNeedleInZone(hotwireNeedleValue(ms / 1000))) insideMs += 1;
+  }
+  assert.ok(insideMs >= 200, `la ventana real de acierto debe ser >= 200 ms (actual: ${insideMs} ms)`);
+
+  // Ventana de gracia de `tryHotwire`: si la aguja salió hace <= 115 ms, aún acierta.
+  jScene.hud.updateHotwireAttempt = () => {};
+  jScene.hud.isHotwireNeedleInZone = () => false;
+  jScene.beginHotwire();
+  jScene.hotwireInZone = false;
+  jScene.hotwireLastInZonePerfMs = performance.now() - 80;
+  jScene.tryHotwire();
+  assert.ok(jScene.activeVehicle, 'pulsar justo al salir de la franja verde (80 ms) debe acertar');
+  jScene.activeVehicle.dispose();
+  jScene.activeVehicle = null;
+  hijackedId = null;
+  heldId = null;
+  jScene.beginHotwire();
+  jScene.hotwireInZone = false;
+  jScene.hotwireLastInZonePerfMs = performance.now() - 300;
+  jScene.tryHotwire();
+  jScene.tryHotwire();
+  assert.equal(jScene.activeVehicle, null, 'pulsar 300 ms fuera de la franja verde debe fallar');
+  assert.equal(jScene.hotwireAttempts, 2, 'el debounce debe evitar consumir dos intentos seguidos');
+  jScene.cancelHotwire();
+
+  // Texturas de `src/assets/texturas`: al menos 30 importadas, todas presentes y cubriendo las 13 carpetas.
+  const texSource = readFileSync('src/core/procedural-textures.ts', 'utf8');
+  const texMatches = [...texSource.matchAll(/from\s+'\.\.\/(assets\/texturas\/([^/]+)\/[^']+\.png)'/g)];
+  const uniqueTextures = new Set(texMatches.map((m) => m[1]));
+  const categories = new Set(texMatches.map((m) => m[2]));
+  assert.ok(
+    uniqueTextures.size >= 30,
+    `se esperaban al menos 30 texturas de src/assets/texturas (actual: ${uniqueTextures.size})`,
+  );
+  assert.equal(
+    categories.size,
+    13,
+    `deben estar representadas las 13 carpetas de texturas (actual: ${categories.size})`,
+  );
+  for (const rel of uniqueTextures) {
+    assert.ok(existsSync(join('src', rel)), `textura inexistente: src/${rel}`);
+  }
 }
