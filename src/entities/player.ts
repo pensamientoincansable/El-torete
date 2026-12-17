@@ -30,6 +30,8 @@ export class PlayerEntity {
   private punchClipPending = false;
   private verticalVelocity = 0;
   private jumpHeight = 0;
+  /** Elevación actual del suelo bajo los pies del jugador (en metros). */
+  private groundY = 0;
   /** Tiempo de vuelo que queda del último salto, para no repetir el clip en el aire. */
   private jumping = false;
   /** `true` durante el primer fotograma del salto: lanza el clip una sola vez. */
@@ -195,6 +197,16 @@ export class PlayerEntity {
     if (this.character) this.character.root.visible = !seated;
   }
 
+  /** Ajusta la cota del suelo bajo los pies (con transición suave para subir/bajar bordillos). */
+  setGroundHeight(y: number, snap = false, delta = 1 / 60): void {
+    if (snap) {
+      this.groundY = y;
+    } else {
+      this.groundY += (y - this.groundY) * (1 - Math.exp(-22 * Math.min(delta, 0.1)));
+    }
+    this.root.position.y = this.groundY + this.jumpHeight;
+  }
+
   private updateJump(delta: number): void {
     this.verticalVelocity -= 18 * delta;
     this.jumpHeight = Math.max(0, this.jumpHeight + this.verticalVelocity * delta);
@@ -205,7 +217,7 @@ export class PlayerEntity {
       this.jumping = false;
       this.jumpClipPending = false;
     }
-    this.root.position.y = this.jumpHeight;
+    this.root.position.y = this.groundY + this.jumpHeight;
   }
 
   serialize(): { x: number; z: number; yaw: number } {

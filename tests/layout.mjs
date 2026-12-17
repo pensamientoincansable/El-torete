@@ -171,6 +171,37 @@ for (const [selector, props] of [
   );
 }
 
+// 5) En móvil apaisado y pantalla completa (incluso con alto > 540 px en móviles de DPR bajo),
+//    los controles táctiles permanecen compactos y el botón de salir no pisa los pedales.
+for (const view of [
+  { w: 664, h: 320, coarse: true },
+  { w: 844, h: 390, coarse: true },
+  { w: 915, h: 412, coarse: true },
+  { w: 980, h: 552, coarse: true },
+]) {
+  const stack = computed(view, '.touch-action-stack', ['grid-template-columns', 'width']);
+  assert.ok(
+    stack['grid-template-columns']?.includes('repeat(3'),
+    `en ${view.w}x${view.h} la botonera debe ir en 3 columnas para ocupar menos alto`,
+  );
+  const action = computed(view, '.touch-action', ['min-height']);
+  assert.ok(
+    action['min-height']?.startsWith('clamp('),
+    `en ${view.w}x${view.h} .touch-action debe usar clamp() compacto (actual: ${action['min-height']})`,
+  );
+  const pedal = computed(view, '.drive-pedal--throttle', ['width']);
+  assert.ok(
+    pedal.width?.startsWith('clamp('),
+    `en ${view.w}x${view.h} el acelerador no puede quedar en tamaño fijo de tablet`,
+  );
+  const driveStack = computed(view, '.game-hud.is-driving .touch-action-stack', ['bottom']);
+  assert.notEqual(
+    driveStack.bottom,
+    '0',
+    `en ${view.w}x${view.h} el botón de salir no debe solaparse con los pedales (bottom: 0)`,
+  );
+}
+
 console.log(
   'Layout: modal con desplazamiento, menú de pausa compacto, ajustes iguales a pantalla completa y diseño intacto.',
 );

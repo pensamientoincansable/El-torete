@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { soundFX } from '../core/sound';
+import { isMobileDevice } from '../core/quality';
+import type { GroundHeightSampler } from '../scenes/ground-height';
 import type { TrafficSignalSystem } from '../scenes/traffic-signals';
 import type { SidewalkGraph } from './sidewalk-graph';
 import crowdStats from '../assets/personajes/optimized/crowd-stats.json';
@@ -76,6 +78,8 @@ interface PedestrianAgent {
   hitCooldown: number;
   /** Mientras el reloj no llegue aquí, rodea al jugador en vez de esperar. */
   slipUntil: number;
+  /** `true` cuando el peatón acaba de ser sacado de un coche y huye hacia la acera más cercana. */
+  returningToSidewalk: boolean;
 }
 
 /** Nombre de las piezas del LOD de multitud, en el orden que escribe `build-character-mesh.mjs`. */
@@ -132,6 +136,7 @@ export class CrowdSystem {
   constructor(
     private readonly signals: TrafficSignalSystem,
     private readonly graph: SidewalkGraph,
+    private readonly groundHeightAt: GroundHeightSampler = () => 0,
   ) {
     this.initializeAgents();
     void this.loadModel();
@@ -147,16 +152,18 @@ export class CrowdSystem {
       const texture = await new THREE.TextureLoader().loadAsync(colorUrl);
       texture.colorSpace = THREE.SRGBColorSpace;
       texture.flipY = false;
+      texture.anisotropy = isMobileDevice() ? 1 : 4;
+      // Mismo sombreado opaco que los NPCs (`character-model.ts`): `color.webp` no tiene canal
+      // alfa, y las seis piezas re-horneadas son herméticas con normales exteriores coherentes.
       const material = new THREE.MeshStandardMaterial({
         map: texture,
-        roughness: 0.9,
+        roughness: 0.84,
         metalness: 0,
-        // El atlas de piel/ropa tiene transparencia en píxeles de borde; el blending
-        // transparent hacía que el cuerpo perdiera densidad al renderizar instancias.
+        emissive: 0x28231d,
+        emissiveIntensity: 0.28,
         transparent: false,
         depthWrite: true,
-        alphaTest: 0.12,
-        side: THREE.DoubleSide,
+        side: THREE.FrontSide,
       });
       const models = await Promise.all(PIECES.map((piece) => loader.loadAsync(PIECE_URLS[piece])));
       models.forEach((model, index) => {
@@ -287,10 +294,86 @@ export class CrowdSystem {
     return this.collides(this.playerPosition.x, this.playerPosition.z, radius);
   }
 
+  /**
+   * Hace salir a pie a un conductor al que el jugador acaba de robar el coche. Reutiliza el
+   * agente menos visible (más lejano) para mantener las seis `InstancedMesh` de tamaño fijo, lo
+   * coloca junto a la puerta y lo hace huir hacia la acera más cercana.
+   */
+  spawnEjectedPedestrian(x: number, z: number, awayFromX: number, awayFromZ: number): void {
+    if (this.agents.length === 0 || this.graph.nodes.length === 0) return;
+    if (this.activeCount === 0) {
+      this.activeCount = 1;
+      for (const mesh of this.meshes()) mesh.count = this.activeCount;
+    }
+    let chosenIndex = 0;
+    let bestScore = -Infinity;
+    for (let index = 0; index < this.activeCount; index += 1) {
+      const candidate = this.agents[index];
+      if (candidate.dead) {
+        chosenIndex = index;
+        break;
+      }
+      const dist = Math.hypot(candidate.x - awayFromX, candidate.z - awayFromZ);
+      const score = candidate.returningToSidewalk ? dist - 200 : dist;
+      if (score > bestScore) {
+        bestScore = score;
+        chosenIndex = index;
+      }
+    }
+    const agent = this.agents[chosenIndex];
+    const awayX = x - awayFromX;
+    const awayZ = z - awayFromZ;
+    const awayLen = Math.hypot(awayX, awayZ) || 1;
+    const dirX = awayX / awayLen;
+    const dirZ = awayZ / awayLen;
+
+    let targetNode = 0;
+    let bestNodeScore = Infinity;
+    for (let index = 0; index < this.graph.nodes.length; index += 1) {
+      const node = this.graph.nodes[index];
+      if (this.onRoadway(node.x, node.z)) continue;
+      const dist = Math.hypot(node.x - x, node.z - z);
+      const align = ((node.x - x) * dirX + (node.z - z) * dirZ) / (dist || 1);
+      // Prefiere una acera cercana y situada en el sentido de huida (alejándose del coche).
+      const score = dist - align * 4;
+      if (score < bestNodeScore) {
+        bestNodeScore = score;
+        targetNode = index;
+      }
+    }
+    const safe = this.graph.nodes[targetNode];
+    agent.x = x;
+    agent.z = z;
+    agent.safeX = safe.x;
+    agent.safeZ = safe.z;
+    agent.path = [targetNode];
+    agent.step = 0;
+    agent.dead = false;
+    agent.squashed = false;
+    agent.squashCount = 0;
+    agent.squashFactor = 0;
+    agent.hitCooldown = 1.4;
+    agent.blockTimer = 0;
+    agent.avoidTimer = 0;
+    agent.slipUntil = 0;
+    agent.headingX = dirX;
+    agent.headingZ = dirZ;
+    agent.fleeFromX = awayFromX;
+    agent.fleeFromZ = awayFromZ;
+    agent.fleeUntil = this.clock + 11;
+    agent.speed = agent.baseSpeed * 1.35;
+    agent.returningToSidewalk = this.onRoadway(x, z);
+    this.updateMatrices();
+  }
+
   collides(x: number, z: number, radius: number): boolean {
     return this.agents
       .slice(0, this.activeCount)
-      .some((agent) => Math.hypot(agent.x - x, agent.z - z) < radius + 0.32);
+      .some(
+        (agent) =>
+          !(agent.returningToSidewalk && agent.hitCooldown > 0) &&
+          Math.hypot(agent.x - x, agent.z - z) < radius + 0.32,
+      );
   }
 
   update(
@@ -310,7 +393,9 @@ export class CrowdSystem {
       }
 
       const isColliding =
-        !!player && Math.hypot(agent.x - player.x, agent.z - player.z) < colliderRadius + 0.35;
+        !!player &&
+        !(agent.returningToSidewalk && agent.hitCooldown > 0) &&
+        Math.hypot(agent.x - player.x, agent.z - player.z) < colliderRadius + 0.35;
 
       if (isColliding) {
         agent.hitCooldown = 0.45;
@@ -434,7 +519,8 @@ export class CrowdSystem {
       // Regla dura: fuera de un paso de cebra, el peatón no puede pisar la calzada. Si el desvío
       // lo saca, se vuelve a la línea del tramo. Es lo que garantiza el requisito del juego: los
       // peatones se ven por la acera y solo pisan asfalto donde está pintada la banda.
-      if (!this.isCrossing(previousIndex, targetIndex) && this.onRoadway(nextX, nextZ)) {
+      const mayCrossRoad = agent.returningToSidewalk || this.isCrossing(previousIndex, targetIndex);
+      if (!mayCrossRoad && this.onRoadway(nextX, nextZ)) {
         const t = Math.max(
           0,
           Math.min(
@@ -456,7 +542,7 @@ export class CrowdSystem {
           nextZ = pz;
         }
       }
-      if (!this.isCrossing(previousIndex, targetIndex) && this.onRoadway(nextX, nextZ)) {
+      if (!mayCrossRoad && this.onRoadway(nextX, nextZ)) {
         const safeNode = [prevNode, target]
           .filter((node) => !this.onRoadway(node.x, node.z))
           .sort(
@@ -473,7 +559,7 @@ export class CrowdSystem {
       }
       agent.x = nextX;
       agent.z = nextZ;
-      if (!this.isCrossing(previousIndex, targetIndex) && this.onRoadway(agent.x, agent.z)) {
+      if (!mayCrossRoad && this.onRoadway(agent.x, agent.z)) {
         // Never retain a stale safe point from another segment: choose the nearest endpoint
         // of the current sidewalk edge, then fall back to the saved position only if it is safe.
         const safeNode = [prevNode, target].find((node) => !this.onRoadway(node.x, node.z));
@@ -491,6 +577,7 @@ export class CrowdSystem {
       if (!this.onRoadway(agent.x, agent.z)) {
         agent.safeX = agent.x;
         agent.safeZ = agent.z;
+        agent.returningToSidewalk = false;
       }
       agent.headingX = moveX;
       agent.headingZ = moveZ;
@@ -517,7 +604,7 @@ export class CrowdSystem {
     // Final invariant pass after all per-agent movement and obstacle avoidance. This also covers
     // agents whose path was just recalculated or whose crowd separation changed their heading.
     for (const agent of this.agents) {
-      if (agent.dead || !this.onRoadway(agent.x, agent.z)) continue;
+      if (agent.dead || agent.returningToSidewalk || !this.onRoadway(agent.x, agent.z)) continue;
       const from = agent.path[Math.max(0, agent.step - 1)];
       const to = agent.path[agent.step];
       if (from !== undefined && to !== undefined && this.isCrossing(from, to)) continue;
@@ -690,7 +777,7 @@ export class CrowdSystem {
       0x385d63, 0xc57955, 0x84734f, 0x665178, 0x49654b, 0x9b4543, 0x49718d, 0xd0ad52,
     ];
     const trousers = [0x393842, 0x4d4a46, 0x414c52, 0x665c50];
-    const hair = [0xffffff, 0xd9b48f, 0x8a5a3b, 0xffffff];
+    const headTones = [0xffffff, 0xffd9b3, 0xe8c39e, 0xffffff];
     if (this.agents.length === 0) {
       // Reparto por la red: cada agente empieza en un tramo distinto de acera, a mitad de camino,
       // y su ruta se calculará en el primer `update`.
@@ -745,6 +832,7 @@ export class CrowdSystem {
           slipUntil: 0,
           fleeFromX: 0,
           fleeFromZ: 0,
+          returningToSidewalk: false,
         });
       }
     }
@@ -760,8 +848,7 @@ export class CrowdSystem {
     const legRight = this.pieces.get('legRight');
     if (!head || !torso || !armLeft || !armRight || !legLeft || !legRight) return;
     this.agents.forEach((agent, index) => {
-      const tone = hair[index % hair.length];
-      head.setColorAt(index, this.tint.setHex(tone === 0xffffff ? 0x2b201d : tone));
+      head.setColorAt(index, this.tint.setHex(headTones[index % headTones.length]));
       torso.setColorAt(index, this.tint.setHex(agent.clothing));
       armLeft.setColorAt(index, this.tint.setHex(agent.clothing));
       armRight.setColorAt(index, this.tint.setHex(agent.clothing));
@@ -809,8 +896,9 @@ export class CrowdSystem {
       const squash = agent.squashFactor;
       const scaleY = 1 - 0.88 * squash;
       const scaleXZ = 1 + 0.52 * squash;
-      // El agente entero: posición en el suelo, giro de la marcha y aplastado.
-      this.position.set(agent.x, 0.02 * squash, agent.z);
+      // El agente entero: posición a ras de la superficie real, giro de la marcha y aplastado.
+      const groundY = this.groundHeightAt(agent.x, agent.z);
+      this.position.set(agent.x, groundY + 0.02 * squash, agent.z);
       this.scale.set(scaleXZ, scaleY, scaleXZ);
       this.agentMatrix.compose(this.position, this.rotation, this.scale);
       this.writePiece('torso', index, 0);

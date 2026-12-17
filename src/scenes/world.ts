@@ -29,7 +29,12 @@ import {
   releaseCharacterAssets,
   type CharacterModel,
 } from '../entities/character-model';
-import { HistoricTrafficSystem as TrafficSystem } from '../entities/historic-traffic';
+import {
+  HistoricTrafficSystem as TrafficSystem,
+  type TrafficObstacle,
+  type TrafficVehicleInfo,
+} from '../entities/historic-traffic';
+import { sampleGroundHeight } from './ground-height';
 import { TrafficSignalSystem } from './traffic-signals';
 import { buildRoundabouts, roundaboutMaterials } from './roundabouts';
 import { buildHistoricStreetSurfaces } from './street-geometry';
@@ -259,12 +264,12 @@ export class World {
     this.batchStaticGeometry();
 
     this.scene.add(this.signals.root);
-    this.traffic = new TrafficSystem(this.signals);
+    this.traffic = new TrafficSystem(this.signals, this.groundHeightAt);
     this.scene.add(this.traffic.root);
     this.scene.add(this.exhaust.points);
     this.pursuit = new PolicePursuitSystem();
     this.scene.add(this.pursuit.root);
-    this.crowd = new CrowdSystem(this.signals, buildSidewalkGraph());
+    this.crowd = new CrowdSystem(this.signals, buildSidewalkGraph(), this.groundHeightAt);
     this.scene.add(this.crowd.root);
     // Las farolas ya están colocadas antes que la multitud, así que se le pasan ahora.
     this.refreshCrowdObstacles();
@@ -387,11 +392,35 @@ export class World {
     this.scene.add(object);
   }
 
+  /** Elevación exacta de la superficie visible en `(x, z)` (incluyendo el circuito de derrape). */
+  readonly groundHeightAt = (x: number, z: number): number =>
+    sampleGroundHeight(x, z, this.driftTrack.contains(x, z, 0));
+
+  nearestTrafficVehicle(position: THREE.Vector3, maxDistance: number): TrafficVehicleInfo | null {
+    return this.traffic.nearest(position.x, position.z, maxDistance);
+  }
+
+  holdTrafficVehicle(id: number, held: boolean): void {
+    this.traffic.setHeld(id, held);
+  }
+
+  hijackTrafficVehicle(id: number): TrafficVehicleInfo | null {
+    return this.traffic.hijack(id);
+  }
+
+  ejectTrafficDriver(x: number, z: number, awayFromX: number, awayFromZ: number): void {
+    this.crowd.spawnEjectedPedestrian(x, z, awayFromX, awayFromZ);
+  }
+
   update(
     delta: number,
     playerPosition: THREE.Vector3,
     heat: number,
-    options?: { colliderRadius?: number; onPedestrianKilled?: () => void },
+    options?: {
+      colliderRadius?: number;
+      onPedestrianKilled?: () => void;
+      trafficObstacles?: readonly TrafficObstacle[];
+    },
   ): void {
     this.elapsed += delta;
     this.follow.set(playerPosition.x, 0, playerPosition.z);
@@ -399,7 +428,14 @@ export class World {
     const drawDistance = this.settings.drawDistance;
     const mobile = isMobileDevice();
     this.traffic.setDensity(this.settings.trafficDensity * (this.isNight ? 0.45 : 1));
-    this.traffic.update(delta, this.exhaust, playerPosition, drawDistance + 12, mobile ? 36 : 60);
+    this.traffic.update(
+      delta,
+      this.exhaust,
+      playerPosition,
+      drawDistance + 12,
+      mobile ? 36 : 60,
+      options?.trafficObstacles,
+    );
     // La multitud navega por su propia red de aceras: no pisa la calzada salvo por los pasos de
     // cebra. El aviso de atropello se engancha con un setter, no por argumento.
     this.crowd.setOnPedestrianKilled(options?.onPedestrianKilled ?? null);
@@ -549,7 +585,9 @@ export class World {
   crimeReported(position: THREE.Vector3): void {
     this.policeCars.forEach((police, index) => {
       police.root.visible = true;
-      police.root.position.set(position.x + (index ? -26 : 24), 0, position.z + (index ? 22 : -24));
+      const px = position.x + (index ? -26 : 24);
+      const pz = position.z + (index ? 22 : -24);
+      police.root.position.set(px, this.groundHeightAt(px, pz), pz);
       police.phase = index * 1.7;
     });
   }
@@ -1083,7 +1121,7 @@ export class World {
             { ...CHARACTER_VARIANTS[id], id: `${CHARACTER_VARIANTS[id].id}-npc` },
             assets,
           );
-          npc.root.position.set(spot.x, 0, spot.z);
+          npc.root.position.set(spot.x, this.groundHeightAt(spot.x, spot.z), spot.z);
           // De cara a la calle, desde la puerta de su negocio (no mirando a la pared).
           npc.root.rotation.y = npcYaw(id);
           npc.play('talk');
@@ -1098,7 +1136,11 @@ export class World {
       const root = new THREE.Group();
       // El haz, el anillo y el cono del marcador se animan cada fotograma: fuera del batcheo.
       root.userData.dynamic = true;
-      root.position.set(definition.x, 0, definition.z);
+      root.position.set(
+        definition.x,
+        this.groundHeightAt(definition.x, definition.z),
+        definition.z,
+      );
       const beamMaterial = new THREE.MeshBasicMaterial({
         color: definition.color,
         transparent: true,
@@ -1393,6 +1435,7 @@ export class World {
         police.root.position.z += (dz / distance) * step;
         police.root.rotation.y = Math.atan2(-dx, -dz);
       }
+      police.root.position.y = this.groundHeightAt(police.root.position.x, police.root.position.z);
       this.exhaust.emitVehicle(
         police.definition,
         police.root.position.x,

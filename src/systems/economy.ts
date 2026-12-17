@@ -1,6 +1,6 @@
 import type { GameSave } from '../core/types';
 import { MARKET_ITEMS } from '../data/items';
-import { VEHICLES, vehicleValue } from '../data/vehicles';
+import { findVehicleDefinition, vehicleValue } from '../data/vehicles';
 import type { ReputationSystem } from './reputation';
 
 export type PurchaseResult = 'bought' | 'not-enough-money' | 'unknown-item';
@@ -38,7 +38,7 @@ export class EconomySystem {
     if (!vehicleId || save.vehicleStatus[vehicleId] !== 'stolen') {
       return { status: 'no-vehicle' };
     }
-    const vehicle = VEHICLES.find((candidate) => candidate.id === vehicleId);
+    const vehicle = findVehicleDefinition(vehicleId);
     const garageIndex = save.garage.findIndex((entry) => entry.vehicleId === vehicleId);
     if (!vehicle || garageIndex < 0) return { status: 'no-vehicle' };
     const [garageVehicle] = save.garage.splice(garageIndex, 1);

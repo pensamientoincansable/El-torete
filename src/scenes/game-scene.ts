@@ -3,6 +3,7 @@ import { soundFX } from '../core/sound';
 import type { I18n } from '../core/i18n';
 import { InputManager } from '../core/input';
 import { isMobileDevice } from '../core/quality';
+import { syncFullscreenClass } from '../core/fullscreen';
 import {
   configureRenderer,
   createEnvironment,
@@ -20,8 +21,9 @@ import { characterSlotRange, normalizeCharacter, saveManager, toLocalSlot } from
 import { CHAPTERS, WORLD_MARKERS, type WorldMarkerDefinition } from '../data/missions';
 import { TIME_SCALE_DEFAULT, TIME_SCALE_MAX, TIME_SCALE_MIN } from './world';
 import { MARKET_ITEMS } from '../data/items';
-import { VEHICLES, vehicleValue } from '../data/vehicles';
-import { PARKING_SPOTS } from './parking-lots';
+import { VEHICLES, findVehicleDefinition, vehicleValue } from '../data/vehicles';
+import { PARKED_VEHICLE_LAYOUT } from './parking-lots';
+import type { TrafficObstacle, TrafficVehicleInfo } from '../entities/historic-traffic';
 import { makeCrateTexture } from '../core/procedural-textures';
 import { isMadridRoad } from '../data/madrid-street-plan';
 import { PlayerEntity } from '../entities/player';
@@ -126,6 +128,9 @@ export class GameScene {
   private readonly isMobile = isMobileDevice();
   private activeVehicle: VehicleEntity | null = null;
   private selectedVehicle: VehicleEntity | null = null;
+  private selectedTraffic: TrafficVehicleInfo | null = null;
+  private trafficStealSeq = 1;
+  private readonly trafficObstacles: TrafficObstacle[] = [];
   private hotwireAttempts = 1;
   private hotwireInZone = false;
   private elapsed = 0;
@@ -179,9 +184,13 @@ export class GameScene {
    * `requestAnimationFrame` y con un temporizador corto, para pillar el tamaño bueno seguro.
    */
   private readonly onViewportChange = (): void => {
+    syncFullscreenClass();
     this.resize();
     window.clearTimeout(this.resizeTimer);
-    this.resizeTimer = window.setTimeout(() => this.resize(), 220);
+    this.resizeTimer = window.setTimeout(() => {
+      syncFullscreenClass();
+      this.resize();
+    }, 220);
     requestAnimationFrame(() => this.resize());
   };
 
@@ -350,6 +359,7 @@ export class GameScene {
     );
     this.syncPost();
     this.player = new PlayerEntity(save.player, this.character);
+    this.player.setGroundHeight(this.groundY(save.player.x, save.player.z), true);
     this.world.add(this.player.root);
     const crate = save.crate;
     const crateMaterial = this.crate.material as THREE.MeshStandardMaterial;
@@ -361,7 +371,11 @@ export class GameScene {
     this.crateHeld = Boolean(crate?.held);
     this.crateBroken = Boolean(crate?.broken);
     this.crate.scale.y = this.crateBroken ? 0.35 : 1;
-    this.crate.position.set(spawnCrate.x, this.crateBroken ? 0.195 : 0.39, spawnCrate.z);
+    this.crate.position.set(
+      spawnCrate.x,
+      this.groundY(spawnCrate.x, spawnCrate.z) + (this.crateBroken ? 0.105 : 0.3),
+      spawnCrate.z,
+    );
     this.crate.castShadow = true;
     this.crate.receiveShadow = true;
     this.world.add(this.crate);
@@ -608,6 +622,10 @@ export class GameScene {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    if (this.selectedTraffic) {
+      this.world.holdTrafficVehicle?.(this.selectedTraffic.id, false);
+      this.selectedTraffic = null;
+    }
     cancelAnimationFrame(this.animationFrame);
     window.clearTimeout(this.resizeTimer);
     window.clearTimeout(this.introTimer);
@@ -718,11 +736,9 @@ export class GameScene {
     if (this.activeVehicle) {
       if (this.crateHeld) {
         this.crateHeld = false;
-        this.crate.position.set(
-          this.activeVehicle.position.x + 2,
-          0.3,
-          this.activeVehicle.position.z,
-        );
+        const dropX = this.activeVehicle.position.x + 2;
+        const dropZ = this.activeVehicle.position.z;
+        this.crate.position.set(dropX, this.groundY(dropX, dropZ) + 0.3, dropZ);
       }
       const pedals = this.input.driving();
       const stickThrottle = shapeAxis(-movement.z, 0.1, 1.05);
@@ -741,6 +757,11 @@ export class GameScene {
             !this.parkedVehicleCollision(x, z, radius * 0.64, this.activeVehicle)
           );
         },
+      );
+      this.activeVehicle.setGroundHeight(
+        this.groundY(this.activeVehicle.position.x, this.activeVehicle.position.z),
+        false,
+        delta,
       );
       this.activeVehicle.animateDriver(delta);
       this.activeVehicle.updateExhaust(delta, this.world.exhaust);
@@ -787,6 +808,11 @@ export class GameScene {
           this.world.crowd.underfoot(0.38),
         this.input.isDown('crouch'),
       );
+      this.player.setGroundHeight(
+        this.groundY(this.player.position.x, this.player.position.z),
+        false,
+        delta,
+      );
       this.player.update(delta);
       this.controlledMotion = Math.min(1, Math.hypot(movement.x, movement.z));
     }
@@ -794,8 +820,10 @@ export class GameScene {
     this.updateCrate(delta);
     const playerPosition = this.currentPosition();
     this.playerHitCooldown = Math.max(0, this.playerHitCooldown - delta);
+    this.collectTrafficObstacles(playerPosition);
     this.world.update(delta, playerPosition, this.save.heat, {
       colliderRadius: this.activeVehicle ? 1.15 : 0.55,
+      trafficObstacles: this.trafficObstacles,
       onPedestrianKilled: () => {
         this.police.reportCrime(this.save, playerPosition);
         this.hud.showToast(this.i18n.t('toast.heat', { stars: this.save.heat }));
@@ -972,7 +1000,7 @@ export class GameScene {
       x: vehicle.position.x,
       z: vehicle.position.z,
       active: vehicle.root.visible,
-      stolen: this.save.vehicleStatus[vehicle.definition.id] === 'stolen',
+      stolen: this.save.vehicleStatus[vehicle.id] === 'stolen',
     }));
     const activeMarker = this.missions.activeMarker(this.save);
     const markerPosition = this.world.markerPosition(activeMarker);
@@ -1067,20 +1095,33 @@ export class GameScene {
       };
     }
     const nearVehicle = this.nearestUsableVehicle(position);
+    const nearTraffic = this.world.nearestTrafficVehicle?.(position, 4.6) ?? null;
     const nearest = this.world.nearestMarker(position);
     const markerInRange = nearest && nearest.distance <= nearest.marker.radius + 2;
+    const parkedDist = nearVehicle && nearVehicle.distance < 4.3 ? nearVehicle.distance : Infinity;
+    const trafficDist = nearTraffic ? nearTraffic.distance : Infinity;
+    const bestVehicleDist = Math.min(parkedDist, trafficDist);
     if (
-      nearVehicle &&
-      nearVehicle.distance < 4.3 &&
-      (!markerInRange || nearVehicle.distance < nearest.distance)
+      Number.isFinite(bestVehicleDist) &&
+      (!markerInRange || bestVehicleDist < nearest.distance)
     ) {
-      const isStolen = nearVehicle.status === 'stolen';
-      return {
-        labelKey: isStolen ? 'game.enterCar' : 'game.steal',
-        key: this.keyLabel(isStolen ? 'interact' : 'steal'),
-        name: this.i18n.t(nearVehicle.vehicle.definition.nameKey),
-        action: isStolen ? 'interact' : 'steal',
-      };
+      if (trafficDist < parkedDist && nearTraffic) {
+        return {
+          labelKey: 'game.steal',
+          key: this.keyLabel('steal'),
+          name: this.i18n.t(nearTraffic.definition.nameKey),
+          action: 'steal',
+        };
+      }
+      if (nearVehicle) {
+        const isStolen = nearVehicle.status === 'stolen';
+        return {
+          labelKey: isStolen ? 'game.enterCar' : 'game.steal',
+          key: this.keyLabel(isStolen ? 'interact' : 'steal'),
+          name: this.i18n.t(nearVehicle.vehicle.definition.nameKey),
+          action: isStolen ? 'interact' : 'steal',
+        };
+      }
     }
 
     if (!markerInRange) return null;
@@ -1128,12 +1169,13 @@ export class GameScene {
       if (this.crateBroken) {
         this.crateBroken = false;
         this.crate.scale.y = 1;
-        this.crate.position.y = 0.3;
+        this.crate.position.y = this.groundY(this.crate.position.x, this.crate.position.z) + 0.3;
         this.hud.showToast(this.i18n.t('object.repaired'));
       } else {
         this.crateHeld = !this.crateHeld;
         this.crateVelocity.set(0, 0, 0);
-        if (!this.crateHeld) this.crate.position.y = 0.3;
+        if (!this.crateHeld)
+          this.crate.position.y = this.groundY(this.crate.position.x, this.crate.position.z) + 0.3;
         this.hud.showToast(
           this.i18n.t(this.crateHeld ? 'object.held' : 'object.dropped', {
             attack: this.input.getBindings().attack.replace('Key', ''),
@@ -1214,16 +1256,30 @@ export class GameScene {
 
   private beginHotwire(): void {
     if (this.activeVehicle || this.hud.isModalOpen) return;
-    const nearest = this.nearestParkedVehicle(this.player.position);
-    if (!nearest || nearest.distance > 4.3) return;
-    this.selectedVehicle = nearest.vehicle;
+    const nearestParked = this.nearestParkedVehicle(this.player.position);
+    const nearestTraffic = this.world.nearestTrafficVehicle?.(this.player.position, 4.6) ?? null;
+    const parkedDist =
+      nearestParked && nearestParked.distance <= 4.3 ? nearestParked.distance : Infinity;
+    const trafficDist = nearestTraffic ? nearestTraffic.distance : Infinity;
+    if (!Number.isFinite(Math.min(parkedDist, trafficDist))) return;
+    if (trafficDist < parkedDist && nearestTraffic) {
+      this.selectedVehicle = null;
+      this.selectedTraffic = nearestTraffic;
+      this.world.holdTrafficVehicle?.(nearestTraffic.id, true);
+    } else if (nearestParked) {
+      this.selectedVehicle = nearestParked.vehicle;
+      this.selectedTraffic = null;
+    } else {
+      return;
+    }
     this.hotwireAttempts = 1;
     this.hotwireInZone = false;
     this.hud.openHotwire(this.hotwireAttempts);
   }
 
   private tryHotwire(): void {
-    if (!this.selectedVehicle || this.hud.activeModal !== 'hotwire') return;
+    if ((!this.selectedVehicle && !this.selectedTraffic) || this.hud.activeModal !== 'hotwire')
+      return;
     if (this.hotwireInZone) {
       this.stealSelectedVehicle();
       return;
@@ -1239,14 +1295,86 @@ export class GameScene {
   }
 
   private cancelHotwire(): void {
+    if (this.selectedTraffic) {
+      this.world.holdTrafficVehicle?.(this.selectedTraffic.id, false);
+      this.selectedTraffic = null;
+    }
     this.selectedVehicle = null;
     this.hud.closeModal();
   }
 
+  /** Crea la instancia conducible de un coche robado del tráfico y saca al conductor a pie. */
+  private hijackSelectedTraffic(): VehicleEntity | null {
+    const target = this.selectedTraffic;
+    this.selectedTraffic = null;
+    if (!target) return null;
+    const hijacked = this.world.hijackTrafficVehicle?.(target.id) ?? target;
+    if (!hijacked) return null;
+    this.pruneAbandonedTrafficVehicles(hijacked.x, hijacked.z);
+    const id = this.nextTrafficVehicleId(hijacked.definition.id);
+    const character = this.character ?? normalizeCharacter(this.save?.character);
+    const vehicle = new VehicleEntity(
+      hijacked.definition,
+      { x: hijacked.x, z: hijacked.z, yaw: hijacked.yaw },
+      character,
+      { id, fromTraffic: true },
+    );
+    vehicle.setGroundHeight(this.groundY(hijacked.x, hijacked.z), true);
+    this.world.add?.(vehicle.root);
+    this.vehicles.push(vehicle);
+
+    // Expulsar al transeúnte por la puerta del conductor (o un lateral despejado) huyendo a pie.
+    const side = hijacked.definition.width / 2 + 0.85;
+    const preferredSign = (hijacked.definition.driver?.seatX ?? -0.4) <= 0 ? -1 : 1;
+    const cos = Math.cos(hijacked.yaw);
+    const sin = Math.sin(hijacked.yaw);
+    const preferredX = hijacked.x + cos * (preferredSign * side);
+    const preferredZ = hijacked.z - sin * (preferredSign * side);
+    const preferredClear =
+      this.world.canMoveTo(preferredX, preferredZ, 0.45) &&
+      !this.parkedVehicleCollision(preferredX, preferredZ, 0.45, vehicle);
+    const fallback = preferredClear ? null : this.findVehicleExit(vehicle, false);
+    const ejectX = preferredClear ? preferredX : (fallback?.x ?? preferredX);
+    const ejectZ = preferredClear ? preferredZ : (fallback?.z ?? preferredZ);
+    this.world.ejectTrafficDriver?.(ejectX, ejectZ, hijacked.x, hijacked.z);
+    return vehicle;
+  }
+
+  private nextTrafficVehicleId(baseId: string): string {
+    const used = new Set(this.vehicles.map((vehicle) => vehicle.id));
+    let candidate = `${baseId}#t${this.trafficStealSeq || 1}`;
+    while (used.has(candidate) || candidate in this.save.vehicleStatus) {
+      this.trafficStealSeq = (this.trafficStealSeq || 1) + 1;
+      candidate = `${baseId}#t${this.trafficStealSeq}`;
+    }
+    this.trafficStealSeq = (this.trafficStealSeq || 1) + 1;
+    return candidate;
+  }
+
+  private pruneAbandonedTrafficVehicles(refX: number, refZ: number): void {
+    const extras = this.vehicles.filter(
+      (vehicle) => vehicle.fromTraffic && vehicle !== this.activeVehicle,
+    );
+    if (extras.length < 4) return;
+    extras.sort(
+      (a, b) =>
+        Math.hypot(b.position.x - refX, b.position.z - refZ) -
+        Math.hypot(a.position.x - refX, a.position.z - refZ),
+    );
+    const oldest = extras[0];
+    const index = this.vehicles.indexOf(oldest);
+    if (index >= 0) this.vehicles.splice(index, 1);
+    delete this.save.vehicleStatus[oldest.id];
+    if (this.save.vehiclePositions) delete this.save.vehiclePositions[oldest.id];
+    if (this.save.vehicleDetails) delete this.save.vehicleDetails[oldest.id];
+    this.save.garage = this.save.garage.filter((entry) => entry.vehicleId !== oldest.id);
+    oldest.dispose();
+  }
+
   private stealSelectedVehicle(): void {
-    const vehicle = this.selectedVehicle;
+    const vehicle = this.selectedVehicle ?? this.hijackSelectedTraffic();
     if (!vehicle) return;
-    const vehicleId = vehicle.definition.id;
+    const vehicleId = vehicle.id;
     this.save.vehicleStatus[vehicleId] = 'stolen';
     this.save.activeVehicleId = vehicleId;
     vehicle.speed = 0;
@@ -1259,6 +1387,7 @@ export class GameScene {
     this.player.setVisible(false);
     this.player.setSeated(true);
     this.selectedVehicle = null;
+    this.selectedTraffic = null;
     this.hud.closeModal();
     const position = this.currentPosition();
     this.police.reportCrime(this.save, position);
@@ -1303,7 +1432,8 @@ export class GameScene {
     // las dos marcas o el jugador reaparece invisible al bajar.
     this.player.setSeated(false);
     this.player.setVisible(true);
-    this.player.position.set(exit.x, 0, exit.z);
+    this.player.position.set(exit.x, this.groundY(exit.x, exit.z), exit.z);
+    this.player.setGroundHeight(this.groundY(exit.x, exit.z), true);
     this.player.face(Math.PI / 2);
     this.cameraYaw = this.player.root.rotation.y;
     this.save.player = this.player.serialize();
@@ -1354,11 +1484,11 @@ export class GameScene {
       return;
     }
     vehicle.setDriverActive(false);
-    if (vehicle.definition.drift) {
+    if (vehicle.definition.drift && vehicle.id === vehicle.definition.id) {
       const spawn = vehicle.definition.spawn;
-      vehicle.position.set(spawn.x, 0, spawn.z);
+      vehicle.position.set(spawn.x, this.groundY(spawn.x, spawn.z), spawn.z);
       vehicle.setYaw(spawn.yaw);
-      delete this.save.vehiclePositions[vehicle.definition.id];
+      delete this.save.vehiclePositions[vehicle.id];
     }
     this.activeVehicle = null;
     this.cameraYaw = vehicle.yaw;
@@ -1366,7 +1496,8 @@ export class GameScene {
     this.save.activeVehicleId = null;
     this.player.setVisible(true);
     this.player.setSeated(false);
-    this.player.position.set(exit.x, 0, exit.z);
+    this.player.position.set(exit.x, this.groundY(exit.x, exit.z), exit.z);
+    this.player.setGroundHeight(this.groundY(exit.x, exit.z), true);
     this.player.face(vehicle.yaw);
     vehicle.speed = 0;
     this.save.player = this.player.serialize();
@@ -1374,13 +1505,13 @@ export class GameScene {
   }
 
   private enterStolenVehicle(vehicle: VehicleEntity): void {
-    if (this.save.vehicleStatus[vehicle.definition.id] !== 'stolen') return;
-    if (!this.save.garage.some((entry) => entry.vehicleId === vehicle.definition.id)) return;
+    if (this.save.vehicleStatus[vehicle.id] !== 'stolen') return;
+    if (!this.save.garage.some((entry) => entry.vehicleId === vehicle.id)) return;
     this.activeVehicle = vehicle;
     this.cameraYaw = vehicle.yaw;
     this.lastManualCameraAt = -10;
     vehicle.setDriverActive(true);
-    this.save.activeVehicleId = vehicle.definition.id;
+    this.save.activeVehicleId = vehicle.id;
     this.player.setVisible(false);
     this.player.setSeated(true);
     vehicle.speed = 0;
@@ -1421,6 +1552,7 @@ export class GameScene {
     const nextZ = this.crate.position.z + this.crateVelocity.z * delta;
     if (this.world.canMoveTo(nextX, nextZ, 0.3)) {
       this.crate.position.x = nextX;
+      this.crate.position.y = this.groundY(nextX, nextZ) + (this.crateBroken ? 0.105 : 0.3);
       this.crate.position.z = nextZ;
     } else {
       this.crateVelocity.x *= -0.2;
@@ -1585,8 +1717,8 @@ export class GameScene {
     const others = this.vehicles.filter(
       (other) =>
         other !== current &&
-        this.save.vehicleStatus[other.definition.id] === 'stolen' &&
-        this.save.garage.some((entry) => entry.vehicleId === other.definition.id),
+        this.save.vehicleStatus[other.id] === 'stolen' &&
+        this.save.garage.some((entry) => entry.vehicleId === other.id),
     );
     if (others.length === 0) {
       this.hud.showToast(this.i18n.t('service.noOtherCar'));
@@ -1616,14 +1748,14 @@ export class GameScene {
     const parkZ = z - Math.sin(yaw) * 3.4;
     current.setDriverActive(false);
     current.speed = 0;
-    current.position.set(parkX, 0, parkZ);
+    current.position.set(parkX, this.groundY(parkX, parkZ), parkZ);
     current.setYaw(yaw);
-    this.save.vehiclePositions[current.definition.id] = { x: parkX, z: parkZ, yaw };
+    this.save.vehiclePositions[current.id] = { x: parkX, z: parkZ, yaw };
     this.activeVehicle = null;
-    next.position.set(x, 0, z);
+    next.position.set(x, this.groundY(x, z), z);
     next.setYaw(yaw);
     next.speed = 0;
-    delete this.save.vehiclePositions[next.definition.id];
+    delete this.save.vehiclePositions[next.id];
     this.enterStolenVehicle(next);
     this.hud.showToast(this.i18n.t('service.swapped'));
   }
@@ -1853,8 +1985,8 @@ export class GameScene {
         z: this.activeVehicle.position.z,
         yaw: this.activeVehicle.yaw,
       };
-      this.save.activeVehicleId = this.activeVehicle.definition.id;
-      this.save.vehicleStatus[this.activeVehicle.definition.id] = 'stolen';
+      this.save.activeVehicleId = this.activeVehicle.id;
+      this.save.vehicleStatus[this.activeVehicle.id] = 'stolen';
       this.syncGarageCondition();
     } else {
       this.save.player = this.player.serialize();
@@ -1862,7 +1994,7 @@ export class GameScene {
     }
     this.save.vehiclePositions ??= {};
     for (const vehicle of this.vehicles) {
-      const vehicleId = vehicle.definition.id;
+      const vehicleId = vehicle.id;
       if (!(vehicleId in this.save.vehicleStatus)) this.save.vehicleStatus[vehicleId] = 'parked';
       this.save.vehicleDetails ??= {};
       this.save.vehicleDetails[vehicleId] = {
@@ -1883,43 +2015,75 @@ export class GameScene {
 
   private syncGarageCondition(): void {
     if (!this.activeVehicle) return;
-    const entry = this.save.garage.find(
-      (item) => item.vehicleId === this.activeVehicle?.definition.id,
-    );
+    const entry = this.save.garage.find((item) => item.vehicleId === this.activeVehicle?.id);
     if (entry) entry.condition = this.activeVehicle.condition;
   }
 
+  private groundY(x: number, z: number): number {
+    return this.world.groundHeightAt?.(x, z) ?? 0;
+  }
+
+  private collectTrafficObstacles(playerPosition: THREE.Vector3): void {
+    this.trafficObstacles.length = 0;
+    this.trafficObstacles.push({
+      x: playerPosition.x,
+      z: playerPosition.z,
+      radius: this.activeVehicle ? Math.max(1.1, this.activeVehicle.definition.width * 0.55) : 0.75,
+    });
+    const maxDistSq = 65 * 65;
+    for (const vehicle of this.vehicles) {
+      if (vehicle === this.activeVehicle || !vehicle.root.visible) continue;
+      const dx = vehicle.position.x - playerPosition.x;
+      const dz = vehicle.position.z - playerPosition.z;
+      if (dx * dx + dz * dz > maxDistSq) continue;
+      this.trafficObstacles.push({
+        x: vehicle.position.x,
+        z: vehicle.position.z,
+        radius: Math.max(1.0, vehicle.definition.width * 0.52),
+      });
+    }
+  }
+
   private createVehicles(): void {
-    // Se reservan plazas en cuatro recintos de cuatro: distribución 2/1/1/1 para la flota
-    // texturizada actual (quedan 2–3 huecos libres por parking).
-    let parkedIndex = 0;
-    for (const definition of VEHICLES) {
-      const vehicle = new VehicleEntity(definition, definition.spawn, this.character);
-      const status = this.save.vehicleStatus[definition.id] ?? 'parked';
-      this.save.vehicleStatus[definition.id] = status;
+    const spawnedIds = new Set<string>();
+    const spawnInstance = (
+      id: string,
+      modelId: string,
+      fallback: { x: number; z: number; yaw: number },
+      driftHome: boolean,
+      fromTraffic: boolean,
+    ): void => {
+      const definition = findVehicleDefinition(modelId);
+      if (!definition) return;
+      spawnedIds.add(id);
+      const vehicle = new VehicleEntity(definition, fallback, this.character, { id, fromTraffic });
+      const status = this.save.vehicleStatus[id] ?? (fromTraffic ? 'stolen' : 'parked');
+      this.save.vehicleStatus[id] = status;
       if (status === 'sold') vehicle.setVisible(false);
-      const record = this.save.garage.find((entry) => entry.vehicleId === definition.id);
+      const record = this.save.garage.find((entry) => entry.vehicleId === id);
       if (record) vehicle.condition = record.condition;
-      const details = this.save.vehicleDetails?.[definition.id];
+      const details = this.save.vehicleDetails?.[id];
       if (details) {
         vehicle.fuel = Math.min(vehicle.fuelCapacity, Math.max(0, details.fuel));
         vehicle.setPaint(details.paint);
         vehicle.tuned = details.tuned;
       }
-      // El coche de derrape siempre vuelve al inicio del circuito cuando no lo conduce nadie.
-      const storedPosition = definition.drift
-        ? undefined
-        : this.save.vehiclePositions?.[definition.id];
-      const parkingSpot = definition.drift
-        ? undefined
-        : PARKING_SPOTS[[0, 1, 4, 8, 12][parkedIndex++]];
-      const initialPosition = storedPosition ?? parkingSpot ?? definition.spawn;
+      const storedPosition = driftHome ? undefined : this.save.vehiclePositions?.[id];
+      const initialPosition = storedPosition ?? fallback;
       if (status !== 'sold') {
-        vehicle.position.set(initialPosition.x, 0, initialPosition.z);
+        vehicle.position.set(
+          initialPosition.x,
+          this.groundY(initialPosition.x, initialPosition.z),
+          initialPosition.z,
+        );
         vehicle.setYaw(initialPosition.yaw);
       }
-      if (this.save.activeVehicleId === definition.id && status === 'stolen') {
-        vehicle.position.set(this.save.player.x, 0, this.save.player.z);
+      if (this.save.activeVehicleId === id && status === 'stolen') {
+        vehicle.position.set(
+          this.save.player.x,
+          this.groundY(this.save.player.x, this.save.player.z),
+          this.save.player.z,
+        );
         vehicle.setYaw(this.save.player.yaw);
         this.activeVehicle = vehicle;
         this.cameraYaw = vehicle.yaw;
@@ -1930,6 +2094,24 @@ export class GameScene {
       }
       this.world.add(vehicle.root);
       this.vehicles.push(vehicle);
+    };
+
+    for (const placement of PARKED_VEHICLE_LAYOUT) {
+      spawnInstance(
+        placement.id,
+        placement.modelId,
+        { x: placement.x, z: placement.z, yaw: placement.yaw },
+        Boolean(placement.driftHome),
+        false,
+      );
+    }
+
+    // Restaurar los coches robados del tráfico que aún sigan en el garaje al cargar partida.
+    for (const entry of this.save.garage) {
+      if (spawnedIds.has(entry.vehicleId)) continue;
+      if (this.save.vehicleStatus[entry.vehicleId] !== 'stolen') continue;
+      const stored = this.save.vehiclePositions?.[entry.vehicleId] ?? this.save.player;
+      spawnInstance(entry.vehicleId, entry.vehicleId, stored, false, true);
     }
   }
 
@@ -1964,8 +2146,7 @@ export class GameScene {
   ): { vehicle: VehicleEntity; distance: number } | null {
     let nearest: { vehicle: VehicleEntity; distance: number } | null = null;
     for (const vehicle of this.vehicles) {
-      if (this.save.vehicleStatus[vehicle.definition.id] !== 'parked' || !vehicle.root.visible)
-        continue;
+      if (this.save.vehicleStatus[vehicle.id] !== 'parked' || !vehicle.root.visible) continue;
       const distance = Math.hypot(vehicle.position.x - position.x, vehicle.position.z - position.z);
       if (!nearest || distance < nearest.distance) nearest = { vehicle, distance };
     }
@@ -1979,13 +2160,10 @@ export class GameScene {
     let nearest: { vehicle: VehicleEntity; distance: number; status: 'parked' | 'stolen' } | null =
       null;
     for (const vehicle of this.vehicles) {
-      const status = this.save.vehicleStatus[vehicle.definition.id];
+      const status = this.save.vehicleStatus[vehicle.id];
       if (status !== 'parked' && status !== 'stolen') continue;
       if (statusFilter && status !== statusFilter) continue;
-      if (
-        status === 'stolen' &&
-        !this.save.garage.some((entry) => entry.vehicleId === vehicle.definition.id)
-      )
+      if (status === 'stolen' && !this.save.garage.some((entry) => entry.vehicleId === vehicle.id))
         continue;
       if (!vehicle.root.visible) continue;
       const distance = Math.hypot(vehicle.position.x - position.x, vehicle.position.z - position.z);

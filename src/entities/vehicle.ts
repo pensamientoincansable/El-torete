@@ -22,6 +22,10 @@ function approach(value: number, target: number, rate: number, delta: number): n
 }
 
 export class VehicleEntity {
+  /** Identificador único de esta instancia (ej. `'madrid-1500'`, `'madrid-1500#2'`, `'madrid-1500#t1'`). */
+  readonly id: string;
+  /** `true` cuando el coche se robó directamente a un transeúnte del tráfico. */
+  readonly fromTraffic: boolean;
   readonly definition: VehicleDefinition;
   readonly root = new THREE.Group();
   readonly wheels: WheelRig[];
@@ -57,7 +61,10 @@ export class VehicleEntity {
     definition: VehicleDefinition,
     position = definition.spawn,
     playerCharacter: PlayableCharacter = DEFAULT_CHARACTER,
+    options?: { id?: string; paint?: number; fromTraffic?: boolean },
   ) {
+    this.id = options?.id ?? definition.id;
+    this.fromTraffic = Boolean(options?.fromTraffic);
     this.definition = definition;
     this.fuelCapacity =
       definition.bodyStyle === 'motorcycle'
@@ -74,7 +81,7 @@ export class VehicleEntity {
             ? 12
             : 8;
     this.fuel = this.fuelCapacity * 0.45;
-    this.paint = definition.paint;
+    this.paint = options?.paint ?? definition.paint;
     // En los coches que puede conducir el jugador, el conductor es el protagonista activo.
     const built = buildVehicle(definition, true, playerCharacter);
     this.root.add(built.group);
@@ -143,6 +150,14 @@ export class VehicleEntity {
       this.eye.y = placement.seatY + driver.metrics.eyeAboveSeat * placement.driverScale;
       this.eye.z = placement.seatZ - 0.12;
     }
+  }
+
+  setGroundHeight(y: number, snap = false, delta = 1 / 60): void {
+    if (snap) {
+      this.root.position.y = y;
+      return;
+    }
+    this.root.position.y = approach(this.root.position.y, y, 24, Math.min(delta, 0.1));
   }
 
   get position(): THREE.Vector3 {
@@ -362,6 +377,7 @@ export class VehicleEntity {
     });
     geometries.forEach((geometry) => geometry.dispose());
     materials.forEach((entry) => entry.dispose());
+    this.root.removeFromParent();
   }
 }
 

@@ -16,15 +16,45 @@
  * `isFullscreenSupported` permite esconder la opción en navegadores que no la ofrecen.
  */
 
+interface WebkitFullscreenDocument extends Document {
+  webkitFullscreenElement?: Element | null;
+  webkitExitFullscreen?: () => Promise<void> | void;
+}
+
+interface WebkitFullscreenElement extends HTMLElement {
+  webkitRequestFullscreen?: () => Promise<void> | void;
+}
+
 /** Navegadores en los que `requestFullscreen` existe de verdad. */
 export function isFullscreenSupported(): boolean {
   if (typeof document === 'undefined') return false;
-  return Boolean(document.documentElement.requestFullscreen);
+  const root = document.documentElement as WebkitFullscreenElement;
+  return Boolean(root.requestFullscreen || root.webkitRequestFullscreen);
 }
 
 /** ¿Está el documento a pantalla completa ahora mismo? */
 export function isFullscreenActive(): boolean {
-  return typeof document !== 'undefined' && Boolean(document.fullscreenElement);
+  if (typeof document === 'undefined') return false;
+  const doc = document as WebkitFullscreenDocument;
+  return Boolean(doc.fullscreenElement || doc.webkitFullscreenElement);
+}
+
+/** Mantiene sincronizada la clase `is-fullscreen` en `<html>` para ajustar el HUD móvil. */
+export function syncFullscreenClass(): boolean {
+  const active = isFullscreenActive();
+  if (typeof document !== 'undefined') {
+    document.documentElement?.classList?.toggle('is-fullscreen', active);
+  }
+  return active;
+}
+
+if (typeof document !== 'undefined') {
+  const onDocFullscreenChange = (): void => {
+    syncFullscreenClass();
+  };
+  document.addEventListener?.('fullscreenchange', onDocFullscreenChange);
+  document.addEventListener?.('webkitfullscreenchange', onDocFullscreenChange);
+  syncFullscreenClass();
 }
 
 /**
@@ -37,14 +67,21 @@ export function isFullscreenActive(): boolean {
 export async function enterLandscapeFullscreen(): Promise<boolean> {
   if (!isFullscreenSupported()) return false;
   if (isFullscreenActive()) {
+    syncFullscreenClass();
     await lockLandscape();
     return true;
   }
   try {
-    await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
+    const root = document.documentElement as WebkitFullscreenElement;
+    if (root.requestFullscreen) {
+      await root.requestFullscreen({ navigationUI: 'hide' });
+    } else if (root.webkitRequestFullscreen) {
+      await root.webkitRequestFullscreen();
+    }
   } catch {
     return false;
   }
+  syncFullscreenClass();
   await lockLandscape();
   return true;
 }
@@ -52,12 +89,21 @@ export async function enterLandscapeFullscreen(): Promise<boolean> {
 /** Sale de pantalla completa y suelta el bloqueo de orientación si lo había. */
 export async function exitFullscreen(): Promise<void> {
   unlockOrientation();
-  if (!isFullscreenActive()) return;
+  if (!isFullscreenActive()) {
+    syncFullscreenClass();
+    return;
+  }
   try {
-    await document.exitFullscreen();
+    const doc = document as WebkitFullscreenDocument;
+    if (doc.exitFullscreen) {
+      await doc.exitFullscreen();
+    } else if (doc.webkitExitFullscreen) {
+      await doc.webkitExitFullscreen();
+    }
   } catch {
     // Si el navegador ya la había soltado (Android al girar, por ejemplo), no hay nada que hacer.
   }
+  syncFullscreenClass();
 }
 
 /**
@@ -99,7 +145,11 @@ function unlockOrientation(): void {
  */
 export function onFullscreenChange(listener: (active: boolean) => void): () => void {
   if (typeof document === 'undefined') return () => undefined;
-  const handler = (): void => listener(isFullscreenActive());
+  const handler = (): void => listener(syncFullscreenClass());
   document.addEventListener('fullscreenchange', handler);
-  return () => document.removeEventListener('fullscreenchange', handler);
+  document.addEventListener('webkitfullscreenchange', handler);
+  return () => {
+    document.removeEventListener('fullscreenchange', handler);
+    document.removeEventListener('webkitfullscreenchange', handler);
+  };
 }

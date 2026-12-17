@@ -423,7 +423,40 @@ function accessor(glb, index) {
   // Las seis piezas juntas pesan menos que el jugador: son la versión a 10–60 m.
   assert.ok(triangles < 88793, `las piezas suman ${triangles} triángulos, más que el jugador`);
   assert.equal(Object.keys(stats.pieces).length, 6, 'deben ser seis piezas');
-  console.log(`Multitud: 6 piezas, ${triangles.toFixed(0)} triángulos en total.`);
+
+  // Topología cerrada: al soldar por posición las seis piezas deben formar una malla hermética
+  // (el antiguo vertex-clustering dejaba miles de agujeros y se veían semi-transparentes).
+  const edgeCounts = new Map();
+  let lowestFootY = Infinity;
+  for (const piece of ['head', 'torso', 'armLeft', 'armRight', 'legLeft', 'legRight']) {
+    const pieceGltf = readGlb(join(optimized, `crowd-${piece}.glb`));
+    const prim = pieceGltf.json.meshes[0].primitives[0];
+    const pos = accessor(pieceGltf, prim.attributes.POSITION);
+    const idx = accessor(pieceGltf, prim.indices);
+    if (piece.startsWith('leg')) {
+      for (let i = 1; i < pos.length; i += 3) lowestFootY = Math.min(lowestFootY, pos[i]);
+    }
+    const keyOf = (v) =>
+      `${Math.round(pos[v * 3] * 2000)},${Math.round(pos[v * 3 + 1] * 2000)},${Math.round(pos[v * 3 + 2] * 2000)}`;
+    for (let i = 0; i < idx.length; i += 3) {
+      const tri = [keyOf(idx[i]), keyOf(idx[i + 1]), keyOf(idx[i + 2])];
+      for (let k = 0; k < 3; k += 1) {
+        const a = tri[k];
+        const b = tri[(k + 1) % 3];
+        if (a === b) continue;
+        const edge = a < b ? `${a}|${b}` : `${b}|${a}`;
+        edgeCounts.set(edge, (edgeCounts.get(edge) ?? 0) + 1);
+      }
+    }
+  }
+  let openEdges = 0;
+  for (const count of edgeCounts.values()) if (count === 1) openEdges += 1;
+  assert.ok(
+    openEdges < 200,
+    `la malla de multitud tiene demasiadas aristas abiertas (${openEdges}): volvería a verse con huecos`,
+  );
+  assert.ok(lowestFootY < 0.01, `los pies de multitud deben apoyar en y=0 (minY=${lowestFootY.toFixed(4)})`);
+  console.log(`Multitud: 6 piezas, ${triangles.toFixed(0)} triángulos en total, ${openEdges} aristas abiertas.`);
 }
 
 console.log('Personajes: aventurero, reparto, animaciones y piezas de multitud correctos.');
