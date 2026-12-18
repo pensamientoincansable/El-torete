@@ -95,8 +95,18 @@ const result = await build({
       export { GameHud, HOTWIRE_ZONE_WIDTH, HOTWIRE_TOLERANCE, HOTWIRE_NEEDLE_SPEED, hotwireNeedleValue } from './src/ui/hud.ts';
       export { sampleGroundHeight, GROUND_Y, ASPHALT_Y, SIDEWALK_Y, CURB_Y, PARKING_Y, DRIFT_TRACK_Y, ROUNDABOUT_ASPHALT_Y, ROUNDABOUT_ISLAND_Y } from './src/scenes/ground-height.ts';
       export { PARKED_VEHICLE_LAYOUT } from './src/scenes/parking-lots.ts';
-      export { baseVehicleId, findVehicleDefinition } from './src/data/vehicles.ts';
+      export { baseVehicleId, findVehicleDefinition, vehicleSurfaceHeight } from './src/data/vehicles.ts';
       export { streetJunction } from './src/data/madrid-street-plan.ts';
+      export {
+        PARK_PLAZAS,
+        PLAZA_Y,
+        TOWN_HALL_FOUNTAIN,
+        TOWN_HALL_MARKER,
+        TOWN_HALL_PLAZA,
+        EXTERIOR_FOUNTAIN_COLLIDERS,
+      } from './src/scenes/park-layout.ts';
+      export { BENCH_MIN_ROAD_CLEARANCE, BENCH_SEAT_HEIGHT } from './src/scenes/benches.ts';
+      export { circleObbGap, circleObbPush } from './src/core/collision-2d.ts';
       export * as THREE from 'three';`,
     resolveDir: process.cwd(),
     loader: 'ts',
@@ -174,7 +184,18 @@ const {
   PARKED_VEHICLE_LAYOUT,
   baseVehicleId,
   findVehicleDefinition,
+  vehicleSurfaceHeight,
   streetJunction,
+  PARK_PLAZAS,
+  PLAZA_Y,
+  TOWN_HALL_FOUNTAIN,
+  TOWN_HALL_MARKER,
+  TOWN_HALL_PLAZA,
+  EXTERIOR_FOUNTAIN_COLLIDERS,
+  BENCH_MIN_ROAD_CLEARANCE,
+  BENCH_SEAT_HEIGHT,
+  circleObbGap,
+  circleObbPush,
   ROAD_WIDTH,
   ROUNDABOUTS,
   RING,
@@ -465,18 +486,18 @@ for (let i = 0; i < 100; i++) {
   player.move(0.016, { x: 0, z: 0 }, 0, false, () => true);
   maxHeight = Math.max(maxHeight, player.position.y);
 }
-assert.ok(maxHeight > 0.5 && maxHeight < 1);
+assert.ok(maxHeight > 1.2 && maxHeight < 1.65, `salto esperado ~1,40 m (actual: ${maxHeight.toFixed(2)})`);
 assert.ok(player.position.y < 0.001, 'jump returns to ground');
-// Un segundo salto en el aire no debe reiniciar el vuelo (subiría a más de 1 m).
+// Un segundo salto en el aire no debe reiniciar el vuelo.
 player.jump();
 for (let i = 0; i < 3; i++) player.move(0.016, { x: 0, z: 0 }, 0, false, () => true);
 player.jump();
 let doubleJump = 0;
-for (let i = 0; i < 100; i++) {
+for (let i = 0; i < 120; i++) {
   player.move(0.016, { x: 0, z: 0 }, 0, false, () => true);
   doubleJump = Math.max(doubleJump, player.position.y);
 }
-assert.ok(doubleJump < 1.1, 'no se puede saltar dos veces en el aire');
+assert.ok(doubleJump < 1.65, 'no se puede saltar dos veces en el aire');
 // Y tras aterrizar se puede volver a saltar.
 player.jump();
 let secondJump = 0;
@@ -1756,4 +1777,248 @@ assert.equal(hijackSale.vehicleId, 'madrid-1500#t1');
   for (const rel of uniqueTextures) {
     assert.ok(existsSync(join('src', rel)), `textura inexistente: src/${rel}`);
   }
+
+  // 1. Tráfico siempre por el carril derecho (España) y rotondas en sentido antihorario (+Y arriba).
+  let checkedStraight = 0;
+  let checkedRoundabout = 0;
+  for (const street of MADRID_STREETS) {
+    const lane = trafficLane(street);
+    for (let i = 0; i < lane.lengths.length; i += 1) {
+      const a = lane.points[i];
+      const b = lane.points[i + 1];
+      const len = lane.lengths[i];
+      if (len < 0.2) continue;
+      const mx = (a.x + b.x) * 0.5;
+      const mz = (a.z + b.z) * 0.5;
+      const fx = (b.x - a.x) / len;
+      const fz = (b.z - a.z) / len;
+      const rb = ROUNDABOUTS.find((r) => Math.hypot(mx - r.x, mz - r.z) < RING.outer);
+      if (rb) {
+        if (Math.abs(Math.hypot(mx - rb.x, mz - rb.z) - RING.lane) < 0.25 && len > 0.35) {
+          // En XZ (+Y arriba), sentido antihorario cumple `(x - cx) * fz - (z - cz) * fx < 0`.
+          const cross = (mx - rb.x) * fz - (mz - rb.z) * fx;
+          assert.ok(
+            cross < 0,
+            `el carril de ${street.id} en la rotonda ${rb.id} debe girar en sentido antihorario (cross=${cross.toFixed(3)})`,
+          );
+          checkedRoundabout += 1;
+        }
+        continue;
+      }
+      if (len < 4) continue;
+      // En un tramo recto de la propia calle, comprobar que el punto está a la derecha del eje.
+      const rx = -fz;
+      const rz = fx;
+      let matchedAxis = false;
+      for (let s = 1; s < street.points.length; s += 1) {
+        const j0 = streetJunction(street.points[s - 1]);
+        const j1 = streetJunction(street.points[s]);
+        const sdx = j1.x - j0.x;
+        const sdz = j1.z - j0.z;
+        const slen = Math.hypot(sdx, sdz);
+        if (slen < 1) continue;
+        const align = Math.abs((sdx * fx + sdz * fz) / slen);
+        if (align < 0.995) continue;
+        const t = ((mx - j0.x) * sdx + (mz - j0.z) * sdz) / (slen * slen);
+        if (t <= 0.1 || t >= 0.9) continue;
+        const cx = j0.x + sdx * t;
+        const cz = j0.z + sdz * t;
+        if (Math.hypot(mx - cx, mz - cz) > street.width * 0.5) continue;
+        const sideOffset = (mx - cx) * rx + (mz - cz) * rz;
+        assert.ok(
+          sideOffset > 0.5,
+          `el carril de ${street.id} debe ir a la derecha del eje (offset=${sideOffset.toFixed(2)})`,
+        );
+        matchedAxis = true;
+        checkedStraight += 1;
+        break;
+      }
+      assert.ok(matchedAxis, `tramo largo de ${street.id} sin eje emparejado en (${mx.toFixed(1)}, ${mz.toFixed(1)})`);
+    }
+  }
+  assert.ok(checkedStraight >= 20, `se esperaban >= 20 tramos rectos comprobados (${checkedStraight})`);
+  assert.ok(checkedRoundabout >= 20, `se esperaban >= 20 tramos de rotonda comprobados (${checkedRoundabout})`);
+
+  // 2. Colisión OBB precisa entre vehículos (morro/maletero, obstáculos OBB, rotación bloqueada y aparcados libres).
+  const obbTraffic = new HistoricTrafficSystemForTest(new TrafficSignalSystemForTest());
+  obbTraffic.setDensity(1);
+  const probeCar = obbTraffic.agents.find((a) => a.active);
+  assert.ok(probeCar, 'debe haber al menos un coche de tráfico activo');
+  const noseX = probeCar.x + probeCar.fx * (probeCar.definition.length * 0.45);
+  const noseZ = probeCar.z + probeCar.fz * (probeCar.definition.length * 0.45);
+  const tailX = probeCar.x - probeCar.fx * (probeCar.definition.length * 0.45);
+  const tailZ = probeCar.z - probeCar.fz * (probeCar.definition.length * 0.45);
+  assert.equal(obbTraffic.collides(noseX, noseZ, 0.25), true, 'collides debe detectar el morro (OBB)');
+  assert.equal(obbTraffic.collides(tailX, tailZ, 0.25), true, 'collides debe detectar la trasera (OBB)');
+  assert.equal(
+    obbTraffic.collides(noseX, noseZ, 0.25, 1.8),
+    false,
+    'collides debe permitir pasar por encima del vehículo cuando footY supera su carrocería',
+  );
+  const carSupport = obbTraffic.supportAt(probeCar.x, probeCar.z, 0.25, 1.8);
+  assert.ok(carSupport && carSupport.y > 0.85, 'supportAt debe devolver la altura del techo/carrocería');
+  const pushOut = circleObbPush(noseX, noseZ, 0.35, probeCar.x, probeCar.z, probeCar.fx, probeCar.fz, probeCar.definition.length, probeCar.definition.width);
+  assert.ok(pushOut && Math.hypot(pushOut.x, pushOut.z) > 0, 'circleObbPush debe expulsar al jugador penetrando un coche');
+  assert.ok(
+    circleObbGap(noseX + pushOut.x, noseZ + pushOut.z, 0.35, probeCar.x, probeCar.z, probeCar.fx, probeCar.fz, probeCar.definition.length, probeCar.definition.width) >= 0,
+    'tras aplicar circleObbPush el círculo debe quedar fuera de la OBB',
+  );
+  const probeYaw = headingYaw(probeCar.fx, probeCar.fz);
+  assert.equal(
+    obbTraffic.collidesObb(
+      probeCar.x + probeCar.fx * (probeCar.definition.length * 0.5 + 1.0),
+      probeCar.z + probeCar.fz * (probeCar.definition.length * 0.5 + 1.0),
+      probeYaw + Math.PI / 2,
+      4.4,
+      2.0,
+    ),
+    true,
+    'collidesObb debe detectar un coche perpendicular solapando el morro',
+  );
+  // Obstáculo OBB justo delante del coche: el tráfico debe detenerse sin penetrarlo.
+  const blocker = {
+    x: probeCar.x + probeCar.fx * (probeCar.definition.length + 1.8),
+    z: probeCar.z + probeCar.fz * (probeCar.definition.length + 1.8),
+    radius: 1.1,
+    yaw: probeYaw,
+    length: 4.4,
+    width: 2.1,
+  };
+  probeCar.speed = 9;
+  for (let f = 0; f < 180; f += 1) {
+    obbTraffic.update(1 / 60, undefined, undefined, Infinity, Infinity, [blocker]);
+    if (probeCar.active) {
+      const gap = obbGap(
+        probeCar.x,
+        probeCar.z,
+        probeCar.fx,
+        probeCar.fz,
+        probeCar.definition.length,
+        probeCar.definition.width,
+        blocker.x,
+        blocker.z,
+        -Math.sin(blocker.yaw),
+        -Math.cos(blocker.yaw),
+        blocker.length,
+        blocker.width,
+      );
+      assert.ok(gap > -0.01, `el tráfico no debe atravesar un coche obstáculo OBB (gap=${gap.toFixed(3)})`);
+    }
+  }
+  obbTraffic.dispose();
+
+  // VehicleEntity.drive no debe girar el morro dentro de un obstáculo.
+  const spinCar = new VehicleEntity(VEHICLES[0]);
+  spinCar.speed = 10;
+  const yawBeforeSpin = spinCar.yaw;
+  spinCar.drive(0.05, 1, 1, false, (_x, _z, yaw = 0) => Math.abs(yaw - yawBeforeSpin) < 1e-4);
+  assert.ok(
+    Math.abs(spinCar.yaw - yawBeforeSpin) < 1e-4,
+    'VehicleEntity.drive debe impedir girar dentro de un obstáculo',
+  );
+  spinCar.dispose();
+
+  // 3. Aterrizaje y caída del jugador sobre plataformas (coches/bancos).
+  const jumper = new PlayerEntity({ x: 0, z: 0, yaw: 0 });
+  jumper.setGroundHeight(0.09, true);
+  jumper.jump();
+  let landedOnRoof = false;
+  for (let i = 0; i < 90; i += 1) {
+    jumper.move(1 / 60, { x: 0, z: 0 }, 0, false, () => true);
+    const roof = jumper.feetY >= 0.85 ? 1.0 : 0.09;
+    jumper.setGroundHeight(roof, false, 1 / 60);
+    if (!jumper.isAirborne && Math.abs(jumper.position.y - 1.0) < 0.02) {
+      landedOnRoof = true;
+      break;
+    }
+  }
+  assert.equal(landedOnRoof, true, 'el jugador debe poder saltar y aterrizar sobre un capó/banco de 1 m');
+  // Al salir andando de la plataforma, debe caer con gravedad hasta 0.09.
+  jumper.setGroundHeight(0.09, false, 1 / 60);
+  assert.equal(jumper.isAirborne, true, 'al bajar andando de un coche debe iniciar caída');
+  for (let i = 0; i < 90; i += 1) {
+    jumper.move(1 / 60, { x: 0, z: 0 }, 0, false, () => true);
+    jumper.setGroundHeight(0.09, false, 1 / 60);
+  }
+  assert.ok(Math.abs(jumper.position.y - 0.09) < 0.02, 'tras caer debe volver al suelo');
+  jumper.dispose();
+
+  // 4. Bancos alejados de la carretera, en parques, con colisión y soporte de salto; fuentes y Ayuntamiento.
+  const worldCheck = new World(
+    { ...DEFAULT_SETTINGS, trafficDensity: 0, pedestrianDensity: 0 },
+    'madrileno',
+  );
+  const benches = worldCheck.benches;
+  assert.ok(benches.some((b) => b.zone === 'park'), 'debe haber bancos en los parques/plaza');
+  assert.ok(benches.some((b) => b.zone === 'sidewalk'), 'debe haber bancos en las aceras');
+  for (const bench of benches) {
+    assert.equal(
+      isMadridRoad(bench.x, bench.z, BENCH_MIN_ROAD_CLEARANCE - 0.05),
+      false,
+      `banco demasiado cerca de la calzada en (${bench.x.toFixed(1)}, ${bench.z.toFixed(1)})`,
+    );
+    assert.equal(
+      worldCheck.canMoveTo(bench.x, bench.z, 0.35, bench.y),
+      false,
+      'un banco debe bloquear al jugador al nivel del suelo',
+    );
+    assert.equal(
+      worldCheck.canMoveTo(bench.x, bench.z, 0.35, bench.y + BENCH_SEAT_HEIGHT + 0.05),
+      true,
+      'el jugador debe poder saltar encima de un banco',
+    );
+    const seatSupport = worldCheck.supportHeightAt(bench.x, bench.z, 0.3, bench.y + BENCH_SEAT_HEIGHT + 0.05);
+    assert.ok(
+      Math.abs(seatSupport - (bench.y + BENCH_SEAT_HEIGHT)) < 0.02,
+      'supportHeightAt debe devolver la altura del asiento del banco',
+    );
+  }
+  // Los 12 vehículos aparcados deben caber con OBB sin chocar con bancos, fuentes ni edificios.
+  for (const car of PARKED_VEHICLE_LAYOUT) {
+    const def = findVehicleDefinition(car.modelId);
+    assert.ok(def, `definición faltante para ${car.modelId}`);
+    assert.equal(
+      worldCheck.canVehicleMoveTo(car.x, car.z, car.yaw, def.length, def.width),
+      true,
+      `coche aparcado ${car.id} en (${car.x}, ${car.z}) solapa con el entorno (bancos/fuentes/muros)`,
+    );
+  }
+  // Fuentes: 5 parques + Cibeles (circulares) + 1 rectangular en la Plaza del Ayuntamiento.
+  let circularFountains = 0;
+  let rectangularFountains = 0;
+  worldCheck.scene.traverse((obj) => {
+    if (obj.name === 'fountain') circularFountains += 1;
+    if (obj.name === 'rectangular-fountain') {
+      rectangularFountains += 1;
+      assert.ok(
+        Math.hypot(obj.position.x - TOWN_HALL_FOUNTAIN.x, obj.position.z - TOWN_HALL_FOUNTAIN.z) < 0.05,
+        'la fuente rectangular debe ubicarse en la Plaza del Ayuntamiento',
+      );
+    }
+  });
+  assert.ok(circularFountains >= PARK_PLAZAS.length + 1, `esperadas >= ${PARK_PLAZAS.length + 1} fuentes circulares (${circularFountains})`);
+  assert.equal(rectangularFountains, 1, 'debe existir la fuente rectangular de la Plaza del Ayuntamiento');
+  for (const park of PARK_PLAZAS) {
+    assert.equal(sampleGroundHeight(park.x, park.z), PLAZA_Y, `plazoleta de ${park.id} debe estar en PLAZA_Y`);
+  }
+  assert.equal(sampleGroundHeight(TOWN_HALL_PLAZA.x, TOWN_HALL_PLAZA.z), PLAZA_Y, 'la Plaza del Ayuntamiento debe estar en PLAZA_Y');
+  for (const fc of EXTERIOR_FOUNTAIN_COLLIDERS) {
+    assert.equal(worldCheck.canMoveTo(fc.x, fc.z, 0.35, PLAZA_Y), false, 'las fuentes deben bloquear al nivel del suelo');
+    assert.equal(worldCheck.canMoveTo(fc.x, fc.z, 0.35, fc.topY + 0.05), true, 'se puede saltar al brocal de las fuentes');
+  }
+  // Marcador del Ayuntamiento caminable y traducido en los 4 idiomas.
+  const thMarker = WORLD_MARKERS.find((m) => m.id === 'townhall');
+  assert.ok(thMarker, 'el Ayuntamiento debe figurar en WORLD_MARKERS');
+  assert.equal(worldCheck.canMoveTo(TOWN_HALL_MARKER.x, TOWN_HALL_MARKER.z, 0.45, PLAZA_Y), true, 'el marcador del Ayuntamiento debe ser accesible');
+  for (const loc of ['es', 'en', 'fr', 'pt']) {
+    const dict = JSON.parse(readFileSync(`src/data/translations/${loc}.json`, 'utf8'));
+    assert.ok(dict['npc.townhall'], `falta npc.townhall en ${loc}.json`);
+    assert.ok(dict['townhall.info'], `falta townhall.info en ${loc}.json`);
+  }
+  assert.ok(vehicleSurfaceHeight(VEHICLES[0], -2) < vehicleSurfaceHeight(VEHICLES[0], 0), 'el capó debe ser más bajo que el techo');
+  worldCheck.dispose();
+  assert.equal(characterAssetsInUse(), 0, 'worldCheck debe liberar los assets del personaje');
+  console.log(
+    `Turn 8 OK: carril derecho (${checkedStraight} rectas, ${checkedRoundabout} rotondas), OBB vehículos, ${benches.length} bancos (${benches.filter((b) => b.zone === 'park').length} parque / ${benches.filter((b) => b.zone === 'sidewalk').length} acera), ${circularFountains} fuentes circulares + ${rectangularFountains} rectangular.`,
+  );
 }

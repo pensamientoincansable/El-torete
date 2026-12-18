@@ -17,6 +17,7 @@ import { MADRID_JUNCTIONS, MADRID_STREETS, streetJunction } from '../data/madrid
 import { DriftTrack } from '../scenes/drift-track';
 import { PARKING_LOTS } from '../scenes/parking-lots';
 import { LOTS, LOT_HALF } from '../scenes/city-plan';
+import { PARK_PLAZAS, TOWN_HALL_FOUNTAIN, TOWN_HALL_PLAZA } from '../scenes/park-layout';
 import { MARKET_ITEMS } from '../data/items';
 import { VEHICLES } from '../data/vehicles';
 import { escapeHtml, simpleDialogMarkup } from './dialogs';
@@ -1053,6 +1054,38 @@ export class GameHud {
           context.fill();
         }
       }
+      // Parques y fuentes circulares.
+      for (const park of PARK_PLAZAS) {
+        const px = mapX(park.x);
+        const py = mapY(park.z);
+        context.fillStyle = 'rgba(72, 138, 76, 0.72)';
+        context.beginPath();
+        context.arc(px, py, Math.max(2.6, (park.radius + 1.4) * scale), 0, Math.PI * 2);
+        context.fill();
+        context.fillStyle = '#56c8e8';
+        context.beginPath();
+        context.arc(px, py, Math.max(1.2, 1.8 * scale), 0, Math.PI * 2);
+        context.fill();
+      }
+      // Plaza del Ayuntamiento y su fuente rectangular.
+      context.fillStyle = 'rgba(218, 198, 162, 0.78)';
+      context.fillRect(
+        mapX(TOWN_HALL_PLAZA.x - TOWN_HALL_PLAZA.width * 0.5),
+        mapY(TOWN_HALL_PLAZA.z + TOWN_HALL_PLAZA.depth * 0.5),
+        TOWN_HALL_PLAZA.width * scale,
+        TOWN_HALL_PLAZA.depth * scale,
+      );
+      context.fillStyle = '#56c8e8';
+      context.fillRect(
+        mapX(TOWN_HALL_FOUNTAIN.x - TOWN_HALL_FOUNTAIN.width * 0.5),
+        mapY(TOWN_HALL_FOUNTAIN.z + TOWN_HALL_FOUNTAIN.depth * 0.5),
+        Math.max(2, TOWN_HALL_FOUNTAIN.width * scale),
+        Math.max(3, TOWN_HALL_FOUNTAIN.depth * scale),
+      );
+      // Etiqueta visible para localizar rápido el Ayuntamiento (Casa de la Villa).
+      context.font = large ? 'bold 7px sans-serif' : 'bold 5.5px sans-serif';
+      context.fillStyle = '#ffe28a';
+      context.fillText(large ? 'AYTO.' : 'A', mapX(-74.65) - (large ? 9 : 2), mapY(4.04) + 3);
     }
     this.minimapBase.set(key, offscreen);
     return offscreen;

@@ -1,4 +1,5 @@
 import { SERVICE_POINTS } from '../scenes/city-plan';
+import { TOWN_HALL_MARKER } from '../scenes/park-layout';
 
 export interface WorldMarkerDefinition {
   id:
@@ -13,7 +14,8 @@ export interface WorldMarkerDefinition {
     | 'bank'
     | 'jewelry'
     | 'courier'
-    | 'neighbor';
+    | 'neighbor'
+    | 'townhall';
   titleKey: string;
   x: number;
   z: number;
@@ -149,6 +151,14 @@ export const WORLD_MARKERS: WorldMarkerDefinition[] = [
     radius: 3,
   },
   { id: 'exit', titleKey: 'npc.exit', x: 0, z: -86, color: 0x56d8d5, radius: 5 },
+  {
+    id: 'townhall',
+    titleKey: 'npc.townhall',
+    x: TOWN_HALL_MARKER.x,
+    z: TOWN_HALL_MARKER.z,
+    color: 0xf7d774,
+    radius: 4.2,
+  },
 ];
 
 export const ACTIVE_MARKER_BY_CHAPTER: Record<number, WorldMarkerDefinition['id']> = {

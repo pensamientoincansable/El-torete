@@ -1,12 +1,22 @@
 import * as THREE from 'three';
+import {
+  circleObbGap,
+  circleObbPush,
+  obbGap,
+  vehicleForward,
+  vehicleLocalZ,
+  type PushVector2D,
+} from '../core/collision-2d';
 import { MADRID_STREETS, streetJunction } from '../data/madrid-street-plan';
-import { VEHICLES, type VehicleDefinition } from '../data/vehicles';
+import { VEHICLES, vehicleSurfaceHeight, type VehicleDefinition } from '../data/vehicles';
 import { createTrafficCar, getTrafficDriver, getTrafficWheels } from './vehicle';
 import { updateWheelRig } from './vehicle-wheels';
 import type { ExhaustEmitterState, ExhaustSmokeSystem } from './exhaust-smoke';
 import { LANE_OFFSET, RING, ROUNDABOUTS } from '../scenes/city-layout';
 import type { GroundHeightSampler } from '../scenes/ground-height';
 import type { TrafficSignalSystem } from '../scenes/traffic-signals';
+
+export { obbGap };
 
 const BRAKE = 9.5;
 const ACCELERATION = 3.0;
@@ -31,6 +41,10 @@ export interface TrafficObstacle {
   x: number;
   z: number;
   radius: number;
+  /** Si el obstáculo es un vehículo, sus dimensiones orientadas permiten evitarlo con SAT OBB. */
+  yaw?: number;
+  length?: number;
+  width?: number;
 }
 
 export interface TrafficVehicleInfo {
@@ -83,50 +97,9 @@ export function headingYaw(fx: number, fz: number): number {
   return Math.atan2(-fx, -fz);
 }
 
-/**
- * Separación exacta (SAT 2D) entre dos cajas orientadas. Devuelve `> 0` si están separadas y
- * `<= 0` si se solapan (valor negativo = profundidad de penetración).
- */
-export function obbGap(
-  ax: number,
-  az: number,
-  afx: number,
-  afz: number,
-  aLen: number,
-  aWid: number,
-  bx: number,
-  bz: number,
-  bfx: number,
-  bfz: number,
-  bLen: number,
-  bWid: number,
-): number {
-  const dx = bx - ax;
-  const dz = bz - az;
-  const ahL = aLen * 0.5;
-  const ahW = aWid * 0.5;
-  const bhL = bLen * 0.5;
-  const bhW = bWid * 0.5;
-  const arx = -afz;
-  const arz = afx;
-  const brx = -bfz;
-  const brz = bfx;
-
-  let maxGap = -Infinity;
-  // 4 ejes separadores: frente y lateral de A, frente y lateral de B.
-  for (let axis = 0; axis < 4; axis += 1) {
-    const ux = axis === 0 ? afx : axis === 1 ? arx : axis === 2 ? bfx : brx;
-    const uz = axis === 0 ? afz : axis === 1 ? arz : axis === 2 ? bfz : brz;
-    const proj = Math.abs(dx * ux + dz * uz);
-    const rA = Math.abs(afx * ux + afz * uz) * ahL + Math.abs(arx * ux + arz * uz) * ahW;
-    const rB = Math.abs(bfx * ux + bfz * uz) * bhL + Math.abs(brx * ux + brz * uz) * bhW;
-    const gap = proj - (rA + rB);
-    if (gap > maxGap) maxGap = gap;
-  }
-  return maxGap;
-}
-
 // El desplazamiento se aplica una sola vez, antes de interpolar el recorrido cerrado.
+// Circulación por la derecha (normativa española): en XZ (+Y arriba) la derecha de un vector
+// de ángulo `θ` es `θ + π/2`, y las rotondas se rodean en sentido antihorario (`arc <= 0`).
 export function trafficLane(route: (typeof MADRID_STREETS)[number]): RouteLane {
   const ids = [...route.points, ...route.points.slice(1, -1).reverse()];
   const points: RouteLane['points'] = [];
@@ -138,10 +111,10 @@ export function trafficLane(route: (typeof MADRID_STREETS)[number]): RouteLane {
     const ring = ROUNDABOUTS.some((r) => r.x === center.x && r.z === center.z);
     const radius = ring ? RING.lane : offset;
     const approach = Math.acos(offset / radius);
-    const start = Math.atan2(center.z - previous.z, center.x - previous.x) - Math.PI / 2 - approach;
-    const end = Math.atan2(next.z - center.z, next.x - center.x) - Math.PI / 2 + approach;
+    const start = Math.atan2(center.z - previous.z, center.x - previous.x) + Math.PI / 2 + approach;
+    const end = Math.atan2(next.z - center.z, next.x - center.x) + Math.PI / 2 - approach;
     const turn = Math.atan2(Math.sin(end - start), Math.cos(end - start));
-    const arc = ring ? (turn < 0 ? turn + 2 * Math.PI : turn) : previous === next ? Math.PI : turn;
+    const arc = ring ? (turn > 0 ? turn - 2 * Math.PI : turn) : previous === next ? -Math.PI : turn;
     const steps = Math.ceil((Math.abs(arc) * radius) / 0.65);
     for (let j = 0; j <= steps; j++) {
       const angle = start + (arc * j) / (steps || 1);
@@ -472,7 +445,7 @@ export class HistoricTrafficSystem {
       let moved = 0;
       if (step > 1e-5) {
         sampleLane(agent.lane, agent.segment, agent.progress, step, this.nextPose);
-        if (this.wouldCollide(agent, this.nextPose)) {
+        if (this.wouldCollide(agent, this.nextPose, obstacles)) {
           agent.speed = 0;
         } else {
           agent.segment = this.nextPose.segment;
@@ -559,23 +532,61 @@ export class HistoricTrafficSystem {
     return false;
   }
 
+  private obstacleGap(
+    x: number,
+    z: number,
+    fx: number,
+    fz: number,
+    length: number,
+    width: number,
+    obs: TrafficObstacle,
+  ): number {
+    if (obs.yaw !== undefined && obs.length !== undefined && obs.width !== undefined) {
+      const { fx: ofx, fz: ofz } = vehicleForward(obs.yaw);
+      return obbGap(x, z, fx, fz, length, width, obs.x, obs.z, ofx, ofz, obs.length, obs.width);
+    }
+    return circleObbGap(obs.x, obs.z, obs.radius, x, z, fx, fz, length, width);
+  }
+
   private obstacleAhead(agent: VehicleAgent, obstacles: readonly TrafficObstacle[]): number {
-    const halfLen = agent.definition.length * 0.5;
-    const halfWid = agent.definition.width * 0.5;
-    const rx = -agent.fz;
-    const rz = agent.fx;
+    const aLen = agent.definition.length;
+    const aWid = agent.definition.width;
+    const halfLen = aLen * 0.5;
+    const padWid = aWid + 0.36;
     let limit = agent.cruise;
     for (let i = 0; i < obstacles.length; i += 1) {
       const obs = obstacles[i];
       const dx = obs.x - agent.x;
       const dz = obs.z - agent.z;
+      const maxExtent =
+        obs.length !== undefined && obs.width !== undefined
+          ? Math.hypot(obs.length, obs.width) * 0.5
+          : obs.radius;
       const forward = dx * agent.fx + dz * agent.fz;
-      if (forward <= 0 || forward > halfLen + obs.radius + 7.5) continue;
-      const lateral = Math.abs(dx * rx + dz * rz);
-      if (lateral > halfWid + obs.radius + 0.45) continue;
-      const clearance = forward - halfLen - obs.radius;
-      if (clearance <= 1.9) return 0;
-      limit = Math.min(limit, agent.cruise * Math.min(1, (clearance - 1.9) / 5.2));
+      if (forward <= -halfLen * 0.5 || forward > halfLen + maxExtent + 9.0) continue;
+      if (dx * dx + dz * dz > (halfLen + maxExtent + 9.5) ** 2) continue;
+
+      const gapNow = this.obstacleGap(agent.x, agent.z, agent.fx, agent.fz, aLen, aWid, obs);
+      if (gapNow <= 1.2 && forward > 0) return 0;
+
+      for (let s = 0; s < LOOKAHEAD_STEPS.length; s += 1) {
+        const d = LOOKAHEAD_STEPS[s];
+        sampleLane(agent.lane, agent.segment, agent.progress, d, this.probe);
+        const gap = this.obstacleGap(
+          this.probe.x,
+          this.probe.z,
+          this.probe.fx,
+          this.probe.fz,
+          aLen + 0.55,
+          padWid,
+          obs,
+        );
+        if (gap < 0) {
+          if (d <= 2.8) return 0;
+          limit = Math.min(limit, agent.cruise * Math.max(0, (d - 2.4) / 6.2));
+          break;
+        }
+      }
     }
     return limit;
   }
@@ -706,7 +717,11 @@ export class HistoricTrafficSystem {
     return limit;
   }
 
-  private wouldCollide(agent: VehicleAgent, next: Pose): boolean {
+  private wouldCollide(
+    agent: VehicleAgent,
+    next: Pose,
+    obstacles?: readonly TrafficObstacle[],
+  ): boolean {
     const aLen = agent.definition.length;
     const aWid = agent.definition.width;
     for (const other of this.agents) {
@@ -728,6 +743,31 @@ export class HistoricTrafficSystem {
       );
       if (gap < HARD_MIN_OBB_GAP) return true;
     }
+    if (obstacles && obstacles.length > 0) {
+      for (let i = 0; i < obstacles.length; i += 1) {
+        const obs = obstacles[i];
+        const maxExtent =
+          obs.length !== undefined && obs.width !== undefined
+            ? Math.hypot(obs.length, obs.width) * 0.5
+            : obs.radius;
+        const limit = aLen * 0.6 + maxExtent + 1.5;
+        if ((obs.x - next.x) ** 2 + (obs.z - next.z) ** 2 > limit * limit) continue;
+        const nextGap = this.obstacleGap(next.x, next.z, next.fx, next.fz, aLen, aWid, obs);
+        if (nextGap < 0.14) {
+          // Si ya había un ligero roce (p. ej. el jugador golpeó al coche), permitir alejarse.
+          const currentGap = this.obstacleGap(
+            agent.x,
+            agent.z,
+            agent.fx,
+            agent.fz,
+            aLen,
+            aWid,
+            obs,
+          );
+          if (nextGap <= currentGap + 1e-4) return true;
+        }
+      }
+    }
     return false;
   }
 
@@ -736,12 +776,155 @@ export class HistoricTrafficSystem {
     agent.group.rotation.y = headingYaw(agent.fx, agent.fz);
   }
 
-  collides(x: number, z: number, radius: number): boolean {
-    return this.agents.some(
-      (agent) =>
-        agent.active &&
-        Math.hypot(agent.x - x, agent.z - z) < radius + agent.definition.width * 0.58,
-    );
+  /**
+   * Comprueba si un círculo `(x, z, radius)` choca contra la carrocería OBB de algún coche activo.
+   * Si se proporciona `footY`, permite pasar por encima cuando los pies superan la superficie del
+   * vehículo (para saltar sobre el capó o el techo).
+   */
+  collides(x: number, z: number, radius: number, footY = -Infinity, stepClearance = 0.26): boolean {
+    for (const agent of this.agents) {
+      if (!agent.active) continue;
+      const reach = agent.definition.length * 0.55 + radius + 0.5;
+      if ((agent.x - x) ** 2 + (agent.z - z) ** 2 > reach * reach) continue;
+      const gap = circleObbGap(
+        x,
+        z,
+        radius,
+        agent.x,
+        agent.z,
+        agent.fx,
+        agent.fz,
+        agent.definition.length,
+        agent.definition.width,
+      );
+      if (gap >= 0) continue;
+      if (footY > -Infinity) {
+        const yaw = headingYaw(agent.fx, agent.fz);
+        const topY =
+          agent.group.position.y +
+          vehicleSurfaceHeight(agent.definition, vehicleLocalZ(x, z, agent.x, agent.z, yaw));
+        if (topY <= footY + stepClearance) continue;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  /** Comprobación OBB exacta (SAT 2D) entre un vehículo externo y el tráfico activo. */
+  collidesObb(
+    x: number,
+    z: number,
+    yaw: number,
+    length: number,
+    width: number,
+    margin = 0,
+  ): boolean {
+    const { fx, fz } = vehicleForward(yaw);
+    for (const agent of this.agents) {
+      if (!agent.active) continue;
+      const reach = (length + agent.definition.length) * 0.6 + 1.5;
+      if ((agent.x - x) ** 2 + (agent.z - z) ** 2 > reach * reach) continue;
+      const gap = obbGap(
+        x,
+        z,
+        fx,
+        fz,
+        length,
+        width,
+        agent.x,
+        agent.z,
+        agent.fx,
+        agent.fz,
+        agent.definition.length,
+        agent.definition.width,
+      );
+      if (gap < margin) return true;
+    }
+    return false;
+  }
+
+  /** Altura de la superficie más alta del tráfico pisable bajo `(x, z)` y su `id` de agente. */
+  supportAt(
+    x: number,
+    z: number,
+    radius: number,
+    footY: number,
+    stepClearance = 0.26,
+  ): { y: number; id: number; x: number; z: number } | null {
+    let best: { y: number; id: number; x: number; z: number } | null = null;
+    for (const agent of this.agents) {
+      if (!agent.active) continue;
+      const reach = agent.definition.length * 0.55 + radius + 0.5;
+      if ((agent.x - x) ** 2 + (agent.z - z) ** 2 > reach * reach) continue;
+      const gap = circleObbGap(
+        x,
+        z,
+        radius,
+        agent.x,
+        agent.z,
+        agent.fx,
+        agent.fz,
+        agent.definition.length,
+        agent.definition.width,
+      );
+      if (gap >= 0) continue;
+      const yaw = headingYaw(agent.fx, agent.fz);
+      const topY =
+        agent.group.position.y +
+        vehicleSurfaceHeight(agent.definition, vehicleLocalZ(x, z, agent.x, agent.z, yaw));
+      if (topY <= footY + stepClearance && (!best || topY > best.y)) {
+        best = { y: topY, id: agent.id, x: agent.x, z: agent.z };
+      }
+    }
+    return best;
+  }
+
+  /** Posición actual de un agente activo (para arrastrar al jugador si viaja subido encima). */
+  positionOf(id: number): { x: number; z: number } | null {
+    const agent = this.agents[id];
+    return agent && agent.active ? { x: agent.x, z: agent.z } : null;
+  }
+
+  /** Vector mínimo de empuje para expulsar al jugador si un coche en marcha lo alcanza lateralmente. */
+  pushCircleOut(
+    x: number,
+    z: number,
+    radius: number,
+    footY: number,
+    stepClearance = 0.26,
+  ): PushVector2D | null {
+    let px = 0;
+    let pz = 0;
+    let hit = false;
+    for (const agent of this.agents) {
+      if (!agent.active) continue;
+      const reach = agent.definition.length * 0.55 + radius + 0.5;
+      if ((agent.x - x) ** 2 + (agent.z - z) ** 2 > reach * reach) continue;
+      const push = circleObbPush(
+        x + px,
+        z + pz,
+        radius,
+        agent.x,
+        agent.z,
+        agent.fx,
+        agent.fz,
+        agent.definition.length,
+        agent.definition.width,
+      );
+      if (!push) continue;
+      const yaw = headingYaw(agent.fx, agent.fz);
+      const topY =
+        agent.group.position.y +
+        vehicleSurfaceHeight(
+          agent.definition,
+          vehicleLocalZ(x + px, z + pz, agent.x, agent.z, yaw),
+        );
+      if (topY <= footY + stepClearance) continue;
+      px += push.x;
+      pz += push.z;
+      hit = true;
+    }
+    return hit ? { x: px, z: pz } : null;
   }
 
   dispose(): void {

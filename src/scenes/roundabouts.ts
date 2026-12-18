@@ -148,7 +148,8 @@ function buildRoundabout(
   group.add(island);
 
   if (definition.kind === 'fountain') {
-    const fountain = new Fountain(materials.stone);
+    const fountain = new Fountain(materials.stone, { trim: materials.curb });
+    fountain.root.position.y = 0.16;
     group.add(fountain.root);
     fountains.push(fountain);
   } else {
