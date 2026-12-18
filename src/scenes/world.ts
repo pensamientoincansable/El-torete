@@ -1222,7 +1222,7 @@ export class World {
     );
     this.fountains.push(...parkFountains);
 
-    addBox(this.worldRoot, [13, 0.06, 40], asphaltMaterial, [0, 0.02, -89]);
+    addBox(this.worldRoot, [13, 0.18, 40], asphaltMaterial, [0, -0.04, -89]);
     for (let x = -5; x <= 5; x += 2) {
       addBox(this.worldRoot, [0.15, 0.035, 3], standard(0xd6c278), [x, 0.08, -75]);
     }

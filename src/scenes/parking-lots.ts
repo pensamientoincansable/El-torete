@@ -93,8 +93,8 @@ export function buildParkingLots(quality: TextureQuality = 'low'): THREE.Group {
     roughness: 0.95,
   });
   for (const lot of PARKING_LOTS) {
-    const pad = new THREE.Mesh(new THREE.BoxGeometry(15, 0.12, 9), asphalt);
-    pad.position.set(lot.x, 0.02, lot.z);
+    const pad = new THREE.Mesh(new THREE.BoxGeometry(15, 0.2, 9), asphalt);
+    pad.position.set(lot.x, -0.02, lot.z);
     pad.receiveShadow = true;
     group.add(pad);
     const border = new THREE.LineSegments(
@@ -116,8 +116,8 @@ export function buildParkingLots(quality: TextureQuality = 'low'): THREE.Group {
     }
     // Bordillo bajo y rebajado visualmente en el acceso central.
     for (const side of [-1, 1]) {
-      const edge = new THREE.Mesh(new THREE.BoxGeometry(15, 0.16, 0.18), curb);
-      edge.position.set(lot.x, 0.08, lot.z + side * 4.5);
+      const edge = new THREE.Mesh(new THREE.BoxGeometry(15, 0.26, 0.18), curb);
+      edge.position.set(lot.x, 0.03, lot.z + side * 4.5);
       group.add(edge);
     }
   }

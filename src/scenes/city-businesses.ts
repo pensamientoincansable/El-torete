@@ -859,15 +859,14 @@ function buildFootballPitch(parent: THREE.Group, bounds: Rect): void {
   const x = (bounds.x0 + bounds.x1) / 2;
   const z = (bounds.z0 + bounds.z1) / 2;
   const grass = new THREE.Mesh(
-    new THREE.PlaneGeometry(width, depth),
+    new THREE.BoxGeometry(width, 0.16, depth),
     new THREE.MeshStandardMaterial({
       color: activePalette ? 0xd8e2cf : 0x4e6846,
       ...(activePalette ? { map: activePalette.lawn } : {}),
       roughness: 1,
     }),
   );
-  grass.rotation.x = -Math.PI / 2;
-  grass.position.set(x, 0.035, z);
+  grass.position.set(x, -0.045, z);
   grass.receiveShadow = true;
   parent.add(grass);
   const lineMaterial = new THREE.MeshBasicMaterial({ color: 0xd9d2b7 });

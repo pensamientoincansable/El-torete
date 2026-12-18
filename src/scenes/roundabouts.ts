@@ -105,6 +105,15 @@ function buildRoundabout(
   asphalt.receiveShadow = true;
   group.add(asphalt);
 
+  // Faldón exterior desde la cota de la rotonda (0,09) hasta bajo el terreno (-0,12).
+  const outerSkirt = new THREE.Mesh(
+    new THREE.CylinderGeometry(RING.outer, RING.outer, 0.21, 72, 1, true),
+    materials.asphalt,
+  );
+  outerSkirt.position.y = -0.015;
+  outerSkirt.receiveShadow = true;
+  group.add(outerSkirt);
+
   // Solo la isla lleva un bordillo continuo: el exterior cortaría los accesos.
   {
     const radius = RING.inner;

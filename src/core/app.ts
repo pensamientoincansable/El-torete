@@ -137,7 +137,15 @@ export class GameApp {
   private settings: GraphicsSettings;
   private bindings: KeyBindings;
   private currentGame: GameScene | null = null;
+  private menuCleanup: (() => void) | null = null;
   private settingsCleanup: (() => void) | null = null;
+  private arcadeTransition: {
+    element: HTMLElement;
+    minDone: Promise<void>;
+    version: number;
+    fallbackTimer: number;
+  } | null = null;
+  private transitionVersion = 0;
   private routeVersion = 0;
   private settingsReturn: 'menu' | 'game' = 'menu';
   private slotsReturn: 'menu' | 'game' = 'menu';
@@ -169,6 +177,8 @@ export class GameApp {
   }
 
   async showLanguage(): Promise<void> {
+    this.clearArcadeTransition();
+    this.disposeMenu();
     this.disposeCurrentGame();
     this.disposeSettings();
     const route = ++this.routeVersion;
@@ -182,7 +192,9 @@ export class GameApp {
     });
   }
 
-  async showMenu(): Promise<void> {
+  async showMenu(options: { zoomed?: boolean } = {}): Promise<void> {
+    this.clearArcadeTransition();
+    this.disposeMenu();
     this.disposeCurrentGame();
     this.disposeSettings();
     const route = ++this.routeVersion;
@@ -199,7 +211,7 @@ export class GameApp {
     };
     const { mountMenuScene } = await import('../scenes/menu-scene');
     if (route !== this.routeVersion) return;
-    mountMenuScene(
+    this.menuCleanup = mountMenuScene(
       this.sceneRoot,
       this.i18n,
       Boolean(quick),
@@ -209,8 +221,11 @@ export class GameApp {
         onSlots: () => void this.showSlots('menu'),
         onSettings: () => void this.showSettings('menu'),
         onCredits: () => undefined,
+        onLaunchTransition: (overlay, triggerZoom) =>
+          this.startArcadeTransition(overlay, triggerZoom),
       },
       slotCounts,
+      { startZoomed: Boolean(options.zoomed) },
     );
   }
 
@@ -227,6 +242,8 @@ export class GameApp {
 
   async startGame(save: GameSave, options: { persistSlot?: boolean } = {}): Promise<void> {
     const persistSlot = options.persistSlot ?? true;
+    const transitionVersion = this.arcadeTransition?.version ?? null;
+    this.disposeMenu();
     this.disposeCurrentGame();
     this.disposeSettings();
     const route = ++this.routeVersion;
@@ -237,7 +254,10 @@ export class GameApp {
     this.sceneRoot.innerHTML = '';
     this.overlayRoot.innerHTML = '';
     const { mountGameScene } = await import('../scenes/game-scene');
-    if (route !== this.routeVersion) return;
+    if (route !== this.routeVersion) {
+      if (transitionVersion !== null) this.clearArcadeTransition(transitionVersion);
+      return;
+    }
     this.currentGame = mountGameScene(
       this.sceneRoot,
       this.overlayRoot,
@@ -246,6 +266,11 @@ export class GameApp {
       this.settings,
       this.bindings,
       {
+        externalLoading: transitionVersion !== null,
+        onReady:
+          transitionVersion !== null
+            ? () => this.finishArcadeTransition(transitionVersion)
+            : undefined,
         onSettings: (snapshot) => void this.showSettings('game', snapshot),
         onSlots: (snapshot) => void this.showSlots('game', snapshot),
         onLoadSave: (loaded) => {
@@ -265,6 +290,8 @@ export class GameApp {
   }
 
   async showSettings(returnTo: 'menu' | 'game', saveOverride?: GameSave): Promise<void> {
+    this.clearArcadeTransition();
+    this.disposeMenu();
     this.settingsReturn = returnTo;
     if (returnTo === 'game') {
       this.returnSave =
@@ -299,7 +326,7 @@ export class GameApp {
             this.returnSave = null;
             void this.startGame(save);
           } else {
-            void this.showMenu();
+            void this.showMenu({ zoomed: true });
           }
         },
         onSettingsChange: (settings) => {
@@ -318,6 +345,8 @@ export class GameApp {
   }
 
   async showSlots(returnTo: 'menu' | 'game', saveOverride?: GameSave): Promise<void> {
+    this.clearArcadeTransition();
+    this.disposeMenu();
     this.slotsReturn = returnTo;
     if (returnTo === 'game') {
       this.returnSave =
@@ -396,7 +425,7 @@ export class GameApp {
       this.returnSave = null;
       await this.startGame(save, { persistSlot: false });
     } else {
-      await this.showMenu();
+      await this.showMenu({ zoomed: true });
     }
   }
 
@@ -425,6 +454,59 @@ export class GameApp {
     notice.textContent = message;
     this.overlayRoot.append(notice);
     window.setTimeout(() => notice.remove(), 3200);
+  }
+
+  private startArcadeTransition(overlay: HTMLElement, triggerZoom: () => void): void {
+    this.clearArcadeTransition();
+    const version = ++this.transitionVersion;
+    const host = this.sceneRoot.parentElement ?? document.body;
+    host.append(overlay);
+    // Fuerza reflow antes de activar `launching` para que la transición de zoom y la desaparición
+    // del efecto retro CRT comiencen exactamente desde el encuadre del menú sin saltos.
+    void overlay.offsetWidth;
+    const reduced =
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const runZoom = (): void => {
+      if (this.arcadeTransition?.version !== version) return;
+      triggerZoom();
+    };
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(runZoom);
+    else runZoom();
+
+    const minMs = reduced ? 120 : 960;
+    const minDone = new Promise<void>((resolve) => {
+      window.setTimeout(resolve, minMs);
+    });
+    const fallbackTimer = window.setTimeout(() => this.clearArcadeTransition(version), 13000);
+    this.arcadeTransition = { element: overlay, minDone, version, fallbackTimer };
+  }
+
+  private finishArcadeTransition(version: number): void {
+    const active = this.arcadeTransition;
+    if (!active || active.version !== version) return;
+    void active.minDone.then(() => {
+      const current = this.arcadeTransition;
+      if (!current || current.version !== version) return;
+      current.element.classList.add('is-fading-out');
+      const remove = (): void => this.clearArcadeTransition(version);
+      current.element.addEventListener('transitionend', remove, { once: true });
+      window.setTimeout(remove, 480);
+    });
+  }
+
+  private clearArcadeTransition(version?: number): void {
+    const current = this.arcadeTransition;
+    if (!current) return;
+    if (version !== undefined && current.version !== version) return;
+    window.clearTimeout(current.fallbackTimer);
+    current.element.remove();
+    this.arcadeTransition = null;
+  }
+
+  private disposeMenu(): void {
+    this.menuCleanup?.();
+    this.menuCleanup = null;
   }
 
   private disposeCurrentGame(): void {

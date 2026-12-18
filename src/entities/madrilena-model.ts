@@ -9,6 +9,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import madrilenaUrl from '../assets/personajes/optimized/madrilena.glb?url';
 import {
+  buildCrouchPose,
   buildWorldPoseClip,
   createAdventurerModel,
   disposeAdventurerAssets,
@@ -28,30 +29,6 @@ export const MADRILENA_HIP_HEIGHT = 1.003749966621399;
 export const MADRILENA_GROUND_OFFSET = 0;
 
 export type MadrilenaAssets = AdventurerAssets;
-
-const CROUCH: WorldRigPose = {
-  hipsY: -0.3,
-  bones: {
-    Hips: [0.18, 0, 0],
-    Spine: [0.22, 0, 0],
-    Spine1: [0.22, 0, 0],
-    Spine2: [0.18, 0, 0],
-    Neck: [0.05, 0, 0],
-    Head: [-0.04, 0, 0],
-    LeftUpLeg: [-0.88, 0.12, 0],
-    RightUpLeg: [-0.88, -0.12, 0],
-    LeftLeg: [0.82, 0.06, 0],
-    RightLeg: [0.82, -0.06, 0],
-    LeftFoot: [0.04, 0.06, 0],
-    RightFoot: [0.04, -0.06, 0],
-    LeftShoulder: [0, 0, -0.12],
-    RightShoulder: [0, 0, 0.12],
-    LeftArm: [0, -0.82, -1.1],
-    RightArm: [0, 0.82, 1.1],
-    LeftForeArm: [0, -1.72, -0.18],
-    RightForeArm: [0, 1.72, 0.18],
-  },
-};
 
 const PUNCH_RELAX: WorldRigPose = {
   hipsY: -0.01,
@@ -145,7 +122,13 @@ export function createMadrilenaClips(
     pick('run'),
     pick('jump'),
     pick('talk'),
-    buildWorldPoseClip('crouch', 1, [0, 1], [CROUCH, CROUCH], scene),
+    buildWorldPoseClip(
+      'crouch',
+      1.8,
+      [0, 0.9, 1.8],
+      [buildCrouchPose(-0.38, 0), buildCrouchPose(-0.38, 1), buildCrouchPose(-0.38, 0)],
+      scene,
+    ),
     buildWorldPoseClip('sit', 1, [0, 1], [DRIVING_SIT_POSE, DRIVING_SIT_POSE], scene),
     buildWorldPoseClip(
       'punch',

@@ -182,6 +182,11 @@ try {
   const restLocalSize = new THREE.Box3()
     .setFromBufferAttribute(playerMesh.geometry.getAttribute('position'))
     .getSize(new THREE.Vector3());
+  const restPositions = Object.fromEntries(
+    ['Hips', 'LeftLeg', 'RightLeg', 'LeftFoot', 'RightFoot', 'LeftToeBase', 'RightToeBase'].map(
+      (name) => [name, player.root.getObjectByName(name).getWorldPosition(new THREE.Vector3())],
+    ),
+  );
   const restHip = player.root.getObjectByName('LeftUpLeg').quaternion.clone();
   player.update(0);
 
@@ -215,10 +220,40 @@ try {
   }
   player.play('crouch', 0);
   player.update(0.12);
+  player.root.updateMatrixWorld(true);
   const crouchedHip = player.root.getObjectByName('LeftUpLeg').quaternion;
   assert.ok(
     Math.abs(crouchedHip.dot(restHip)) < 0.999,
     'agacharse debe doblar las piernas del rig',
+  );
+  const crouchPos = (name) =>
+    player.root.getObjectByName(name).getWorldPosition(new THREE.Vector3());
+  const cHips = crouchPos('Hips');
+  const cLK = crouchPos('LeftLeg');
+  const cRK = crouchPos('RightLeg');
+  const cLF = crouchPos('LeftFoot');
+  const cRF = crouchPos('RightFoot');
+  const cLT = crouchPos('LeftToeBase');
+  const cRT = crouchPos('RightToeBase');
+  assert.ok(
+    restPositions.Hips.y - cHips.y > 0.25,
+    `las caderas deben bajar al agacharse (${(restPositions.Hips.y - cHips.y).toFixed(3)} m)`,
+  );
+  assert.ok(
+    cLK.z > cHips.z + 0.18 && cRK.z > cHips.z + 0.18,
+    'ambas rodillas deben doblarse hacia adelante (+Z) al agacharse',
+  );
+  assert.ok(
+    cLK.z > cLF.z + 0.18 && cRK.z > cRF.z + 0.18,
+    'las rodillas deben quedar delante de los tobillos',
+  );
+  assert.ok(Math.abs(cLK.z - cRK.z) < 0.04, 'las rodillas deben flexionarse de forma simétrica');
+  assert.ok(
+    Math.abs(cLF.y - restPositions.LeftFoot.y) < 0.03 &&
+      Math.abs(cRF.y - restPositions.RightFoot.y) < 0.03 &&
+      Math.abs(cLT.y - restPositions.LeftToeBase.y) < 0.03 &&
+      Math.abs(cRT.y - restPositions.RightToeBase.y) < 0.03,
+    'los pies y punteras deben permanecer apoyados a su altura de reposo',
   );
   player.play('punch', 0, true);
   player.update(0.4);
