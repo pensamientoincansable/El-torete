@@ -657,7 +657,7 @@ export const CIVIC_SITES: readonly CivicSite[] = [
     id: 'townhall',
     lot: '-18:-18:SW',
     kind: 'townhall',
-    title: 'CASA DE LA VILLA',
+    title: 'AYUNTAMIENTO',
     color: 0xb4a58a,
     height: 12,
   },

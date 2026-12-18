@@ -1,5 +1,6 @@
 import { MADRID_STREETS, streetJunction } from '../data/madrid-street-plan';
 import { RING, ROUNDABOUTS } from './city-layout';
+import { isOnPlaza, PLAZA_Y } from './park-layout';
 import { PARKING_LOTS } from './parking-lots';
 
 /** Elevaciones exactas de cada superficie horizontal del mundo (fuente única de verdad). */
@@ -105,6 +106,8 @@ export function sampleGroundHeight(x: number, z: number, onDriftTrack = false): 
   ) {
     return PITCH_Y;
   }
+
+  if (isOnPlaza(x, z)) return PLAZA_Y;
 
   if (onDriftTrack) return DRIFT_TRACK_Y;
 

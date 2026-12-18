@@ -177,10 +177,21 @@ export class PlayerEntity {
   }
 
   jump(): void {
-    if (this.jumpHeight !== 0 || this.verticalVelocity !== 0) return;
-    this.verticalVelocity = 5.2;
+    if (this.jumpHeight > 0.001 || this.verticalVelocity !== 0) return;
+    // 7,1² / (2 * 18) ≈ 1,40 m: alcanza bancos, brocales, capós, motos y techos bajos de un salto.
+    this.verticalVelocity = 7.1;
     this.jumping = true;
     this.jumpClipPending = true;
+  }
+
+  /** Cota mundial actual de las plantas de los pies (suelo/soporte + altura de salto). */
+  get feetY(): number {
+    return this.groundY + this.jumpHeight;
+  }
+
+  /** Indica si el personaje está en el aire (saltando o cayendo de un coche/banco). */
+  get isAirborne(): boolean {
+    return this.jumping || this.jumpHeight > 0.01;
   }
 
   face(yaw: number): void {
@@ -197,10 +208,41 @@ export class PlayerEntity {
     if (this.character) this.character.root.visible = !seated;
   }
 
-  /** Ajusta la cota del suelo bajo los pies (con transición suave para subir/bajar bordillos). */
+  /**
+   * Ajusta la cota del suelo/soporte bajo los pies. Suaviza desniveles pequeños (bordillos),
+   * aterriza limpiamente sobre plataformas elevadas (bancos, vehículos, fuentes) y convierte
+   * bajadas bruscas (al salir andando de un techo o banco) en una caída con gravedad.
+   */
   setGroundHeight(y: number, snap = false, delta = 1 / 60): void {
     if (snap) {
       this.groundY = y;
+      this.jumpHeight = 0;
+      this.verticalVelocity = 0;
+      this.jumping = false;
+      this.jumpClipPending = false;
+      this.root.position.y = y;
+      return;
+    }
+    const STEP_THRESHOLD = 0.24;
+    const currentFeetY = this.groundY + this.jumpHeight;
+    if (y > this.groundY + STEP_THRESHOLD) {
+      // Subida a plataforma elevada: solo adoptamos `y` si los pies ya la superan (o casi al caer).
+      if (currentFeetY >= y || (this.verticalVelocity <= 0 && currentFeetY >= y - STEP_THRESHOLD)) {
+        this.groundY = y;
+        this.jumpHeight = Math.max(0, currentFeetY - y);
+        if (this.jumpHeight === 0 && this.verticalVelocity <= 0) {
+          this.verticalVelocity = 0;
+          this.jumping = false;
+          this.jumpClipPending = false;
+        }
+      }
+    } else if (y < this.groundY - STEP_THRESHOLD) {
+      // Bajada brusca desde un coche o banco: iniciar caída conservando la cota actual de los pies.
+      this.jumpHeight = Math.max(0, currentFeetY - y);
+      this.groundY = y;
+      if (this.jumpHeight > 0.01) {
+        this.jumping = true;
+      }
     } else {
       this.groundY += (y - this.groundY) * (1 - Math.exp(-22 * Math.min(delta, 0.1)));
     }
@@ -212,8 +254,6 @@ export class PlayerEntity {
     this.jumpHeight = Math.max(0, this.jumpHeight + this.verticalVelocity * delta);
     if (this.jumpHeight === 0) {
       this.verticalVelocity = 0;
-      // El salto dura ~0,58 s (5,2 / 18); el clip del GLB se acelera en `adventurer-model.ts`
-      // para durar lo mismo y se corta al aterrizar si el estado cambia un fotograma antes.
       this.jumping = false;
       this.jumpClipPending = false;
     }

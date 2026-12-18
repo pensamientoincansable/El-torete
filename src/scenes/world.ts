@@ -22,7 +22,16 @@ import {
 } from '../core/procedural-textures';
 import { WORLD_MARKERS, type WorldMarkerDefinition } from '../data/missions';
 import { MADRID_LANDMARKS, type LandmarkDefinition } from '../data/landmarks';
-import { VEHICLES, type VehicleDefinition } from '../data/vehicles';
+import {
+  circleObbGap,
+  circleObbPush,
+  obbAabbGap,
+  obbGap,
+  vehicleForward,
+  vehicleLocalZ,
+  type PushVector2D,
+} from '../core/collision-2d';
+import { vehicleSurfaceHeight, VEHICLES, type VehicleDefinition } from '../data/vehicles';
 import { CrowdSystem } from '../entities/crowd';
 import { buildSidewalkGraph } from '../entities/sidewalk-graph';
 import { MADRID_STREETS, isMadridRoad, streetJunction } from '../data/madrid-street-plan';
@@ -65,8 +74,21 @@ import { SkyDome } from './sky-dome';
 import { SkyEnvironment } from './sky-environment';
 import { planTreeSpots } from './tree-plan';
 import { lampFootprints, planLampSpots } from './street-lamps';
-import { benchFootprints, buildBenches, planBenchSpots, type BenchMaterials } from './benches';
-import type { Fountain } from './fountain';
+import {
+  BENCH_BACK_HEIGHT,
+  BENCH_DEPTH,
+  BENCH_LENGTH,
+  BENCH_SEAT_HEIGHT,
+  benchFootprints,
+  buildBenches,
+  planBenchSpots,
+  type BenchMaterials,
+  type BenchSpot,
+} from './benches';
+import type { AnimatedFountain } from './fountain';
+import { EXTERIOR_FOUNTAIN_COLLIDERS, plazaClearanceRects } from './park-layout';
+import { buildParksAndTownHallPlaza } from './parks';
+import { PARKED_VEHICLE_LAYOUT } from './parking-lots';
 import { loadTreeTemplate, plantTrees, treeTrunkRadius, type PlantedTrees } from './trees';
 import { batchStaticMeshes } from './static-batch';
 
@@ -216,11 +238,13 @@ export class World {
    */
   private readonly lampGrid = new Map<string, Array<{ x: number; z: number }>>();
   /** Fuentes animadas (agua dinámica y chorrero): se actualizan cada fotograma. */
-  private readonly fountains: Fountain[] = [];
+  private readonly fountains: AnimatedFountain[] = [];
+  /** Vector reutilizado para leer la posición mundial de cada fuente sin asignar memoria. */
+  private readonly tmpFountainPos = new THREE.Vector3();
   /** Rectángulos de los bancos, para que los árboles no los solapen. */
   private readonly benchBounds: Array<{ x: number; z: number; width: number; depth: number }> = [];
-  /** Posiciones de los bancos, para que los peatones no los atraviesen. */
-  private benchSpots: Array<{ x: number; z: number }> = [];
+  /** Bancos colocados (colisión, soporte de salto y obstáculos de peatones). */
+  private benchSpots: BenchSpot[] = [];
   /**
    * Promesa que se resuelve cuando terminan de cargar los recursos asíncronos del mundo (texturas
    * superpuestas, árboles GLB y personaje). La pantalla de carga de la escena del juego la espera.
@@ -480,7 +504,7 @@ export class World {
     this.plantedTrees?.update(playerPosition, drawDistance);
     this.updateMarkers();
     this.updateRain(delta, playerPosition);
-    this.updatePolice(delta, playerPosition, heat);
+    this.updatePolice(delta, playerPosition, heat, options?.trafficObstacles);
     this.pursuit.update(delta, playerPosition, heat);
     const propRangeSq = (drawDistance + 10) * (drawDistance + 10);
     for (const npc of this.npcs) {
@@ -491,10 +515,11 @@ export class World {
       if (visible) npc.update(delta);
     }
     this.exhaust.update(delta);
-    // Fuentes: agua dinámica y chorrero solo se animan dentro de la distancia de visión.
+    // Fuentes: agua dinámica y chorrero solo se animan dentro de la distancia de visión real.
     for (const fountain of this.fountains) {
-      const dx = fountain.root.position.x - playerPosition.x;
-      const dz = fountain.root.position.z - playerPosition.z;
+      fountain.root.getWorldPosition(this.tmpFountainPos);
+      const dx = this.tmpFountainPos.x - playerPosition.x;
+      const dz = this.tmpFountainPos.z - playerPosition.z;
       const visible = dx * dx + dz * dz <= propRangeSq;
       if (fountain.root.visible !== visible) fountain.root.visible = visible;
       if (visible) fountain.update(delta);
@@ -537,12 +562,17 @@ export class World {
     return nearest;
   }
 
+  /** Bancos colocados en el mundo (solo lectura). */
+  get benches(): readonly BenchSpot[] {
+    return this.benchSpots;
+  }
+
   /** Los peatones no pisan el anillo ni los bordillos de las rotondas. */
   canWalkTo(x: number, z: number): boolean {
     return this.canMoveTo(x, z, 0.3) && !nearRoundabout(x, z, ROUNDABOUT_BLOCK);
   }
 
-  canMoveTo(x: number, z: number, radius = 0.52): boolean {
+  canMoveTo(x: number, z: number, radius = 0.52, footY = -Infinity): boolean {
     if (x < -CITY_LIMIT || z > CITY_LIMIT || z < -100) return false;
     // Al este de la ciudad solo hay calzada del circuito de derrape.
     if (x > CITY_EAST_EDGE && !this.driftTrack.contains(x, z, radius)) return false;
@@ -569,6 +599,35 @@ export class World {
     for (const tree of this.treeBounds) {
       if (Math.hypot(x - tree.x, z - tree.z) < radius + tree.radius) return false;
     }
+    const stepClearance = 0.26;
+    // Fuentes de parques y fuente rectangular de la Plaza del Ayuntamiento (se puede saltar al brocal).
+    for (const fountain of EXTERIOR_FOUNTAIN_COLLIDERS) {
+      const hits =
+        fountain.kind === 'circle'
+          ? Math.hypot(x - fountain.x, z - fountain.z) < fountain.radius + radius
+          : (() => {
+              const nx = Math.max(
+                fountain.x - fountain.width * 0.5,
+                Math.min(x, fountain.x + fountain.width * 0.5),
+              );
+              const nz = Math.max(
+                fountain.z - fountain.depth * 0.5,
+                Math.min(z, fountain.z + fountain.depth * 0.5),
+              );
+              return Math.hypot(x - nx, z - nz) < radius;
+            })();
+      if (hits && fountain.topY > footY + stepClearance) return false;
+    }
+    // Bancos orientados (`+Z` frente): bloquean lateralmente, permiten saltar sobre el asiento.
+    for (const bench of this.benchSpots) {
+      if ((bench.x - x) ** 2 + (bench.z - z) ** 2 > (1.2 + radius) ** 2) continue;
+      const fx = Math.sin(bench.yaw);
+      const fz = Math.cos(bench.yaw);
+      if (circleObbGap(x, z, radius, bench.x, bench.z, fx, fz, BENCH_DEPTH, BENCH_LENGTH) >= 0) {
+        continue;
+      }
+      if (bench.y + BENCH_SEAT_HEIGHT > footY + stepClearance) return false;
+    }
     // Los mástiles de las farolas también son sólidos, pero solo se miran las de la celda.
     const cellX = Math.floor(x / LAMP_CELL);
     const cellZ = Math.floor(z / LAMP_CELL);
@@ -584,15 +643,313 @@ export class World {
     return true;
   }
 
-  vehicleCollision(x: number, z: number, radius: number): boolean {
-    if (this.traffic.collides(x, z, radius)) return true;
+  /**
+   * Comprueba si un vehículo orientado (OBB) cabe sin chocar con edificios, vallas, rotondas,
+   * árboles, farolas, bancos ni fuentes.
+   */
+  canVehicleMoveTo(x: number, z: number, yaw: number, length: number, width: number): boolean {
+    const { fx, fz } = vehicleForward(yaw);
+    const wallLen = length * 0.94;
+    const wallWid = width * 0.94;
+    const extent = Math.hypot(wallLen, wallWid) * 0.5;
+    if (x < -CITY_LIMIT + extent || z > CITY_LIMIT - extent || z < -100 + extent) return false;
+    if (x > CITY_EAST_EDGE && !this.driftTrack.contains(x, z, wallWid * 0.45)) return false;
+
+    for (const roundabout of ROUNDABOUTS) {
+      if ((roundabout.x - x) ** 2 + (roundabout.z - z) ** 2 > (RING.inner + extent) ** 2) continue;
+      if (
+        circleObbGap(roundabout.x, roundabout.z, RING.inner, x, z, fx, fz, wallLen, wallWid) < 0
+      ) {
+        return false;
+      }
+    }
+    for (const building of this.buildingBounds) {
+      const reach = Math.max(building.width, building.depth) * 0.5 + extent;
+      if (Math.abs(building.x - x) > reach || Math.abs(building.z - z) > reach) continue;
+      if (
+        obbAabbGap(
+          x,
+          z,
+          fx,
+          fz,
+          wallLen,
+          wallWid,
+          building.x,
+          building.z,
+          building.width,
+          building.depth,
+        ) < 0
+      ) {
+        return false;
+      }
+    }
+    for (const solid of this.solidBounds) {
+      const reach = Math.max(solid.width, solid.depth) * 0.5 + extent;
+      if (Math.abs(solid.x - x) > reach || Math.abs(solid.z - z) > reach) continue;
+      if (
+        obbAabbGap(x, z, fx, fz, wallLen, wallWid, solid.x, solid.z, solid.width, solid.depth) < 0
+      ) {
+        return false;
+      }
+    }
+    for (const tree of this.treeBounds) {
+      const reach = tree.radius + extent;
+      if ((tree.x - x) ** 2 + (tree.z - z) ** 2 > reach * reach) continue;
+      if (circleObbGap(tree.x, tree.z, tree.radius, x, z, fx, fz, wallLen, wallWid) < 0)
+        return false;
+    }
+    for (const fountain of EXTERIOR_FOUNTAIN_COLLIDERS) {
+      if (fountain.kind === 'circle') {
+        const reach = fountain.radius + extent;
+        if ((fountain.x - x) ** 2 + (fountain.z - z) ** 2 > reach * reach) continue;
+        if (
+          circleObbGap(fountain.x, fountain.z, fountain.radius, x, z, fx, fz, length, width) < 0
+        ) {
+          return false;
+        }
+      } else {
+        const reach = Math.max(fountain.width, fountain.depth) * 0.5 + extent;
+        if (Math.abs(fountain.x - x) > reach || Math.abs(fountain.z - z) > reach) continue;
+        if (
+          obbAabbGap(
+            x,
+            z,
+            fx,
+            fz,
+            length,
+            width,
+            fountain.x,
+            fountain.z,
+            fountain.width,
+            fountain.depth,
+          ) < 0
+        ) {
+          return false;
+        }
+      }
+    }
+    for (const bench of this.benchSpots) {
+      if ((bench.x - x) ** 2 + (bench.z - z) ** 2 > (1.2 + extent) ** 2) continue;
+      const bfx = Math.sin(bench.yaw);
+      const bfz = Math.cos(bench.yaw);
+      if (
+        obbGap(
+          x,
+          z,
+          fx,
+          fz,
+          wallLen,
+          wallWid,
+          bench.x,
+          bench.z,
+          bfx,
+          bfz,
+          BENCH_DEPTH,
+          BENCH_LENGTH,
+        ) < 0
+      ) {
+        return false;
+      }
+    }
+    const cellX = Math.floor(x / LAMP_CELL);
+    const cellZ = Math.floor(z / LAMP_CELL);
+    for (let dx = -1; dx <= 1; dx += 1) {
+      for (let dz = -1; dz <= 1; dz += 1) {
+        const nearby = this.lampGrid.get(`${cellX + dx},${cellZ + dz}`);
+        if (!nearby) continue;
+        for (const lamp of nearby) {
+          if (circleObbGap(lamp.x, lamp.z, 0.16, x, z, fx, fz, wallLen, wallWid) < 0) return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  vehicleCollision(x: number, z: number, radius: number, footY = -Infinity): boolean {
+    if (this.traffic.collides(x, z, radius, footY)) return true;
+    const stepClearance = 0.26;
     for (const police of this.policeCars) {
       if (!police.root.visible) continue;
-      if (Math.hypot(police.root.position.x - x, police.root.position.z - z) < radius + 1.02) {
+      const px = police.root.position.x;
+      const pz = police.root.position.z;
+      const { fx, fz } = vehicleForward(police.root.rotation.y);
+      if (
+        circleObbGap(
+          x,
+          z,
+          radius,
+          px,
+          pz,
+          fx,
+          fz,
+          police.definition.length,
+          police.definition.width,
+        ) >= 0
+      ) {
+        continue;
+      }
+      if (footY > -Infinity) {
+        const topY =
+          police.root.position.y +
+          vehicleSurfaceHeight(
+            police.definition,
+            vehicleLocalZ(x, z, px, pz, police.root.rotation.y),
+          );
+        if (topY <= footY + stepClearance) continue;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  /** Comprobación OBB exacta (SAT 2D) contra coches de tráfico y patrullas visibles. */
+  vehicleObbCollision(
+    x: number,
+    z: number,
+    yaw: number,
+    length: number,
+    width: number,
+    excludePoliceIndex = -1,
+  ): boolean {
+    if (this.traffic.collidesObb(x, z, yaw, length, width)) return true;
+    const { fx, fz } = vehicleForward(yaw);
+    for (let i = 0; i < this.policeCars.length; i += 1) {
+      if (i === excludePoliceIndex) continue;
+      const police = this.policeCars[i];
+      if (!police.root.visible) continue;
+      const { fx: pfx, fz: pfz } = vehicleForward(police.root.rotation.y);
+      if (
+        obbGap(
+          x,
+          z,
+          fx,
+          fz,
+          length,
+          width,
+          police.root.position.x,
+          police.root.position.z,
+          pfx,
+          pfz,
+          police.definition.length,
+          police.definition.width,
+        ) < 0
+      ) {
         return true;
       }
     }
     return false;
+  }
+
+  /**
+   * Cota más alta de superficie pisable del mundo (bancos, brocales de fuente y patrullas) bajo
+   * `(x, z)` alcanzable desde `footY`. Devuelve `-Infinity` si no hay ninguna plataforma encima.
+   */
+  supportHeightAt(x: number, z: number, radius: number, footY: number): number {
+    const stepClearance = 0.26;
+    let best = -Infinity;
+    for (const bench of this.benchSpots) {
+      if ((bench.x - x) ** 2 + (bench.z - z) ** 2 > (1.2 + radius) ** 2) continue;
+      const fx = Math.sin(bench.yaw);
+      const fz = Math.cos(bench.yaw);
+      if (circleObbGap(x, z, radius, bench.x, bench.z, fx, fz, BENCH_DEPTH, BENCH_LENGTH) >= 0) {
+        continue;
+      }
+      const localF = (x - bench.x) * fx + (z - bench.z) * fz;
+      const backTop = bench.y + BENCH_BACK_HEIGHT;
+      const seatTop = bench.y + BENCH_SEAT_HEIGHT;
+      const top = localF < -0.14 && backTop <= footY + stepClearance ? backTop : seatTop;
+      if (top <= footY + stepClearance && top > best) best = top;
+    }
+    for (const fountain of EXTERIOR_FOUNTAIN_COLLIDERS) {
+      if (fountain.topY > footY + stepClearance || fountain.topY <= best) continue;
+      const hits =
+        fountain.kind === 'circle'
+          ? Math.hypot(x - fountain.x, z - fountain.z) < fountain.radius + radius
+          : (() => {
+              const nx = Math.max(
+                fountain.x - fountain.width * 0.5,
+                Math.min(x, fountain.x + fountain.width * 0.5),
+              );
+              const nz = Math.max(
+                fountain.z - fountain.depth * 0.5,
+                Math.min(z, fountain.z + fountain.depth * 0.5),
+              );
+              return Math.hypot(x - nx, z - nz) < radius;
+            })();
+      if (hits) best = fountain.topY;
+    }
+    for (const police of this.policeCars) {
+      if (!police.root.visible) continue;
+      const px = police.root.position.x;
+      const pz = police.root.position.z;
+      const { fx, fz } = vehicleForward(police.root.rotation.y);
+      if (
+        circleObbGap(
+          x,
+          z,
+          radius,
+          px,
+          pz,
+          fx,
+          fz,
+          police.definition.length,
+          police.definition.width,
+        ) >= 0
+      ) {
+        continue;
+      }
+      const top =
+        police.root.position.y +
+        vehicleSurfaceHeight(
+          police.definition,
+          vehicleLocalZ(x, z, px, pz, police.root.rotation.y),
+        );
+      if (top <= footY + stepClearance && top > best) best = top;
+    }
+    return best;
+  }
+
+  /** Expulsa suavemente al jugador si un coche de tráfico o policía lo invade lateralmente. */
+  pushCircleOutOfVehicles(
+    x: number,
+    z: number,
+    radius: number,
+    footY: number,
+  ): PushVector2D | null {
+    const stepClearance = 0.26;
+    const trafficPush = this.traffic.pushCircleOut(x, z, radius, footY, stepClearance);
+    let px = trafficPush ? trafficPush.x : 0;
+    let pz = trafficPush ? trafficPush.z : 0;
+    let hit = Boolean(trafficPush);
+    for (const police of this.policeCars) {
+      if (!police.root.visible) continue;
+      const cx = police.root.position.x;
+      const cz = police.root.position.z;
+      const { fx, fz } = vehicleForward(police.root.rotation.y);
+      const push = circleObbPush(
+        x + px,
+        z + pz,
+        radius,
+        cx,
+        cz,
+        fx,
+        fz,
+        police.definition.length,
+        police.definition.width,
+      );
+      if (!push) continue;
+      const top =
+        police.root.position.y +
+        vehicleSurfaceHeight(
+          police.definition,
+          vehicleLocalZ(x + px, z + pz, cx, cz, police.root.rotation.y),
+        );
+      if (top <= footY + stepClearance) continue;
+      px += push.x;
+      pz += push.z;
+      hit = true;
+    }
+    return hit ? { x: px, z: pz } : null;
   }
 
   nearestPoliceDistance(position: THREE.Vector3): number {
@@ -641,7 +998,10 @@ export class World {
     this.skyEnvironment = null;
     this.plantedTrees?.dispose();
     this.plantedTrees = null;
-    for (const fountain of this.fountains) fountain.dispose();
+    for (const fountain of this.fountains) {
+      fountain.root.removeFromParent();
+      fountain.dispose();
+    }
     this.fountains.length = 0;
     this.civicBuildings?.dispose();
     this.civicBuildings = null;
@@ -849,14 +1209,18 @@ export class World {
       this.worldRoot.add(crosswalks);
     }
 
-    const { fountains } = buildRoundabouts(
-      this.worldRoot,
-      roundaboutMaterials(
-        { asphalt: asphaltMaterial, stone: standard(0xdcd7cc) },
-        this.settings.textureQuality,
-      ),
+    const rbMaterials = roundaboutMaterials(
+      { asphalt: asphaltMaterial, stone: standard(0xdcd7cc) },
+      this.settings.textureQuality,
     );
+    const { fountains } = buildRoundabouts(this.worldRoot, rbMaterials);
     this.fountains.push(...fountains);
+    const parkFountains = buildParksAndTownHallPlaza(
+      this.worldRoot,
+      rbMaterials,
+      this.settings.textureQuality,
+    );
+    this.fountains.push(...parkFountains);
 
     addBox(this.worldRoot, [13, 0.06, 40], asphaltMaterial, [0, 0.02, -89]);
     for (let x = -5; x <= 5; x += 2) {
@@ -961,10 +1325,25 @@ export class World {
    * llegan por red y pueden aparecer más tarde.
    */
   private refreshCrowdObstacles(): void {
+    const fountainObstacles: Array<{ x: number; z: number; radius: number }> = [];
+    for (const f of EXTERIOR_FOUNTAIN_COLLIDERS) {
+      if (f.kind === 'circle') {
+        fountainObstacles.push({ x: f.x, z: f.z, radius: f.radius + 0.15 });
+      } else {
+        // Dos/tres discos cubriendo el pilón rectangular para que los peatones lo rodeen.
+        const r = Math.min(f.width, f.depth) * 0.55;
+        fountainObstacles.push(
+          { x: f.x, z: f.z - f.depth * 0.28, radius: r },
+          { x: f.x, z: f.z, radius: r },
+          { x: f.x, z: f.z + f.depth * 0.28, radius: r },
+        );
+      }
+    }
     this.crowd?.setObstacles([
       ...this.lampSpots.map((spot) => ({ x: spot.x, z: spot.z, radius: 0.2 })),
-      ...this.benchSpots.map((spot) => ({ x: spot.x, z: spot.z, radius: 0.6 })),
+      ...this.benchSpots.map((spot) => ({ x: spot.x, z: spot.z, radius: 0.72 })),
       ...this.treeBounds.map((tree) => ({ x: tree.x, z: tree.z, radius: tree.radius })),
+      ...fountainObstacles,
     ]);
   }
 
@@ -984,6 +1363,7 @@ export class World {
           ...this.solidBounds,
           ...this.lampBounds,
           ...this.benchBounds,
+          ...plazaClearanceRects(true),
         ],
         driftContains: (x, z, radius) => this.driftTrack.contains(x, z, radius),
       });
@@ -1020,7 +1400,8 @@ export class World {
      * cada 28): la calle tiene que verse iluminada de forma continua, sin tramos negros entre
      * farola y farola.
      */
-    const lampSpots = planLampSpots([...this.buildingBounds, ...this.solidBounds]);
+    const plazaBlocks = plazaClearanceRects(true);
+    const lampSpots = planLampSpots([...this.buildingBounds, ...this.solidBounds, ...plazaBlocks]);
     this.lampSpots = lampSpots.map((spot) => ({ x: spot.x, z: spot.z }));
     this.lampBounds = lampFootprints(lampSpots);
     this.lampGrid.clear();
@@ -1138,11 +1519,34 @@ export class World {
      * la acera, alejados de edificios, farolas y otras estructuras. El metal de los soportes es el
      * mismo de las farolas, para que todo el metal urbano sea coherente.
      */
-    const benchSpots = planBenchSpots([
-      ...this.buildingBounds,
-      ...this.solidBounds,
-      ...this.lampBounds,
-    ]);
+    const serviceBlocks = Object.values(SERVICE_POINTS).map((sp) => ({
+      x: sp.x,
+      z: sp.z,
+      width: 4.8,
+      depth: 4.8,
+    }));
+    const parkedBlocks = PARKED_VEHICLE_LAYOUT.map((car) => ({
+      x: car.x,
+      z: car.z,
+      width: 5.6,
+      depth: 5.6,
+    }));
+    const benchSpots = planBenchSpots(
+      [
+        ...this.buildingBounds,
+        ...this.solidBounds,
+        ...this.lampBounds,
+        ...plazaBlocks,
+        ...serviceBlocks,
+        ...parkedBlocks,
+      ],
+      [
+        ...this.buildingBounds,
+        ...this.solidBounds,
+        ...plazaClearanceRects(false),
+        ...serviceBlocks,
+      ],
+    );
     this.benchSpots = benchSpots;
     this.benchBounds.push(...benchFootprints(benchSpots));
     const benchMaterials: BenchMaterials = {
@@ -1504,7 +1908,12 @@ export class World {
     }
   }
 
-  private updatePolice(delta: number, playerPosition: THREE.Vector3, heat: number): void {
+  private updatePolice(
+    delta: number,
+    playerPosition: THREE.Vector3,
+    heat: number,
+    obstacles?: readonly TrafficObstacle[],
+  ): void {
     this.policeCars.forEach((police, index) => {
       const visible = heat > 0 && (index === 0 || this.isNight || heat >= 3);
       police.root.visible = visible;
@@ -1519,11 +1928,47 @@ export class World {
       const distance = Math.hypot(dx, dz);
       let speed = 0;
       if (distance > 4) {
-        speed = 3.4 + heat * 0.75 + (this.isNight ? 1.2 : 0);
-        const step = Math.min(distance, speed * delta);
-        police.root.position.x += (dx / distance) * step;
-        police.root.position.z += (dz / distance) * step;
-        police.root.rotation.y = Math.atan2(-dx, -dz);
+        const desiredSpeed = 3.4 + heat * 0.75 + (this.isNight ? 1.2 : 0);
+        const step = Math.min(distance, desiredSpeed * delta);
+        const nextYaw = Math.atan2(-dx, -dz);
+        const len = police.definition.length;
+        const wid = police.definition.width;
+        const canPlace = (nx: number, nz: number, yaw: number): boolean => {
+          if (!this.canVehicleMoveTo(nx, nz, yaw, len, wid)) return false;
+          if (this.vehicleObbCollision(nx, nz, yaw, len, wid, index)) return false;
+          if (obstacles) {
+            const { fx, fz } = vehicleForward(yaw);
+            for (const obs of obstacles) {
+              if (obs.yaw === undefined || obs.length === undefined || obs.width === undefined) {
+                continue;
+              }
+              const { fx: ofx, fz: ofz } = vehicleForward(obs.yaw);
+              if (
+                obbGap(nx, nz, fx, fz, len, wid, obs.x, obs.z, ofx, ofz, obs.length, obs.width) < 0
+              ) {
+                return false;
+              }
+            }
+          }
+          return true;
+        };
+        const curX = police.root.position.x;
+        const curZ = police.root.position.z;
+        const curYaw = police.root.rotation.y;
+        const mx = (dx / distance) * step;
+        const mz = (dz / distance) * step;
+        if (canPlace(curX + mx, curZ + mz, nextYaw)) {
+          police.root.position.x = curX + mx;
+          police.root.position.z = curZ + mz;
+          police.root.rotation.y = nextYaw;
+          speed = desiredSpeed;
+        } else if (canPlace(curX + mx, curZ, curYaw)) {
+          police.root.position.x = curX + mx;
+          speed = desiredSpeed * Math.abs(mx / step);
+        } else if (canPlace(curX, curZ + mz, curYaw)) {
+          police.root.position.z = curZ + mz;
+          speed = desiredSpeed * Math.abs(mz / step);
+        }
       }
       police.root.position.y = this.groundHeightAt(police.root.position.x, police.root.position.z);
       this.exhaust.emitVehicle(

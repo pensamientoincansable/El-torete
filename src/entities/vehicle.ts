@@ -216,7 +216,7 @@ export class VehicleEntity {
     throttle: number,
     steering: number,
     handbrake: boolean,
-    canMoveTo: (x: number, z: number) => boolean,
+    canMoveTo: (x: number, z: number, yaw?: number) => boolean,
   ): { speed: number; collided: boolean } {
     this.elapsed += delta;
     const steerTarget = THREE.MathUtils.clamp(steering, -1, 1);
@@ -252,37 +252,70 @@ export class VehicleEntity {
     const speedRatio = Math.min(1, Math.abs(this.speed) / maximum);
     const steeringLock = THREE.MathUtils.lerp(0.64, 0.19, speedRatio);
     const steerAngle = this.steering * steeringLock * (handbrake ? 1.12 : 1);
+    const prevYaw = this.root.rotation.y;
+    let targetYaw = prevYaw;
     if (Math.abs(this.speed) > 0.12) {
       const wheelBase =
         this.definition.length * (this.definition.bodyStyle === 'motorcycle' ? 0.69 : 0.61);
-      this.root.rotation.y -=
-        (this.speed / wheelBase) * Math.tan(steerAngle) * (handbrake ? 1.12 : 1) * delta;
+      targetYaw -= (this.speed / wheelBase) * Math.tan(steerAngle) * (handbrake ? 1.12 : 1) * delta;
     }
 
     const drift = this.definition.drift;
     if (!drift) {
-      this.travelYaw = this.root.rotation.y;
+      this.travelYaw = targetYaw;
     } else {
       // El sentido de marcha sigue al morro con retardo: a más agarre, menos deslizamiento.
       const grip = handbrake ? drift.grip * 0.35 : drift.grip;
-      const lag = wrapAngle(this.root.rotation.y - this.travelYaw);
+      const lag = wrapAngle(targetYaw - this.travelYaw);
       this.travelYaw = wrapAngle(this.travelYaw + lag * Math.min(1, grip * delta));
     }
     const forwardX = -Math.sin(this.travelYaw);
     const forwardZ = -Math.cos(this.travelYaw);
     const beforeX = this.root.position.x;
     const beforeZ = this.root.position.z;
-    const nextX = this.root.position.x + forwardX * this.speed * delta;
-    const nextZ = this.root.position.z + forwardZ * this.speed * delta;
-    const canX = canMoveTo(nextX, this.root.position.z);
-    const canZ = canMoveTo(canX ? nextX : this.root.position.x, nextZ);
+    const totalDx = forwardX * this.speed * delta;
+    const totalDz = forwardZ * this.speed * delta;
+    const totalDist = Math.hypot(totalDx, totalDz);
+    // Subpasos cortos para evitar atravesar vehículos estrechos (p. ej. la Vespa) o bancos a alta velocidad.
+    const substeps = Math.max(1, Math.min(10, Math.ceil(totalDist / 0.38)));
     const impactSpeed = Math.abs(this.speed);
     let collided = false;
-    if (canX) this.root.position.x = nextX;
-    else if (impactSpeed > 3.5) collided = true;
-    if (canZ) this.root.position.z = nextZ;
-    else if (impactSpeed > 3.5) collided = true;
-    if (!canX || !canZ) this.speed *= -0.16;
+    let blocked = false;
+
+    for (let s = 1; s <= substeps; s += 1) {
+      const stepYaw = prevYaw + ((targetYaw - prevYaw) * s) / substeps;
+      const curX = this.root.position.x;
+      const curZ = this.root.position.z;
+      const curYaw = this.root.rotation.y;
+      const stepX = curX + totalDx / substeps;
+      const stepZ = curZ + totalDz / substeps;
+
+      if (canMoveTo(stepX, stepZ, stepYaw)) {
+        this.root.position.x = stepX;
+        this.root.position.z = stepZ;
+        this.root.rotation.y = stepYaw;
+        continue;
+      }
+
+      // Intentar deslizar por un eje manteniendo el giro o, si el giro invade un obstáculo, con el yaw previo.
+      const tryYaw = canMoveTo(curX, curZ, stepYaw) ? stepYaw : curYaw;
+      const canX = Math.abs(totalDx) > 1e-6 && canMoveTo(stepX, curZ, tryYaw);
+      const afterX = canX ? stepX : curX;
+      const canZ = Math.abs(totalDz) > 1e-6 && canMoveTo(afterX, stepZ, tryYaw);
+      if (canX) this.root.position.x = stepX;
+      if (canZ) this.root.position.z = stepZ;
+      this.root.rotation.y = tryYaw;
+
+      if (!canX || !canZ) {
+        blocked = true;
+        if (impactSpeed > 3.5) collided = true;
+        if (!canX && !canZ) break;
+      }
+    }
+    if (blocked) {
+      this.speed *= -0.16;
+      if (!drift) this.travelYaw = this.root.rotation.y;
+    }
 
     const metres = Math.hypot(this.root.position.x - beforeX, this.root.position.z - beforeZ);
     this.fuel = Math.max(0, this.fuel - ((metres / 1000) * this.consumption) / 100);

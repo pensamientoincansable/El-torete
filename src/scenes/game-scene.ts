@@ -21,7 +21,13 @@ import { characterSlotRange, normalizeCharacter, saveManager, toLocalSlot } from
 import { CHAPTERS, WORLD_MARKERS, type WorldMarkerDefinition } from '../data/missions';
 import { TIME_SCALE_DEFAULT, TIME_SCALE_MAX, TIME_SCALE_MIN } from './world';
 import { MARKET_ITEMS } from '../data/items';
-import { VEHICLES, findVehicleDefinition, vehicleValue } from '../data/vehicles';
+import { obbGap, vehicleForward, vehicleLocalZ } from '../core/collision-2d';
+import {
+  VEHICLES,
+  findVehicleDefinition,
+  vehicleSurfaceHeight,
+  vehicleValue,
+} from '../data/vehicles';
 import { PARKED_VEHICLE_LAYOUT } from './parking-lots';
 import type { TrafficObstacle, TrafficVehicleInfo } from '../entities/historic-traffic';
 import { makeCrateTexture } from '../core/procedural-textures';
@@ -129,6 +135,7 @@ export class GameScene {
   private activeVehicle: VehicleEntity | null = null;
   private selectedVehicle: VehicleEntity | null = null;
   private selectedTraffic: TrafficVehicleInfo | null = null;
+  private ridingTraffic: { id: number; x: number; z: number } | null = null;
   private trafficStealSeq = 1;
   private readonly trafficObstacles: TrafficObstacle[] = [];
   private hotwireAttempts = 1;
@@ -745,6 +752,7 @@ export class GameScene {
     if (this.input.consume('jump') && !this.activeVehicle) this.player.jump();
 
     if (this.activeVehicle) {
+      this.ridingTraffic = null;
       if (this.crateHeld) {
         this.crateHeld = false;
         const dropX = this.activeVehicle.position.x + 2;
@@ -755,18 +763,25 @@ export class GameScene {
       const stickThrottle = shapeAxis(-movement.z, 0.1, 1.05);
       const throttle = THREE.MathUtils.clamp(stickThrottle + pedals.throttle - pedals.brake, -1, 1);
       const steering = shapeAxis(movement.x, 0.065, 1.28);
-      const result = this.activeVehicle.drive(
+      const car = this.activeVehicle;
+      const carLen = car.definition.length;
+      const carWid = car.definition.width;
+      const result = car.drive(
         delta,
         throttle,
         steering,
         this.input.isDown('jump'),
-        (x, z) => {
-          const radius = Math.max(1, (this.activeVehicle?.definition.width ?? 2) * 0.55);
-          return (
-            this.world.canMoveTo(x, z, radius) &&
-            !this.world.vehicleCollision(x, z, radius * 0.64) &&
-            !this.parkedVehicleCollision(x, z, radius * 0.64, this.activeVehicle)
-          );
+        (x, z, yaw = car.yaw) => {
+          const radius = Math.max(1, carWid * 0.55);
+          const worldFree = this.world.canVehicleMoveTo
+            ? this.world.canVehicleMoveTo(x, z, yaw, carLen, carWid)
+            : this.world.canMoveTo(x, z, radius);
+          if (!worldFree) return false;
+          const trafficHit = this.world.vehicleObbCollision
+            ? this.world.vehicleObbCollision(x, z, yaw, carLen, carWid)
+            : this.world.vehicleCollision(x, z, radius * 0.64);
+          if (trafficHit) return false;
+          return !this.parkedVehicleObbCollision(x, z, yaw, carLen, carWid, car);
         },
       );
       this.activeVehicle.setGroundHeight(
@@ -804,26 +819,38 @@ export class GameScene {
         yaw: this.activeVehicle.yaw,
       };
     } else {
+      // Si el jugador viaja subido al capó o techo de un coche de tráfico, lo acompañamos.
+      if (this.ridingTraffic) {
+        const pos = this.world.traffic?.positionOf?.(this.ridingTraffic.id);
+        if (pos) {
+          const carryX = this.player.position.x + (pos.x - this.ridingTraffic.x);
+          const carryZ = this.player.position.z + (pos.z - this.ridingTraffic.z);
+          if (this.world.canMoveTo(carryX, carryZ, 0.36, this.player.position.y)) {
+            this.player.position.x = carryX;
+            this.player.position.z = carryZ;
+          }
+          this.ridingTraffic.x = pos.x;
+          this.ridingTraffic.z = pos.z;
+        } else {
+          this.ridingTraffic = null;
+        }
+      }
+      const footY = this.player.position.y;
       this.player.move(
         delta,
         movement,
         this.cameraYaw,
         this.input.isDown('run'),
         (x, z) =>
-          (this.world.canMoveTo(x, z, 0.38) &&
-            !this.parkedVehicleCollision(x, z, 0.38, null) &&
-            // Los peatones bloquean el paso mientras se les pueda esquivar: el jugador no los
-            // atraviesa. Solo si ya está encima de uno (empujado por un coche, o porque el peatón
-            // se ha metido debajo) se le deja moverse, para no quedarse atrapado.
-            !this.world.crowd.collides(x, z, 0.38)) ||
-          this.world.crowd.underfoot(0.38),
+          this.world.canMoveTo(x, z, 0.36, footY) &&
+          !this.parkedVehicleCollision(x, z, 0.36, null, footY) &&
+          !this.world.vehicleCollision(x, z, 0.36, footY) &&
+          // Los peatones bloquean salvo cuando el jugador ya está encima de uno (`underfoot`),
+          // sin saltar nunca las colisiones de edificios, bancos, fuentes ni vehículos.
+          (!this.world.crowd.collides(x, z, 0.36) || this.world.crowd.underfoot(0.36)),
         this.input.isDown('crouch'),
       );
-      this.player.setGroundHeight(
-        this.groundY(this.player.position.x, this.player.position.z),
-        false,
-        delta,
-      );
+      this.updatePlayerSupport(delta);
       this.player.update(delta);
       this.controlledMotion = Math.min(1, Math.hypot(movement.x, movement.z));
     }
@@ -840,6 +867,30 @@ export class GameScene {
         this.hud.showToast(this.i18n.t('toast.heat', { stars: this.save.heat }));
       },
     });
+    if (!this.activeVehicle && this.world.pushCircleOutOfVehicles) {
+      const push = this.world.pushCircleOutOfVehicles(
+        this.player.position.x,
+        this.player.position.z,
+        0.36,
+        this.player.position.y,
+      );
+      if (push) {
+        const nextX = this.player.position.x + push.x;
+        const nextZ = this.player.position.z + push.z;
+        if (this.world.canMoveTo(nextX, nextZ, 0.32, this.player.position.y)) {
+          this.player.position.x = nextX;
+          this.player.position.z = nextZ;
+        } else if (
+          this.world.canMoveTo(nextX, this.player.position.z, 0.32, this.player.position.y)
+        ) {
+          this.player.position.x = nextX;
+        } else if (
+          this.world.canMoveTo(this.player.position.x, nextZ, 0.32, this.player.position.y)
+        ) {
+          this.player.position.z = nextZ;
+        }
+      }
+    }
     const heatDropped = this.police.update(this.save, playerPosition, delta, this.world.isNight);
     if (heatDropped) this.hud.showToast(this.i18n.t('toast.heatGone'));
     if (this.activeVehicle) this.syncGarageCondition();
@@ -1228,6 +1279,10 @@ export class GameScene {
     }
     if (marker.id === 'courier' || marker.id === 'neighbor') {
       this.interactSideJob(marker.id);
+      return;
+    }
+    if (marker.id === 'townhall') {
+      this.hud.showToast(this.i18n.t('townhall.info'), 3600);
       return;
     }
     if (marker.id === 'market') {
@@ -2056,13 +2111,79 @@ export class GameScene {
     return this.world.groundHeightAt?.(x, z) ?? 0;
   }
 
+  /** Actualiza la altura de soporte bajo los pies (suelo, bancos, fuentes, coches aparcados y tráfico). */
+  private updatePlayerSupport(delta: number): void {
+    const px = this.player.position.x;
+    const pz = this.player.position.z;
+    const footY = this.player.position.y;
+    const stepClearance = 0.26;
+    let supportY = this.groundY(px, pz);
+    const worldSupport = this.world.supportHeightAt?.(px, pz, 0.3, footY) ?? -Infinity;
+    if (worldSupport > supportY) supportY = worldSupport;
+
+    for (const vehicle of this.vehicles) {
+      if (!vehicle.root.visible) continue;
+      const dx = px - vehicle.position.x;
+      const dz = pz - vehicle.position.z;
+      const cos = Math.cos(vehicle.yaw);
+      const sin = Math.sin(vehicle.yaw);
+      const localX = cos * dx - sin * dz;
+      const localZ = sin * dx + cos * dz;
+      const nearestX = Math.max(
+        -vehicle.definition.width / 2,
+        Math.min(localX, vehicle.definition.width / 2),
+      );
+      const nearestZ = Math.max(
+        -vehicle.definition.length / 2,
+        Math.min(localZ, vehicle.definition.length / 2),
+      );
+      if (Math.hypot(localX - nearestX, localZ - nearestZ) >= 0.3) continue;
+      const topY =
+        vehicle.position.y +
+        vehicleSurfaceHeight(
+          vehicle.definition,
+          vehicleLocalZ(px, pz, vehicle.position.x, vehicle.position.z, vehicle.yaw),
+        );
+      if (topY <= footY + stepClearance && topY > supportY) supportY = topY;
+    }
+
+    const trafficSupport =
+      this.world.traffic?.supportAt?.(px, pz, 0.3, footY, stepClearance) ?? null;
+    if (trafficSupport && trafficSupport.y > supportY) {
+      supportY = trafficSupport.y;
+      this.ridingTraffic =
+        footY <= trafficSupport.y + 0.14
+          ? { id: trafficSupport.id, x: trafficSupport.x, z: trafficSupport.z }
+          : null;
+    } else {
+      this.ridingTraffic = null;
+    }
+
+    this.player.setGroundHeight(supportY, false, delta);
+  }
+
   private collectTrafficObstacles(playerPosition: THREE.Vector3): void {
     this.trafficObstacles.length = 0;
-    this.trafficObstacles.push({
-      x: playerPosition.x,
-      z: playerPosition.z,
-      radius: this.activeVehicle ? Math.max(1.1, this.activeVehicle.definition.width * 0.55) : 0.75,
-    });
+    if (this.activeVehicle) {
+      this.trafficObstacles.push({
+        x: playerPosition.x,
+        z: playerPosition.z,
+        radius: Math.max(1.1, this.activeVehicle.definition.width * 0.55),
+        yaw: this.activeVehicle.yaw,
+        length: this.activeVehicle.definition.length,
+        width: this.activeVehicle.definition.width,
+      });
+    } else {
+      // Si el jugador está subido a un vehículo, no debe frenar al tráfico como si estuviera en el asfalto.
+      const baseY = this.groundY(playerPosition.x, playerPosition.z);
+      if (this.player.position.y <= baseY + 0.55) {
+        this.trafficObstacles.push({
+          x: playerPosition.x,
+          z: playerPosition.z,
+          radius: 0.72,
+        });
+      }
+    }
     const maxDistSq = 65 * 65;
     for (const vehicle of this.vehicles) {
       if (vehicle === this.activeVehicle || !vehicle.root.visible) continue;
@@ -2073,6 +2194,9 @@ export class GameScene {
         x: vehicle.position.x,
         z: vehicle.position.z,
         radius: Math.max(1.0, vehicle.definition.width * 0.52),
+        yaw: vehicle.yaw,
+        length: vehicle.definition.length,
+        width: vehicle.definition.width,
       });
     }
   }
@@ -2153,7 +2277,9 @@ export class GameScene {
     z: number,
     radius: number,
     exclude: VehicleEntity | null,
+    footY = -Infinity,
   ): boolean {
+    const stepClearance = 0.26;
     return this.vehicles.some((vehicle) => {
       if (vehicle === exclude || !vehicle.root.visible) return false;
       const dx = x - vehicle.position.x;
@@ -2170,7 +2296,53 @@ export class GameScene {
         -vehicle.definition.length / 2,
         Math.min(localZ, vehicle.definition.length / 2),
       );
-      return Math.hypot(localX - nearestX, localZ - nearestZ) < radius;
+      if (Math.hypot(localX - nearestX, localZ - nearestZ) >= radius) return false;
+      if (footY > -Infinity) {
+        const topY =
+          vehicle.position.y +
+          vehicleSurfaceHeight(
+            vehicle.definition,
+            vehicleLocalZ(x, z, vehicle.position.x, vehicle.position.z, vehicle.yaw),
+          );
+        if (topY <= footY + stepClearance) return false;
+      }
+      return true;
+    });
+  }
+
+  /** Comprobación OBB exacta (SAT 2D) contra los vehículos aparcados visibles. */
+  private parkedVehicleObbCollision(
+    x: number,
+    z: number,
+    yaw: number,
+    length: number,
+    width: number,
+    exclude: VehicleEntity | null,
+  ): boolean {
+    const { fx, fz } = vehicleForward(yaw);
+    return this.vehicles.some((vehicle) => {
+      if (vehicle === exclude || !vehicle.root.visible) return false;
+      const reach = (length + vehicle.definition.length) * 0.6 + 1.0;
+      if ((vehicle.position.x - x) ** 2 + (vehicle.position.z - z) ** 2 > reach * reach) {
+        return false;
+      }
+      const { fx: vfx, fz: vfz } = vehicleForward(vehicle.yaw);
+      return (
+        obbGap(
+          x,
+          z,
+          fx,
+          fz,
+          length,
+          width,
+          vehicle.position.x,
+          vehicle.position.z,
+          vfx,
+          vfz,
+          vehicle.definition.length,
+          vehicle.definition.width,
+        ) < 0
+      );
     });
   }
 

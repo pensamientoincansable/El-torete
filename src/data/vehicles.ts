@@ -322,3 +322,35 @@ export function vehicleValue(
     vehicle.baseValue * vehicle.rarity * conditionFactor * heatFactor * demandFactor,
   );
 }
+
+/**
+ * Altura aproximada de la carrocería sobre el suelo (en metros) en la coordenada longitudinal
+ * local `localZ` (`-length/2` = morro, `+length/2` = trasera). Permite que el jugador choque
+ * lateralmente contra cualquier vehículo y pueda saltar primero al capó/maletero y luego al techo.
+ */
+export function vehicleSurfaceHeight(vehicle: VehicleDefinition, localZ = 0): number {
+  if (vehicle.bodyStyle === 'motorcycle') return 0.92;
+  const id = baseVehicleId(vehicle.id);
+  if (id === 'tormenta-xr') return Math.abs(localZ) < 0.7 ? 1.06 : 0.92;
+  if (id === 'fenix-2000') return Math.abs(localZ) < 0.85 ? 1.12 : 0.94;
+  if (id === 'personal-car') {
+    if (localZ < -0.75) return 0.92;
+    if (localZ > 1.25) return 0.96;
+    return 1.34;
+  }
+  if (id === 'madrid-1500') {
+    if (localZ < -0.85) return 0.98;
+    if (localZ > 1.35) return 1.02;
+    return 1.52;
+  }
+  if (id === 'rayo-gt') {
+    if (localZ < -0.6) return 0.92;
+    if (localZ > 1.3) return 0.98;
+    return 1.36;
+  }
+  const roof = vehicle.driver?.roofY ?? (vehicle.driverOpen ? 1.06 : 1.38);
+  const deck = Math.min(0.98, roof * 0.72);
+  const half = vehicle.length * 0.5;
+  if (localZ < -half * 0.35 || localZ > half * 0.55) return deck;
+  return roof;
+}

@@ -174,6 +174,8 @@
   "npc.scrapyard": "Desguace de Julián",
   "npc.contact": "Taller del este",
   "npc.exit": "Carretera del sur",
+  "npc.townhall": "Ayuntamiento (Casa de la Villa)",
+  "townhall.info": "Plaza de la Villa, sede del Ayuntamiento de Madrid. La fuente rectangular preside la explanada.",
   "npc.stranger": "Vecino del barrio",
   "npc.mechanicReply": "Eso es. Mira al frente, cuida de los tuyos y no te fíes de un coche demasiado limpio.",
   "npc.contactReply": "El sobre demuestra quién cantó. No hay tiempo para ajustar cuentas; la pasma ya viene.",
