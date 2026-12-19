@@ -777,7 +777,6 @@ export class CrowdSystem {
       0x385d63, 0xc57955, 0x84734f, 0x665178, 0x49654b, 0x9b4543, 0x49718d, 0xd0ad52,
     ];
     const trousers = [0x393842, 0x4d4a46, 0x414c52, 0x665c50];
-    const headTones = [0xffffff, 0xffd9b3, 0xe8c39e, 0xffffff];
     if (this.agents.length === 0) {
       // Reparto por la red: cada agente empieza en un tramo distinto de acera, a mitad de camino,
       // y su ruta se calculará en el primer `update`.
@@ -847,13 +846,12 @@ export class CrowdSystem {
     const legLeft = this.pieces.get('legLeft');
     const legRight = this.pieces.get('legRight');
     if (!head || !torso || !armLeft || !armRight || !legLeft || !legRight) return;
-    this.agents.forEach((agent, index) => {
-      head.setColorAt(index, this.tint.setHex(headTones[index % headTones.length]));
-      torso.setColorAt(index, this.tint.setHex(agent.clothing));
-      armLeft.setColorAt(index, this.tint.setHex(agent.clothing));
-      armRight.setColorAt(index, this.tint.setHex(agent.clothing));
-      legLeft.setColorAt(index, this.tint.setHex(agent.trousers));
-      legRight.setColorAt(index, this.tint.setHex(agent.trousers));
+    this.agents.forEach((_agent, index) => {
+      // El aventurero ya lleva piel y ropa en su atlas. Teñir cada pieza como se hacía con el niño
+      // rizado multiplicaba la textura hasta dejarla casi negra y acentuaba visualmente las juntas.
+      for (const piece of [head, torso, armLeft, armRight, legLeft, legRight]) {
+        piece.setColorAt(index, this.tint.setHex(0xffffff));
+      }
     });
     for (const mesh of this.meshes()) {
       if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
@@ -892,7 +890,9 @@ export class CrowdSystem {
       // El modelo mira a +z; para que mire hacia donde camina, se gira el rumbo a un ángulo.
       const yaw = Math.atan2(agent.headingX, agent.headingZ);
       this.rotation.setFromAxisAngle(this.axisY, yaw);
-      const swing = Math.sin(agent.phase) * 0.42;
+      // Un arco moderado mantiene un paso legible sin abrir las seis piezas rígidas en las juntas.
+      // El valor anterior (0,42 rad) exageraba la zancada y daba la impresión de cuerpo fragmentado.
+      const swing = Math.sin(agent.phase) * 0.18;
       const squash = agent.squashFactor;
       const scaleY = 1 - 0.88 * squash;
       const scaleXZ = 1 + 0.52 * squash;

@@ -128,6 +128,24 @@ export async function buildCrowdMeshes() {
     for (let i = 0; i < vCount; i += 1) posedPos[i * 3 + 1] -= minY;
     const height = maxY - minY;
 
+    // Las articulaciones deben proceder del rig, no de un promedio de vértices en el borde de cada
+    // recorte. Ese promedio variaba entre piezas y las separaba al bracear. Los huesos Mixamo dan
+    // exactamente el mismo punto de unión a ambos lados de hombros, caderas y cuello.
+    const pivotBones = {
+      armLeft: 'LeftArm',
+      armRight: 'RightArm',
+      legLeft: 'LeftUpLeg',
+      legRight: 'RightUpLeg',
+    };
+    const rigPivots = {};
+    for (const [piece, boneName] of Object.entries(pivotBones)) {
+      const bone = charGltf.scene.getObjectByName(boneName);
+      if (!bone) throw new Error(`Falta el hueso ${boneName} para el pivote de ${piece}`);
+      const point = bone.getWorldPosition(new THREE.Vector3()).multiplyScalar(heightScale);
+      point.y -= minY;
+      rigPivots[piece] = [point.x, point.y, point.z].map((value) => Number(value.toFixed(4)));
+    }
+
     // Islas de UV (componentes conexas sobre índices originales) para no interpolar por bordes negros.
     const parent = new Int32Array(vCount);
     for (let i = 0; i < vCount; i += 1) parent[i] = i;
@@ -388,7 +406,9 @@ export async function buildCrowdMeshes() {
       pieceStats[name] = {
         triangles: lIdx.length / 3,
         vertices: nVerts,
-        pivot: [px / cnt, py / cnt, pz / cnt].map((value) => Number(value.toFixed(4))),
+        pivot:
+          rigPivots[name] ??
+          [px / cnt, py / cnt, pz / cnt].map((value) => Number(value.toFixed(4))),
       };
       totalVerts += nVerts;
       totalTris += lIdx.length / 3;
