@@ -2022,3 +2022,98 @@ assert.equal(hijackSale.vehicleId, 'madrid-1500#t1');
     `Turn 8 OK: carril derecho (${checkedStraight} rectas, ${checkedRoundabout} rotondas), OBB vehículos, ${benches.length} bancos (${benches.filter((b) => b.zone === 'park').length} parque / ${benches.filter((b) => b.zone === 'sidewalk').length} acera), ${circularFountains} fuentes circulares + ${rectangularFountains} rectangular.`,
   );
 }
+
+// ============================================================================
+// Turn 9: faldones bajo aceras/bordillos/calzada y pantalla arcade Madrid 1985
+// ============================================================================
+{
+  const skirtsByName = new Map();
+  for (const child of historicSurfaces.children) {
+    if (child.name) skirtsByName.set(child.name, child);
+  }
+  const sidewalkSkirt = skirtsByName.get('sidewalk-skirt');
+  const curbSkirt = skirtsByName.get('curb-skirt');
+  const asphaltSkirt = skirtsByName.get('asphalt-skirt');
+  assert.ok(sidewalkSkirt && curbSkirt && asphaltSkirt, 'faltan los 3 faldones perimetrales');
+  for (const skirt of [sidewalkSkirt, curbSkirt, asphaltSkirt]) {
+    assert.equal(skirt.userData.streetSurface, true, `${skirt.name} debe marcar streetSurface`);
+    assert.ok(skirt.geometry.index, `${skirt.name} debe estar indexado`);
+  }
+  const swBox = new THREE.Box3().setFromObject(sidewalkSkirt);
+  assert.ok(swBox.max.y >= 0.089, 'el faldón de acera debe llegar hasta la cota de la acera');
+  assert.ok(swBox.min.y <= -0.11, 'el faldón de acera debe enterrarse bajo GROUND_Y (-0.08)');
+  const asBox = new THREE.Box3().setFromObject(asphaltSkirt);
+  assert.ok(asBox.min.y <= -0.11, 'el faldón de asfalto debe enterrarse bajo GROUND_Y (-0.08)');
+
+  // Raycast horizontal `FrontSide` desde el interior de un parque rodeado de calles a cota y = 0.01:
+  // confirma que la cara visible del faldón mira hacia el jugador en el parque (no invertida).
+  const ray = new THREE.Raycaster();
+  const parkHits = [];
+  for (const park of PARK_PLAZAS) {
+    for (const [dx, dz] of [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+    ]) {
+      ray.set(new THREE.Vector3(park.x, 0.01, park.z), new THREE.Vector3(dx, 0, dz));
+      const hits = ray.intersectObject(sidewalkSkirt, false);
+      if (hits.length > 0 && hits[0].distance < 60) parkHits.push(hits[0]);
+    }
+  }
+  assert.ok(
+    parkHits.length >= PARK_PLAZAS.length * 2,
+    `el faldón de acera debe tapar de frente desde los parques (impactos: ${parkHits.length})`,
+  );
+
+  // Encuadre de la máquina recreativa en PC, móvil vertical y móvil apaisado.
+  const menuBuild = await build({
+    entryPoints: ['src/scenes/menu-scene.ts'],
+    bundle: true,
+    write: false,
+    format: 'esm',
+    platform: 'browser',
+    loader: { '.jpg': 'dataurl', '.png': 'dataurl', '.webp': 'dataurl', '.css': 'empty' },
+  });
+  const menuMod = await import(
+    `data:text/javascript;base64,${Buffer.from(menuBuild.outputFiles[0].text).toString('base64')}`
+  );
+  const focus = { top: 128, width: 440, height: 448 };
+  const screen = { top: 148, width: 364, height: 264 };
+  for (const [label, vw, vh] of [
+    ['PC', 1366, 768],
+    ['mobile-portrait', 390, 664],
+    ['mobile-landscape', 844, 320],
+  ]) {
+    const attract = menuMod.computeArcadeCamera('attract', vw, vh, 440, 820, focus, screen);
+    const menu = menuMod.computeArcadeCamera('menu', vw, vh, 440, 820, focus, screen);
+    const launch = menuMod.computeArcadeCamera('launching', vw, vh, 440, 820, focus, screen);
+    assert.ok(
+      440 * attract.scale <= vw && 820 * attract.scale <= vh,
+      `${label}: la máquina entera debe caber en attract`,
+    );
+    assert.ok(menu.scale > attract.scale, `${label}: menu debe acercar más que attract`);
+    assert.ok(
+      focus.width * menu.scale <= vw && focus.height * menu.scale <= vh,
+      `${label}: pantalla + joysticks deben caber en menu`,
+    );
+    assert.ok(
+      screen.width * launch.scale >= vw && screen.height * launch.scale >= vh,
+      `${label}: launching debe cubrir todo el viewport con la pantalla`,
+    );
+  }
+  const arcadeCss = readFileSync('src/ui/arcade-menu.css', 'utf8');
+  assert.match(
+    arcadeCss,
+    /\[data-arcade-stage='launching'\]\s*\.arcade-crt-fx\s*\{[^}]*opacity:\s*0/,
+    'el efecto retro CRT debe desvanecerse a opacity: 0 al lanzar la partida',
+  );
+  for (const loc of ['es', 'en', 'fr', 'pt']) {
+    const dict = JSON.parse(readFileSync(`src/data/translations/${loc}.json`, 'utf8'));
+    assert.equal(dict['arcade.marqueeTitle'], 'MADRID 1985', `marquesina en ${loc}.json`);
+    assert.ok(dict['arcade.tapToPlay'], `falta arcade.tapToPlay en ${loc}.json`);
+  }
+  console.log(
+    `Turn 9 OK: 3 faldones de calle (${parkHits.length} impactos frontales desde parques), cámara arcade y efecto CRT verificados.`,
+  );
+}

@@ -223,6 +223,35 @@ try {
     assert.ok(lf.z > 0.2 && rf.z > 0.2, `${label}: pies hacia atrás en sit`);
     assert.ok(Math.abs(lh.x + rh.x) < 0.02, `${label}: manos asimétricas en sit`);
     assert.ok(Math.abs(lf.x + rf.x) < 0.02, `${label}: pies asimétricos en sit`);
+
+    // En `crouch`, las caderas descienden y ambas rodillas se doblan hacia adelante (+Z)
+    // con las suelas y punteras apoyadas en el suelo sin deformarse ni flotar.
+    instance.play('crouch', 0);
+    instance.update(0.1);
+    instance.root.updateMatrixWorld(true);
+    const wp = (name) => instance.root.getObjectByName(name).getWorldPosition(new THREE.Vector3());
+    const hips = wp('Hips');
+    const lk = wp('LeftLeg');
+    const rk = wp('RightLeg');
+    const clf = wp('LeftFoot');
+    const crf = wp('RightFoot');
+    const clt = wp('LeftToeBase');
+    const crt = wp('RightToeBase');
+    assert.ok(
+      lk.z > hips.z + 0.18 && rk.z > hips.z + 0.18,
+      `${label}: rodillas deben doblarse hacia adelante en crouch (L=${lk.z.toFixed(3)}, R=${rk.z.toFixed(3)}, H=${hips.z.toFixed(3)})`,
+    );
+    assert.ok(
+      lk.z > clf.z + 0.18 && rk.z > crf.z + 0.18,
+      `${label}: rodillas deben quedar delante de los tobillos en crouch`,
+    );
+    assert.ok(Math.abs(lk.z - rk.z) < 0.04, `${label}: rodillas asimétricas en crouch`);
+    assert.ok(lk.x > 0 && rk.x < 0, `${label}: piernas cruzadas en crouch`);
+    assert.ok(
+      clt.y > -0.02 && clt.y < 0.08 && crt.y > -0.02 && crt.y < 0.08,
+      `${label}: punteras deben apoyar en el suelo en crouch (L=${clt.y.toFixed(3)}, R=${crt.y.toFixed(3)})`,
+    );
+
     assert.ok(instance.actions.talk, `${label}: falta el clip talk para su rol de PNJ`);
     instance.play('talk', 0);
     instance.update(0.2);

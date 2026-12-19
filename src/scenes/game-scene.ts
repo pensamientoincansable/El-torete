@@ -48,6 +48,10 @@ export interface GameSceneCallbacks {
   onSlots: (save: GameSave) => void;
   onLoadSave: (save: GameSave) => void;
   onMenu: (save: GameSave) => void;
+  /** Cuando la máquina arcade ya muestra su propia transición de carga al ampliarse. */
+  externalLoading?: boolean;
+  /** Se invoca una vez cuando terminan de cargar mundo, personaje y vehículos (o tras el timeout). */
+  onReady?: () => void;
 }
 
 function shapeAxis(value: number, deadZone: number, exponent: number): number {
@@ -158,6 +162,10 @@ export class GameScene {
   private introTimer = 0;
   /** Pantalla de carga que cubre el lienzo mientras cargan texturas y modelos. */
   private loadingScreen: HTMLElement | null = null;
+  /** `true` mientras la carga inicial está en curso (incluye transición externa del menú arcade). */
+  private loadingActive = false;
+  /** Evita notificar `callbacks.onReady` más de una vez. */
+  private readyNotified = false;
   /** Temporizador de seguridad: la pantalla de carga nunca se queda atrapada si una carga no resuelve. */
   private loadingTimeout = 0;
   private disposed = false;
@@ -450,7 +458,7 @@ export class GameScene {
    */
   private showIntroWhenReady(): void {
     if (this.disposed) return;
-    if (this.loadingScreen) {
+    if (this.loadingActive) {
       // Todavía cargando: se retrasa hasta que `finishLoading` lo llame de nuevo.
       return;
     }
@@ -460,12 +468,16 @@ export class GameScene {
   }
 
   /**
-   * Muestra la pantalla de carga sobre el lienzo. Se ve desde que se crea la escena del juego hasta
-   * que terminan de cargar las texturas y los modelos, así el material urbano no aparece despiece a
-   * despiece y el jugador no ve la ciudad a medio pintar.
+   * Muestra la pantalla de carga sobre el lienzo. Si el menú arcade ya cubre la pantalla con su
+   * zoom de carga (`externalLoading`), solo activa el estado y el temporizador de seguridad.
    */
   private showLoadingScreen(): void {
-    if (this.loadingScreen) return;
+    if (this.loadingActive) return;
+    this.loadingActive = true;
+    // Temporizador de seguridad: si una carga no resuelve (red lenta, recurso que falla), la pantalla
+    // no se queda atrapada bloqueando el juego.
+    this.loadingTimeout = window.setTimeout(() => this.hideLoadingScreen(), LOADING_FALLBACK_MS);
+    if (this.callbacks.externalLoading) return;
     const screen = document.createElement('div');
     screen.className = 'loading-screen';
     screen.setAttribute('role', 'status');
@@ -498,15 +510,17 @@ export class GameScene {
     screen.append(mark, title, status, bar);
     this.overlayRoot.append(screen);
     this.loadingScreen = screen;
-    // Temporizador de seguridad: si una carga no resuelve (red lenta, recurso que falla), la pantalla
-    // no se queda atrapada bloqueando el juego.
-    this.loadingTimeout = window.setTimeout(() => this.hideLoadingScreen(), LOADING_FALLBACK_MS);
   }
 
-  /** Retira la pantalla de carga con una transición suave. */
+  /** Retira la pantalla de carga con una transición suave y notifica `onReady`. */
   private hideLoadingScreen(): void {
     window.clearTimeout(this.loadingTimeout);
     this.loadingTimeout = 0;
+    this.loadingActive = false;
+    if (!this.readyNotified && !this.disposed) {
+      this.readyNotified = true;
+      this.callbacks.onReady?.();
+    }
     const screen = this.loadingScreen;
     if (!screen) return;
     this.loadingScreen = null;
@@ -524,7 +538,7 @@ export class GameScene {
    * en pantalla.
    */
   private async finishLoading(): Promise<void> {
-    if (!this.loadingScreen) {
+    if (!this.loadingActive) {
       this.showIntroWhenReady();
       return;
     }
@@ -538,7 +552,7 @@ export class GameScene {
     } catch {
       // Una carga que falla no debe bloquear el juego: se retira la pantalla de todos modos.
     } finally {
-      if (this.loadingScreen) this.hideLoadingScreen();
+      if (this.loadingActive) this.hideLoadingScreen();
       this.showIntroWhenReady();
     }
   }

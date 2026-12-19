@@ -59,19 +59,40 @@ const ARMS_DOWN: Record<string, BoneDelta> = {
   RightArm: [0, 0, 1.05],
 };
 
-const CROUCH: RigPose = {
-  hipsY: -0.1,
-  bones: {
-    Spine: [0.18, 0, 0],
-    LeftUpLeg: [-0.75, 0, 0],
-    RightUpLeg: [-0.75, 0, 0],
-    LeftLeg: [1.2, 0, 0],
-    RightLeg: [1.2, 0, 0],
-    LeftFoot: [-0.35, 0, 0],
-    RightFoot: [-0.35, 0, 0],
-    ...ARMS_DOWN,
-  },
-};
+/**
+ * Pose de agachado en espacio del personaje (`+Z` frente, `+X` izquierda, `+Y` arriba):
+ * muslos adelantados (`-X`) y pantorrillas flexionadas hacia atrás (`+X`) para que las rodillas
+ * doblen siempre hacia adelante sin depender de los ejes locales del rig Mixamo, con las suelas
+ * apoyadas planas en el suelo y el torso ligeramente inclinado al frente.
+ */
+export function buildCrouchPose(hipsY: number, breathe = 0): WorldRigPose {
+  return {
+    hipsY: hipsY - breathe * 0.008,
+    hipsZ: -0.02,
+    bones: {
+      Hips: [0.22 + breathe * 0.02, 0, 0],
+      Spine: [0.28 + breathe * 0.03, 0, 0],
+      Spine1: [0.24 + breathe * 0.02, 0, 0],
+      Spine2: [0.18 + breathe * 0.015, 0, 0],
+      Neck: [0.06, 0, 0],
+      Head: [-0.04, 0, 0],
+      LeftUpLeg: [-1.02 - breathe * 0.015, 0.16, 0],
+      RightUpLeg: [-1.02 - breathe * 0.015, -0.16, 0],
+      LeftLeg: [0.88 + breathe * 0.015, 0.06, 0],
+      RightLeg: [0.88 + breathe * 0.015, -0.06, 0],
+      LeftFoot: [0, 0.06, 0],
+      RightFoot: [0, -0.06, 0],
+      LeftShoulder: [0, -0.08, -0.14],
+      RightShoulder: [0, 0.08, 0.14],
+      LeftArm: [0, -0.58, -1.12],
+      RightArm: [0, 0.58, 1.12],
+      LeftForeArm: [0, -1.42, -0.25],
+      RightForeArm: [0, 1.42, 0.25],
+      LeftHand: [0, -1.4, -0.2],
+      RightHand: [0, 1.4, 0.2],
+    },
+  };
+}
 
 const PUNCH_WINDUP: RigPose = {
   bones: {
@@ -348,14 +369,12 @@ export function createAdventurerClips(
     renameClip(byName.get('jump')!, 'jump'),
     renameClip(byName.get('wave')!, 'talk'),
     buildWorldPoseClip('sit', 1, [0, 1], [DRIVING_SIT_POSE, DRIVING_SIT_POSE], scene),
-    buildPoseClip(
+    buildWorldPoseClip(
       'crouch',
-      1,
-      [0, 1],
-      [CROUCH, { ...CROUCH, hipsY: -0.11, bones: { ...CROUCH.bones, Spine: [0.16, 0, 0] } }],
-      boneNames,
-      rest,
-      hipsRest,
+      1.8,
+      [0, 0.9, 1.8],
+      [buildCrouchPose(-0.36, 0), buildCrouchPose(-0.36, 1), buildCrouchPose(-0.36, 0)],
+      scene,
     ),
     buildPoseClip(
       'punch',

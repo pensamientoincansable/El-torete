@@ -1,4 +1,5 @@
 import './style.css';
+import './ui/arcade-menu.css';
 import { GameApp } from './core/app';
 import { logger } from './core/logger';
 
