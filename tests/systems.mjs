@@ -1391,7 +1391,7 @@ if (typeof TrafficSignalSystemForTest === 'function') {
   const testCrowd = new CrowdSystemForTest(testSignals, sidewalkGraph);
   const onRoadway = (x, z) => sidewalkGraph.isRoad(x, z);
   let asphaltFrames = 0;
-  const startPositions = testCrowd.agents.slice(0, 17).map((agent) => ({ x: agent.x, z: agent.z }));
+  assert.equal(testCrowd.activeCount, 12, 'la densidad base debe evitar aglomeraciones urbanas');
   for (let frame = 0; frame < 60 * 60; frame += 1) {
     testSignals.update(1 / 60, 0.6);
     testCrowd.update(1 / 60);
@@ -1408,10 +1408,8 @@ if (typeof TrafficSignalSystemForTest === 'function') {
   }
   assert.equal(asphaltFrames, 0, 'ningún peatón puede pisar la calzada fuera de un paso de cebra');
   const walked = testCrowd.agents
-    .slice(0, 17)
-    .map((agent, index) =>
-      Math.hypot(agent.x - startPositions[index].x, agent.z - startPositions[index].z),
-    );
+    .slice(0, testCrowd.activeCount)
+    .map((agent) => agent.traveled);
   assert.ok(
     walked.every((distance) => distance > 10),
     'en un minuto todos los peatones tienen que haberse movido (no vale quedarse quieto)',

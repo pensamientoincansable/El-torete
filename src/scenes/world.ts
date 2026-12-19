@@ -484,13 +484,17 @@ export class World {
     const drawDistance = this.settings.drawDistance;
     const mobile = isMobileDevice();
     this.traffic.setDensity(this.settings.trafficDensity * (this.isNight ? 0.45 : 1));
+    const pedestrianObstacles = this.crowd.trafficObstacles();
+    const trafficObstacles = options?.trafficObstacles?.length
+      ? [...options.trafficObstacles, ...pedestrianObstacles]
+      : pedestrianObstacles;
     this.traffic.update(
       delta,
       this.exhaust,
       playerPosition,
       drawDistance + 12,
       mobile ? 36 : 60,
-      options?.trafficObstacles,
+      trafficObstacles,
     );
     // La multitud navega por su propia red de aceras: no pisa la calzada salvo por los pasos de
     // cebra. El aviso de atropello se engancha con un setter, no por argumento.
@@ -1144,6 +1148,48 @@ export class World {
             z: placed.z + nz * offset,
             yaw,
           });
+        }
+      }
+    }
+
+    // Pasos secundarios sin semáforo en cruces residenciales. Se colocan retirados del centro de
+    // la intersección, uno por brazo, y se deduplican con los ya creados en los cruces principales.
+    // Así la pintura coincide con la red peatonal: nunca se invita a cruzar en mitad de una manzana.
+    const junctionUse = new Map<string, number>();
+    for (const route of MADRID_STREETS) {
+      for (const id of route.points) junctionUse.set(id, (junctionUse.get(id) ?? 0) + 1);
+    }
+    for (const route of MADRID_STREETS) {
+      for (let index = 0; index < route.points.length; index += 1) {
+        const id = route.points[index];
+        if ((junctionUse.get(id) ?? 0) < 2) continue;
+        const junction = streetJunction(id);
+        for (const neighborIndex of [index - 1, index + 1]) {
+          if (neighborIndex < 0 || neighborIndex >= route.points.length) continue;
+          const neighbor = streetJunction(route.points[neighborIndex]);
+          const dx = neighbor.x - junction.x;
+          const dz = neighbor.z - junction.z;
+          const length = Math.hypot(dx, dz);
+          if (length < 14) continue;
+          const tx = dx / length;
+          const tz = dz / length;
+          const setback = Math.max(6.2, route.width * 0.72);
+          const cx = junction.x + tx * setback;
+          const cz = junction.z + tz * setback;
+          if (!isMadridRoad(cx, cz) || nearRoundabout(cx, cz, ROUNDABOUT_BLOCK)) continue;
+          if (crosswalkCenters.some((other) => Math.hypot(other.x - cx, other.z - cz) < 4.2)) {
+            continue;
+          }
+          crosswalkCenters.push({ x: cx, z: cz });
+          const yaw = Math.atan2(-tz, tx);
+          const nx = -tz;
+          const nz = tx;
+          const span = Math.max(3.4, route.width - 1.8);
+          const count = Math.max(4, Math.floor(span / 0.68));
+          for (let stripe = 0; stripe < count; stripe += 1) {
+            const offset = (stripe - (count - 1) / 2) * (span / Math.max(1, count - 1));
+            crosswalkBars.push({ x: cx + nx * offset, z: cz + nz * offset, yaw });
+          }
         }
       }
     }

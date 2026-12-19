@@ -4,6 +4,7 @@ import { soundFX } from '../core/sound';
 import { isMobileDevice } from '../core/quality';
 import type { GroundHeightSampler } from '../scenes/ground-height';
 import type { TrafficSignalSystem } from '../scenes/traffic-signals';
+import type { TrafficObstacle } from './historic-traffic';
 import type { SidewalkGraph } from './sidewalk-graph';
 import crowdStats from '../assets/personajes/optimized/crowd-stats.json';
 import colorUrl from '../assets/personajes/optimized/color.webp?url';
@@ -51,6 +52,8 @@ interface PedestrianAgent {
   /** Posición dentro de la ruta. */
   step: number;
   speed: number;
+  /** Distancia acumulada; permite verificar que camina aunque termine cerca del punto de salida. */
+  traveled: number;
   /** Velocidad de paseo, sin el pico de la huida: se usa para volver a su ritmo. */
   baseSpeed: number;
   phase: number;
@@ -115,7 +118,8 @@ export class CrowdSystem {
   private readonly capacity = 24;
   private readonly agents: PedestrianAgent[] = [];
   private readonly pieces = new Map<PieceName, THREE.InstancedMesh>();
-  private activeCount = 17;
+  /** Doce personas repartidas por el barrio mantienen 2–4 visibles por ámbito urbano. */
+  private activeCount = 12;
   private readonly rotation = new THREE.Quaternion();
   private readonly localRotation = new THREE.Quaternion();
   private readonly matrix = new THREE.Matrix4();
@@ -255,9 +259,24 @@ export class CrowdSystem {
   setDensity(density: number): void {
     const count = Math.round(this.capacity * THREE.MathUtils.clamp(density, 0, 1));
     // Nunca más agentes que los creados: `update` los recorre por índice.
-    this.activeCount = Math.min(count, Math.max(1, this.agents.length));
+    // La densidad gráfica nunca debe crear aglomeraciones de seis o siete personas en un cruce.
+    this.activeCount = Math.min(12, count, Math.max(1, this.agents.length));
     for (const mesh of this.meshes()) mesh.count = this.activeCount;
     this.updateMatrices();
+  }
+
+  /**
+   * Obstáculos móviles para el tráfico. Los coches frenan ante cualquier peatón que esté entrando
+   * o circulando por una cebra en vez de atravesarlo; se reutiliza una lista pequeña por fotograma.
+   */
+  trafficObstacles(): TrafficObstacle[] {
+    const obstacles: TrafficObstacle[] = [];
+    for (let index = 0; index < this.activeCount; index += 1) {
+      const agent = this.agents[index];
+      if (agent.dead || !this.onRoadway(agent.x, agent.z)) continue;
+      obstacles.push({ x: agent.x, z: agent.z, radius: 0.55 });
+    }
+    return obstacles;
   }
 
   scareNear(x: number, z: number): boolean {
@@ -557,6 +576,7 @@ export class CrowdSystem {
           nextZ = agent.z;
         }
       }
+      agent.traveled += Math.hypot(nextX - agent.x, nextZ - agent.z);
       agent.x = nextX;
       agent.z = nextZ;
       if (!mayCrossRoad && this.onRoadway(agent.x, agent.z)) {
@@ -760,9 +780,13 @@ export class CrowdSystem {
     if (!crossing) return false;
     // Los controladores se consultan por intersección. Para cruces no semaforizados
     // `phase` devuelve none y se cruza sin esperar, como en una calle residencial.
-    const phase = this.signals.phase(crossing.x, crossing.z, 'x');
+    const fromNode = this.graph.nodes[from];
+    const toNode = this.graph.nodes[to];
+    // Si el peatón cruza en X, los coches que debe detener circulan en Z, y viceversa.
+    const roadAxis = Math.abs(toNode.x - fromNode.x) > Math.abs(toNode.z - fromNode.z) ? 'z' : 'x';
+    const phase = this.signals.phase(crossing.x, crossing.z, roadAxis);
     if (phase === 'none' || phase === 'red') return false;
-    this.signals.requestCrossing(crossing.x, crossing.z, 'x');
+    this.signals.requestCrossing(crossing.x, crossing.z, roadAxis);
     return true;
   }
 
@@ -812,6 +836,7 @@ export class CrowdSystem {
           path: [],
           step: 0,
           speed: 1.3 + (index % 4) * 0.12,
+          traveled: 0,
           baseSpeed: 1.3 + (index % 4) * 0.12,
           phase: index * 0.65,
           clothing: clothes[index % clothes.length],
@@ -898,13 +923,16 @@ export class CrowdSystem {
       const scaleXZ = 1 + 0.52 * squash;
       // El agente entero: posición a ras de la superficie real, giro de la marcha y aplastado.
       const groundY = this.groundHeightAt(agent.x, agent.z);
-      this.position.set(agent.x, groundY + 0.02 * squash, agent.z);
+      const stepBob = Math.abs(Math.sin(agent.phase)) * 0.025 * (1 - squash);
+      this.position.set(agent.x, groundY + 0.02 * squash + stepBob, agent.z);
       this.scale.set(scaleXZ, scaleY, scaleXZ);
       this.agentMatrix.compose(this.position, this.rotation, this.scale);
-      this.writePiece('torso', index, 0);
-      this.writePiece('head', index, 0);
-      this.writePiece('armLeft', index, -swing);
-      this.writePiece('armRight', index, swing);
+      // La marcha afecta a todo el cuerpo: pelvis/torso acompañan la zancada, la cabeza compensa
+      // y los brazos oscilan en oposición. Así deja de parecer una imagen con piernas pegadas.
+      this.writePiece('torso', index, -swing * 0.16);
+      this.writePiece('head', index, swing * 0.06);
+      this.writePiece('armLeft', index, -swing * 1.35);
+      this.writePiece('armRight', index, swing * 1.35);
       this.writePiece('legLeft', index, swing);
       this.writePiece('legRight', index, -swing);
     }
