@@ -103,16 +103,22 @@ export function buildParkingLots(quality: TextureQuality = 'low'): THREE.Group {
     );
     border.position.set(lot.x, 0.09, lot.z);
     group.add(border);
-    for (let slot = 0; slot < 4; slot += 1) {
-      const x = lot.x - 6 + slot * 4;
-      for (const zOffset of [-3.15, 3.15]) {
-        const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.018, 2.7), marking);
-        stripe.position.set(x, 0.09, lot.z + zOffset);
+    // Cuatro plazas centradas en el recinto. Las líneas terminan 40 cm antes del borde para no
+    // sobresalir sobre la calzada contigua; antes se dibujaban desde ±3,15 hasta el mismo borde.
+    for (const boundary of [-6, -3, 0, 3, 6]) {
+      for (const zOffset of [-3, 3]) {
+        const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.018, 2.2), marking);
+        stripe.position.set(lot.x + boundary, 0.09, lot.z + zOffset);
         group.add(stripe);
       }
-      const stop = new THREE.Mesh(new THREE.BoxGeometry(2.7, 0.018, 0.07), marking);
-      stop.position.set(x + 1.5, 0.09, lot.z);
-      group.add(stop);
+    }
+    // Topes al fondo de cada fila, nunca en el eje central que hace de acceso al aparcamiento.
+    for (const center of [-4.5, -1.5, 1.5, 4.5]) {
+      for (const zOffset of [-4.05, 4.05]) {
+        const stop = new THREE.Mesh(new THREE.BoxGeometry(2.55, 0.018, 0.07), marking);
+        stop.position.set(lot.x + center, 0.09, lot.z + zOffset);
+        group.add(stop);
+      }
     }
     // Bordillo bajo y rebajado visualmente en el acceso central.
     for (const side of [-1, 1]) {

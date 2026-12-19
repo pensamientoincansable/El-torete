@@ -18,22 +18,22 @@
     "armLeft": {
       "triangles": 3515,
       "vertices": 2582,
-      "pivot": [0.1853, 1.4482, -0.0768]
+      "pivot": [0.1767, 1.3303, -0.0762]
     },
     "armRight": {
       "triangles": 3601,
       "vertices": 2818,
-      "pivot": [-0.1813, 1.4508, -0.0795]
+      "pivot": [-0.1767, 1.3303, -0.0762]
     },
     "legLeft": {
       "triangles": 2475,
       "vertices": 1903,
-      "pivot": [0.1166, 0.8584, 0.0127]
+      "pivot": [0.0799, 0.8396, -0.028]
     },
     "legRight": {
       "triangles": 2385,
       "vertices": 1787,
-      "pivot": [-0.1201, 0.8584, 0.0093]
+      "pivot": [-0.0799, 0.8396, -0.028]
     }
   },
   "source": "aventurero/Ciudadano_aventurero_rigged.glb"
