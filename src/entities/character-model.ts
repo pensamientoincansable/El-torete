@@ -4,8 +4,8 @@
  * ## Piezas
  *
  *  - `src/assets/personajes/optimized/aventurero.glb`: el protagonista, comprimido desde
- *    `aventurero/Ciudadano_aventurero_rigged.glb` sin perder sus 78 190 triángulos, tres texturas,
- *    22 huesos Mixamo ni siete clips CC0. `adventurer-model.ts` reutiliza `idle`, `walk`, `run`,
+ *    `el lucas/El lucas_animated_mixamo_60fps_All_animation.fbx`, con 63 894 triángulos,
+ *    tres texturas, 34 huesos Mixamo y cinco clips. `adventurer-model.ts` reutiliza `idle`, `walk`, `run`,
  *    `jump` y `wave` (como `talk`) y genera `sit`, `crouch` y `punch` sobre el mismo esqueleto.
  *  - `src/assets/personajes/optimized/character.glb`: malla del reparto, reducida del original
  *    (96 047 → 89 140 triángulos) con su esqueleto de 65 huesos (mismos nodos y `Armature` que

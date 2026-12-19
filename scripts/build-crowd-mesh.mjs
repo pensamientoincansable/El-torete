@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Hornea las seis piezas rígidas de los peatones (`crowd-{head,torso,armLeft,armRight,legLeft,legRight}.glb`)
- * a partir de `niño rizado.glb` con la pose `idle` aplicada.
+ * a partir del aventurero riggeado con su pose `idle` aplicada.
  *
  * A diferencia de la cuantización espacial (vertex-clustering) antigua, que dejaba agujeros y caras
  * invertidas al colapsar costuras de UV de forma desigual (haciendo que los transeúntes se vieran
@@ -76,21 +76,17 @@ export async function buildCrowdMeshes() {
   await MeshoptSimplifier.ready;
   const restore = installLoaderShims();
   try {
-    const charGltf = await loadGlb(join(sourceDir, 'niño rizado.glb'));
-    const animGltf = await loadGlb(join(targetDir, 'animations.glb'));
-    const clip = animGltf.animations.find((entry) => entry.name === 'idle')?.clone();
-    if (!clip) throw new Error('Falta la animación idle en animations.glb');
-    for (const track of clip.tracks) {
-      const parts = track.name.split('.');
-      parts[0] = `mixamorig${parts[0]}`;
-      track.name = parts.join('.');
-    }
+    const charGltf = await loadGlb(
+      join(sourceDir, 'aventurero/Ciudadano_aventurero_rigged.glb'),
+    );
+    const clip = charGltf.animations.find((entry) => entry.name === 'idle')?.clone();
+    if (!clip) throw new Error('Falta la animación idle en el GLB del aventurero');
 
     let mesh = null;
     charGltf.scene.traverse((object) => {
       if (object.isSkinnedMesh && !mesh) mesh = object;
     });
-    if (!mesh) throw new Error('No se encontró SkinnedMesh en niño rizado.glb');
+    if (!mesh) throw new Error('No se encontró SkinnedMesh en el GLB del aventurero');
 
     const mixer = new THREE.AnimationMixer(charGltf.scene);
     mixer.clipAction(clip).play();
@@ -400,8 +396,12 @@ export async function buildCrowdMeshes() {
 
     const statsPath = join(targetDir, 'crowd-stats.json');
     const existing = JSON.parse(readFileSync(statsPath, 'utf8'));
+    existing.source = 'aventurero/Ciudadano_aventurero_rigged.glb';
+    existing.sourceTriangles = 78190;
     existing.triangles = totalTris;
     existing.vertices = totalVerts;
+    delete existing.degenerate;
+    delete existing.regions;
     existing.pieces = pieceStats;
     writeFileSync(statsPath, `${JSON.stringify(existing, null, 2)}\n`);
     console.log(`Multitud hermética generada: ${totalTris} triángulos, ${totalVerts} vértices.`);

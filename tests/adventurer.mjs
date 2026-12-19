@@ -122,14 +122,14 @@ aventurero.scene.traverse((object) => {
   if (object.isSkinnedMesh) sourceMesh = object;
 });
 assert.ok(sourceMesh, 'falta la malla con esqueleto del aventurero');
-assert.equal(sourceMesh.geometry.getAttribute('position').count, 45280, 'faltan vértices');
-assert.equal(sourceMesh.geometry.index.count / 3, 78190, 'faltan triángulos');
-assert.equal(sourceMesh.skeleton.bones.length, 22, 'faltan huesos del rig');
+assert.equal(sourceMesh.geometry.getAttribute('position').count, 36442, 'faltan vértices');
+assert.equal(sourceMesh.geometry.index.count / 3, 63894, 'faltan triángulos');
+assert.equal(sourceMesh.skeleton.bones.length, 34, 'faltan huesos del rig');
 assert.ok(sourceMesh.material.map, 'falta el atlas de color');
 assert.ok(sourceMesh.material.normalMap, 'falta el mapa de normales');
-assert.equal(aventurero.animations.length, 7, 'faltan clips del GLB riggeado');
+assert.equal(aventurero.animations.length, 5, 'faltan clips del GLB riggeado');
 for (const clip of clips) {
-  assert.ok(clip.tracks.length >= 22, `${clip.name} debe animar los 22 huesos`);
+  assert.ok(clip.tracks.length >= 34, `${clip.name} debe animar los 34 huesos`);
   for (const track of clip.tracks) {
     const nodeName = track.name.split('.')[0];
     assert.ok(
@@ -177,7 +177,7 @@ try {
     if (object.isSkinnedMesh) playerMesh = object;
   });
   assert.ok(playerMesh, 'falta la malla clonada');
-  assert.equal(playerMesh.skeleton.bones.length, 22, 'el clon debe conservar los 22 huesos');
+  assert.equal(playerMesh.skeleton.bones.length, 34, 'el clon debe conservar los 34 huesos');
   const rootScale = player.root.scale.x;
   const restLocalSize = new THREE.Box3()
     .setFromBufferAttribute(playerMesh.geometry.getAttribute('position'))
@@ -287,6 +287,6 @@ assert.deepEqual(
   'hay pistas de animación que no enganchan con el esqueleto',
 );
 console.log(
-  'Aventurero riggeado: 22 huesos, 8 clips (5 del GLB + sit/crouch/punch), ' +
-    '78.190 triángulos y 3 texturas, altura 1,74 m y reparto intacto.',
+  'Aventurero riggeado: 34 huesos, 8 clips (5 del GLB + sit/crouch/punch), ' +
+    '63.894 triángulos y 3 texturas, altura 1,74 m y reparto intacto.',
 );
