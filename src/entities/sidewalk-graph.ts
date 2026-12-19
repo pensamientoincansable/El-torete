@@ -143,6 +143,7 @@ export function buildSidewalkGraph(): SidewalkGraph {
     b: number,
     requestedCrosswalk = false,
     requestedCrossing?: { x: number; z: number },
+    trustedSidewalk = false,
   ): void => {
     if (a === b || nodes[a].links.some((link) => link.to === b)) return;
     const from = nodes[a];
@@ -159,12 +160,18 @@ export function buildSidewalkGraph(): SidewalkGraph {
         break;
       }
     }
-    const crosswalk = requestedCrosswalk || crossesStreet;
+    // Nunca conviertas automáticamente una diagonal entre esquinas en paso de cebra. Solo los
+    // enlaces creados expresamente como cruce pueden tocar asfalto; esta era la causa de que los
+    // peatones atravesaran glorietas y calzadas por cualquier punto.
+    if (crossesStreet && !requestedCrosswalk && !trustedSidewalk) return;
+    // Un tramo longitudinal desplazado por la corrección geométrica solo se convierte en cebra si
+    // realmente toca calzada; el resto de conexiones jamás adquiere esa condición por accidente.
+    const crosswalk = requestedCrosswalk || (trustedSidewalk && crossesStreet);
     const crossing = requestedCrossing ?? (crosswalk ? middle : undefined);
     nodes[a].links.push({ to: b, length, crosswalk, crossing });
     nodes[b].links.push({ to: a, length, crosswalk, crossing });
   };
-  for (const edge of routeEdges) addLink(edge.a, edge.b);
+  for (const edge of routeEdges) addLink(edge.a, edge.b, false, undefined, true);
 
   const byJunction = new Map<string, Endpoint[]>();
   for (const endpoint of endpoints) {
@@ -199,7 +206,12 @@ export function buildSidewalkGraph(): SidewalkGraph {
             best = pair;
           }
         }
-        if (best) addLink(best[0], best[1]);
+        // Si la unión entre dos esquinas toca asfalto, es un cruce urbano explícito situado en el
+        // nudo; nunca una diagonal improvisada a mitad de calle.
+        if (best) {
+          const junction = streetJunction(junctionId);
+          addLink(best[0], best[1], true, { x: junction.x, z: junction.z });
+        }
       }
     }
     void junctionId;
