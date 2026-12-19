@@ -1,11 +1,11 @@
 /**
- * Protagonista: el aventurero **riggeado** de `src/assets/personajes/aventurero`.
+ * Protagonista masculino: **El Lucas**, riggeado desde `src/assets/personajes/el lucas`.
  *
- * El GLB trae 78 190 triángulos texturizados, un esqueleto Mixamo de 22 huesos y siete clips CC0
- * (`idle`, `walk`, `run`, `jump`, `wave`, `walk-cartoon`, `run-cartoon`). Se comprime con Meshopt
+ * El GLB optimizado conserva 63 894 triángulos texturizados, un esqueleto Mixamo de 34 huesos y
+ * cinco clips (`idle`, `walk`, `run`, `jump`, `talk`). Se comprime con Meshopt
  * sin simplificar y sin tocar las imágenes; `GLTFLoader` necesita `MeshoptDecoder` para leerlo.
  *
- * El juego espera ocho estados: los cuatro que vienen en el GLB, `talk` (reutiliza `wave`), y
+ * El juego espera ocho estados: cinco vienen en el GLB y
  * `sit`, `crouch` y `punch`, que se generan aquí como poses sobre los huesos del propio rig.
  * `SkeletonUtils.clone` comparte geometría y texturas entre el jugador y sus conductores, pero
  * da a cada instancia su propio esqueleto y su `AnimationMixer`.
@@ -18,11 +18,11 @@ import adventurerUrl from '../assets/personajes/optimized/aventurero.glb?url';
 import type { CharacterClip, CharacterModel } from './character-model';
 
 /** Altura del GLB riggeado, en metros; los pies ya están en `y = 0`. */
-export const ADVENTURER_HEIGHT = 1.8968850374221802;
+export const ADVENTURER_HEIGHT = 1.8999999704676136;
 /** El modelo nuevo ya está apoyado en el suelo. Se conserva por si se regenera con otra cota. */
-export const ADVENTURER_GROUND_OFFSET = 0;
+export const ADVENTURER_GROUND_OFFSET = -5.690528492863223e-9;
 /** Altura del hueso `Hips`; ancla el asiento de los vehículos. */
-export const ADVENTURER_HIP_HEIGHT = 0.9215437997155822;
+export const ADVENTURER_HIP_HEIGHT = 1.0613285303115845;
 
 type BoneDelta = [number, number, number];
 interface RigPose {
@@ -126,7 +126,7 @@ function renameClip(source: THREE.AnimationClip, name: CharacterClip): THREE.Ani
 }
 
 /**
- * Crea un clip de pose con pistas para **los 22 huesos** y para `Hips.position`. Escribir todos
+ * Crea un clip de pose con pistas para **todos los huesos** y para `Hips.position`. Escribir todos
  * los huesos evita que, al fundir con otro clip, un brazo o una pierna se quede en la pose
  * anterior. Las rotaciones se aplican sobre el cuaternión de reposo del rig.
  */
@@ -357,7 +357,7 @@ export function createAdventurerClips(
   const hipsRest = hips.position.clone();
 
   const byName = new Map(animations.map((clip) => [clip.name, clip]));
-  const required = ['idle', 'walk', 'run', 'jump', 'wave'] as const;
+  const required = ['idle', 'walk', 'run', 'jump', 'talk'] as const;
   for (const name of required) {
     if (!byName.has(name)) throw new Error(`Falta el clip «${name}» en el GLB riggeado`);
   }
@@ -367,7 +367,7 @@ export function createAdventurerClips(
     renameClip(byName.get('walk')!, 'walk'),
     renameClip(byName.get('run')!, 'run'),
     renameClip(byName.get('jump')!, 'jump'),
-    renameClip(byName.get('wave')!, 'talk'),
+    renameClip(byName.get('talk')!, 'talk'),
     buildWorldPoseClip('sit', 1, [0, 1], [DRIVING_SIT_POSE, DRIVING_SIT_POSE], scene),
     buildWorldPoseClip(
       'crouch',

@@ -1,45 +1,40 @@
 {
   "lod": "crowd",
   "cell": 0.06,
-  "sourceTriangles": 96047,
+  "sourceTriangles": 78190,
   "triangles": 22000,
-  "vertices": 30121,
-  "degenerate": 79761,
-  "regions": {
-    "head": 1136,
-    "torso": 3902,
-    "legs": 11248
-  },
+  "vertices": 16592,
   "pieces": {
     "head": {
-      "triangles": 5188,
-      "vertices": 8053,
-      "pivot": [-0.0927, 1.5081, -0.0243]
+      "triangles": 2490,
+      "vertices": 1771,
+      "pivot": [0.0112, 1.5237, -0.0088]
     },
     "torso": {
-      "triangles": 5018,
-      "vertices": 6545,
-      "pivot": [0.0085, 1.2498, -0.0244]
+      "triangles": 7534,
+      "vertices": 5731,
+      "pivot": [0.001, 1.2254, -0.0578]
     },
     "armLeft": {
-      "triangles": 3190,
-      "vertices": 4322,
-      "pivot": [0.237, 1.4915, 0.0449]
+      "triangles": 3515,
+      "vertices": 2582,
+      "pivot": [0.1853, 1.4482, -0.0768]
     },
     "armRight": {
-      "triangles": 2868,
-      "vertices": 3499,
-      "pivot": [-0.2329, 1.4904, -0.0405]
+      "triangles": 3601,
+      "vertices": 2818,
+      "pivot": [-0.1813, 1.4508, -0.0795]
     },
     "legLeft": {
-      "triangles": 2586,
-      "vertices": 3490,
-      "pivot": [0.0648, 0.87, 0.0818]
+      "triangles": 2475,
+      "vertices": 1903,
+      "pivot": [0.1166, 0.8584, 0.0127]
     },
     "legRight": {
-      "triangles": 3150,
-      "vertices": 4212,
-      "pivot": [-0.0962, 0.8621, 0.0462]
+      "triangles": 2385,
+      "vertices": 1787,
+      "pivot": [-0.1201, 0.8584, 0.0093]
     }
-  }
+  },
+  "source": "aventurero/Ciudadano_aventurero_rigged.glb"
 }

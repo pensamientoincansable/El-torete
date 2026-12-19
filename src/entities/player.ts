@@ -14,7 +14,7 @@ type MovementInput = { x: number; z: number };
  * La malla es el aventurero riggeado, texturizado y comprimido sin simplificar (ver
  * `adventurer-model.ts`), cargada en segundo plano: mientras llega, la escena ya tiene un grupo
  * vacío con la posición y la orientación correctas, así que el resto del juego no necesita saber
- * si el modelo está listo. Usa sus 22 huesos Mixamo para andar, correr, saltar, agacharse,
+ * si el modelo está listo. Usa sus 34 huesos Mixamo para andar, correr, saltar, agacharse,
  * golpear, sentarse y saludar.
  */
 export class PlayerEntity {

@@ -15,12 +15,11 @@ Los decorados, la vegetación, el tráfico y la lluvia se generan con geometría
   `Meshy_AI_T_Pose_Explorer_20261216_animated_mixamo_60fps_All_animation.fbx` y mapas de origen).
   No entra directamente en el bundle.
 - `personajes/optimized/`: lo que sirve el juego.
-  - `aventurero.glb`: el protagonista masculino (`madrileño`), riggeado, con 78 190 triángulos,
-    45 280 vértices, tres texturas, 22 huesos y siete animaciones. Se comprime sin simplificar, sin
-    soldar vértices, sin remuestrear clips y sin tocar las imágenes con `EXT_meshopt_compression` y
-    `KHR_mesh_quantization` (~6,4 MB); `GLTFLoader` registra el decodificador de Three al cargarlo.
-    Lo genera `scripts/build-adventurer-player.mjs`; `src/entities/adventurer-model.ts` reutiliza
-    cinco clips del GLB y crea `sit`, `crouch` y `punch` sobre los mismos huesos.
+  - `aventurero.glb`: El Lucas, protagonista masculino (`madrileño`), con 63 894 triángulos,
+    36 442 vértices soldados, tres texturas PBR, 34 huesos Mixamo y cinco clips. Se comprime sin
+    simplificar con `EXT_meshopt_compression` y `KHR_mesh_quantization` (~2,6 MB). Lo genera
+    `scripts/build-lucas-player.mjs` (`npm run build:aventurero`); `adventurer-model.ts` añade
+    `sit`, `crouch` y `punch`, incluida la pose de agachado corregida.
     `aventurero-stats.json` guarda las cifras del horneado.
   - `madrilena.glb`: el personaje jugable femenino (`madrileña`), con 64 476 triángulos (37 485
     vértices soldados), tres texturas PBR (`baseColor`, `normal` y `metallicRoughness` empaquetada),
@@ -34,11 +33,11 @@ Los decorados, la vegetación, el tráfico y la lluvia se generan con geometría
   - `character.glb`: malla del reparto y de los conductores del tráfico con esqueleto de 65 huesos
     (89 140 triángulos).
   - `animations.glb`: los seis clips retargeteados del reparto (idle, walk, run, jump, sit, talk).
-  - `crowd-<pieza>.glb`: seis piezas rígidas de los peatones (`InstancedMesh`), con la pose del
-    `idle` horneada, más `crowd-stats.json` con el pivote de cada una.
-  - `color.webp`: la textura de color del reparto, compartida por todos sus personajes.
+  - `crowd-<pieza>.glb`: seis piezas rígidas del aventurero anterior para los peatones (`InstancedMesh`), con la
+    pose `idle` horneada, más `crowd-stats.json` con el pivote de cada una.
+  - `color.webp`: la textura de color del aventurero anterior usada por los peatones.
 
-  Todo lo de `personajes/optimized/` lo generan `scripts/build-adventurer-player.mjs`,
+  Todo lo de `personajes/optimized/` lo generan `scripts/build-lucas-player.mjs`,
   `scripts/build-character-mesh.mjs` y `scripts/build-character-animations.mjs`; no se edita a
   mano. El primero necesita las dependencias de `@gltf-transform/*` y `meshoptimizer` del
   `package.json`: `npm run build:aventurero`.
